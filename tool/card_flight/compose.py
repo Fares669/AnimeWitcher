@@ -24,6 +24,8 @@ LABELS = {
     'open': 'OPEN DETAILS',
     'drag': 'FINGER DOWN  /  SWIPE',
     'hold': 'FINGER STILL DOWN  /  HOLD',
+    'up': 'FINGER STILL DOWN  /  MOVE UP',
+    'down': 'FINGER STILL DOWN  /  MOVE DOWN',
     'retract': 'FINGER STILL DOWN  /  RETRACT',
     'commit': 'FINGER UP  /  BACK COMMITTED',
     'cancel': 'FINGER UP  /  BACK CANCELED',

@@ -1322,6 +1322,141 @@ class _PageSpring extends SpringSimulation {
   bool isDone(double time) => time >= _seconds;
 }
 
+// The iOS presentation is a floating viewport, while Cupertino's animation
+// value continues to represent the horizontal gesture's navigation progress.
+// The proportions come from the reference iPhone screenshots, not private
+// Apple constants. At the edge, the panel is ~52.5% of the viewport, with its
+// centre just past the right edge and a consistent rounded outline.
+class _IOSPose {
+  const _IOSPose(this.clip, this.face, this.radius);
+
+  final Rect clip;
+  final Rect face;
+  final double radius;
+
+  static const minScale = .525;
+  static const edgeCenter = 1.02;
+  static const cornerFraction = .056;
+
+  static _IOSPose held(Size size, double travel, double dy) {
+    final scale = 1 - (1 - minScale) * travel;
+    final rect = Rect.fromCenter(
+      center: Offset(
+        size.width * (.5 + (edgeCenter - .5) * travel),
+        (size.height * .5 + dy).clamp(0.0, size.height),
+      ),
+      width: size.width * scale,
+      height: size.height * scale,
+    );
+    return _IOSPose(rect, rect, size.width * cornerFraction * travel);
+  }
+
+  static const still = _IOSPose(Rect.zero, Rect.zero, 0);
+
+  // Rects in the velocity pose are four signed edge derivatives, not bounds.
+  static _IOSPose velocity(Size size, double travel, double dy, Offset speed) {
+    var dx = (speed.dx / size.width).clamp(-4.0, 4.0);
+    var vy = speed.dy.clamp(-4 * size.height, 4 * size.height);
+    if (travel >= 1 && dx > 0 || travel <= 0 && dx < 0) dx = 0;
+    final cy = size.height * .5 + dy;
+    if (cy >= size.height && vy > 0 || cy <= 0 && vy < 0) vy = 0;
+    final vx = size.width * (edgeCenter - .5) * dx;
+    final dw = -size.width * (1 - minScale) * dx / 2;
+    final dh = -size.height * (1 - minScale) * dx / 2;
+    final edges = Rect.fromLTRB(vx - dw, vy - dh, vx + dw, vy + dh);
+    return _IOSPose(edges, edges, size.width * cornerFraction * dx);
+  }
+}
+
+// One route-owned clock for the entire 2D settle. The actual geometry is
+// spring-driven independently of the recognizer's remaining scalar distance.
+// In particular, swiping all the way right must not reduce the return to a
+// tiny (or zero-duration) scalar animation.
+class _IOSClock extends Simulation {
+  _IOSClock(this.from, this.to, this.duration);
+
+  final double from;
+  final double to;
+  final Duration duration;
+
+  double get seconds => duration.inMicroseconds / 1e6;
+
+  @override
+  double x(double time) => from + (to - from) * (time / seconds).clamp(0.0, 1.0);
+
+  @override
+  double dx(double time) => isDone(time) ? 0 : (to - from) / seconds;
+
+  @override
+  bool isDone(double time) => time >= seconds;
+}
+
+class _IOSSettle {
+  _IOSSettle(this.committed, this._from, this._velocity, this._target);
+
+  // A conservative critical spring close to the existing CardFlight response;
+  // the exact duration/curve Apple uses internally is not publicly specified.
+  static const duration = Duration(milliseconds: 420);
+  static const _rate = _PageSpring.closeRate;
+  final bool committed;
+  _IOSPose _from;
+  _IOSPose _velocity;
+  _IOSPose _target;
+  int _at = 0;
+  double _omega = _rate;
+
+  double envelope(int micros) {
+    final t = micros.clamp(0, duration.inMicroseconds) / 1e6;
+    final u = _rate * t;
+    return (1 + u) * math.exp(-u);
+  }
+
+  // If the shelf reflows after finger-up, retain the exact presented pose and
+  // tangent, then retarget the remaining clock. Apply the same motion to the
+  // full face and visible clip so clipped artwork keeps its alignment.
+  void retarget(_IOSPose target, int at) {
+    if (target.clip == _target.clip &&
+        target.face == _target.face && target.radius == _target.radius) {
+      return;
+    }
+    final sample = _sample(at);
+    _from = sample.$1;
+    _velocity = sample.$2;
+    _target = target;
+    _at = at;
+    final secondsLeft = (duration.inMicroseconds - at) / 1e6;
+    _omega = math.max(_rate, 11 / math.max(.004, secondsLeft));
+  }
+
+  _IOSPose pose(int at) => _sample(at).$1;
+  _IOSPose velocity(int at) => _sample(at).$2;
+
+  (_IOSPose, _IOSPose) _sample(int micros) {
+    if (micros >= duration.inMicroseconds) return (_target, _IOSPose.still);
+    if (micros <= _at) return (_from, _velocity);
+    final t = math.max(0.0, (micros - _at) / 1e6);
+    final exp = math.exp(-_omega * t);
+    double position(double a, double b, double v) =>
+        b + (a - b + (v + _omega * (a - b)) * t) * exp;
+    double speed(double a, double b, double v) =>
+        (v - _omega * (v + _omega * (a - b)) * t) * exp;
+    _IOSPose project(double Function(double, double, double) f) {
+      Rect edges(Rect a, Rect b, Rect v) => Rect.fromLTRB(
+        f(a.left, b.left, v.left),
+        f(a.top, b.top, v.top),
+        f(a.right, b.right, v.right),
+        f(a.bottom, b.bottom, v.bottom),
+      );
+      return _IOSPose(
+        edges(_from.clip, _target.clip, _velocity.clip),
+        edges(_from.face, _target.face, _velocity.face),
+        f(_from.radius, _target.radius, _velocity.radius),
+      );
+    }
+    return (project(position), project(speed));
+  }
+}
+
 class _FlightController extends AnimationController {
   _FlightController({
     required super.vsync,
@@ -1329,9 +1464,25 @@ class _FlightController extends AnimationController {
     required super.reverseDuration,
     required super.debugLabel,
     required this.gestureSpring,
+    required this.iosMotion,
+    required this.holdingIOS,
   });
 
-  final _PageSpring? Function({required bool cancel}) gestureSpring;
+  final Simulation? Function({required bool cancel}) gestureSpring;
+  final _IOSSettle? Function() iosMotion;
+  final bool Function() holdingIOS;
+
+  // Flutter's recognizer updates the controller horizontally. A vertical-only
+  // pointer move must still paint a new panel pose at the next frame.
+  void refreshGesturePose() => notifyListeners();
+
+  @override
+  set value(double newValue) {
+    // Cupertino still owns the decision to dismiss. Keep a live clock even
+    // if the finger reaches the extreme right before it commits Back.
+    super.value = holdingIOS() ? math.max(.0001, newValue) : newValue;
+  }
+
   _Landing? landing;
   Duration? landingDuration;
   Duration? springDuration;
@@ -1342,18 +1493,22 @@ class _FlightController extends AnimationController {
   @override
   TickerFuture animateWith(Simulation simulation) {
     landingDuration = null;
-    springDuration = simulation is _PageSpring
-        ? simulation.settleDuration
-        : null;
+    springDuration = switch (simulation) {
+      _PageSpring() => simulation.settleDuration,
+      _IOSClock() => simulation.duration,
+      _ => null,
+    };
     return super.animateWith(simulation);
   }
 
   @override
   TickerFuture animateBackWith(Simulation simulation) {
     landingDuration = null;
-    springDuration = simulation is _PageSpring
-        ? simulation.settleDuration
-        : null;
+    springDuration = switch (simulation) {
+      _PageSpring() => simulation.settleDuration,
+      _IOSClock() => simulation.duration,
+      _ => null,
+    };
     return super.animateBackWith(simulation);
   }
 
@@ -1406,6 +1561,12 @@ class _FlightController extends AnimationController {
     final release = landing;
     landing = null;
     springDuration = null;
+    if (iosMotion()?.committed == true && target == lowerBound) {
+      // The native recognizer starts its own settle immediately after pop.
+      // Keep the same clock length as the 2D motion installed by didPop.
+      landingDuration = _IOSSettle.duration;
+      return super.animateBack(target, duration: landingDuration);
+    }
     if (release != null &&
         target == lowerBound &&
         duration != null &&
@@ -1461,6 +1622,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   double? _gestureDissolveStart;
   int? _pointer;
   VelocityTracker? _samples;
+  Offset? _iosDown;
+  Offset _iosDelta = Offset.zero;
+  Offset _iosFingerVelocity = Offset.zero;
+  Duration? _iosLastMove;
+  double _iosTravel = 0;
+  double _iosDy = 0;
+  _IOSPose? _iosPresented;
+  _IOSSettle? _iosMotion;
+  int _iosPresentedUs = 0;
   _CardBounds? _origin;
   bool _checked = false;
   bool _flightActive = false;
@@ -1668,6 +1838,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     reverseDuration: reverseTransitionDuration,
     debugLabel: debugLabel,
     gestureSpring: _gestureSpring,
+    iosMotion: () => _iosMotion,
+    holdingIOS: () =>
+        _iosDown != null && _iosMotion == null && popGestureInProgress,
   )..addStatusListener(_onFlightStatus);
 
   bool get _useSpring =>
@@ -1714,6 +1887,13 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   Simulation? createSimulation({required bool forward}) {
+    if (_iosMotion != null) {
+      return _IOSClock(
+        controller!.value,
+        forward ? 1 : 0,
+        _IOSSettle.duration,
+      );
+    }
     // Native swipes set controller.value directly while held. On commit
     // Cupertino starts reverse and immediately replaces it with animateBack.
     if (!_useSpring || (popGestureInProgress && !_reversingCancel)) {
@@ -1754,8 +1934,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     );
   }
 
-  _PageSpring? _gestureSpring({required bool cancel}) {
+  Simulation? _gestureSpring({required bool cancel}) {
     if (!popGestureInProgress || !_useSpring) return null;
+    if (cancel && isCurrent && _iosDown != null) {
+      _startIOSSettle(committed: false);
+      if (_iosMotion != null) {
+        return _IOSClock(controller!.value, 1, _IOSSettle.duration);
+      }
+    }
     if (!cancel) {
       // Android supplies progress, not Cupertino pointer velocity.
       // Navigator still owns the pop, direction and stop callback.
@@ -1855,16 +2041,75 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       }
       _pointer = event.pointer;
       _samples = VelocityTracker.withKind(event.kind);
+      _iosDown = event.position;
+      _iosDelta = Offset.zero;
+      _iosFingerVelocity = Offset.zero;
+      _iosLastMove = null;
     }
     if (event.pointer != _pointer) return;
     if (event is PointerUpEvent || event is PointerCancelEvent) {
+      final lastMove = _iosLastMove;
+      _iosFingerVelocity = event is PointerUpEvent &&
+              lastMove != null &&
+              event.timeStamp - lastMove <= const Duration(milliseconds: 100)
+          ? _samples?.getVelocity().pixelsPerSecond ?? Offset.zero
+          : Offset.zero;
       _pointer = null;
+      if (!popGestureInProgress && _iosMotion == null) _iosDown = null;
       if (event is PointerCancelEvent || !isCurrent || !popGestureInProgress) {
         _samples = null;
       }
     } else if (!event.synthesized) {
       _samples?.addPosition(event.timeStamp, event.localPosition);
+      if (event is PointerMoveEvent && _iosDown != null) {
+        final delta = event.position - _iosDown!;
+        final updateY = delta.dy != _iosDelta.dy;
+        _iosDelta = delta;
+        _iosLastMove = event.timeStamp;
+        if (updateY && popGestureInProgress && _iosMotion == null) {
+          (controller! as _FlightController).refreshGesturePose();
+        }
+      }
     }
+  }
+
+  _IOSPose _iosTarget(Size size, {required bool committed}) {
+    final screen = Offset.zero & size;
+    if (!committed) return _IOSPose(screen, screen, 0);
+    final center = _centerReturnTarget(size);
+    return _IOSPose(_origin?.visible ?? center, _origin?.card ?? center, 12);
+  }
+
+  void _startIOSSettle({required bool committed}) {
+    final overlay = navigator?.overlay?.context.findRenderObject();
+    if (overlay is! RenderBox || !overlay.hasSize || overlay.size.isEmpty) return;
+    final size = overlay.size;
+    final previous = _iosMotion;
+    final start = _iosPresented ?? _IOSPose.held(size, 0, 0);
+    final finger = _pointer != null
+        ? _samples?.getVelocity().pixelsPerSecond ?? Offset.zero
+        : _iosFingerVelocity;
+    final velocity = previous != null
+        ? previous.velocity(_iosPresentedUs)
+        : _IOSPose.velocity(
+            size,
+            _iosTravel,
+            _iosDy,
+            finger.isFinite ? finger : Offset.zero,
+          );
+    if (committed) {
+      _sourceWatch?.resolve();
+      _origin = CardFlight._bounds(overlay, flight._source, presented: _origin);
+      _checked = true;
+    }
+    _iosMotion = _IOSSettle(
+      committed,
+      start,
+      velocity,
+      _iosTarget(size, committed: committed),
+    );
+    _iosPresentedUs = 0;
+    _samples = null;
   }
 
   @override
@@ -1875,7 +2120,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // even when the last pointer update and the release share one frame.
     final gestureValue = popGestureInProgress ? controller?.value : null;
     final release = _reversingCancel ? null : gestureValue;
+    final floating = gestureValue != null && _iosDown != null && _useSpring;
+    if (floating) _startIOSSettle(committed: true);
     final popped = super.didPop(result);
+    if (!popped && floating) _iosMotion = null;
     // A pointer-up may cancel Back, and a system pointer cancellation may
     // commit it. Only the committed route can start the visual handoff.
     if (popped && gestureValue != null && gestureValue > 0) {
@@ -1885,7 +2133,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _releasedAt = release;
       final samples = _samples;
       _samples = null;
-      if (_pointer == null && samples != null && _lastDrag > 0) {
+      if (_iosMotion == null &&
+          _pointer == null && samples != null && _lastDrag > 0) {
         _land(samples);
       }
     }
@@ -2005,6 +2254,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   ) {
     final theme = Theme.of(context);
     final isIOS = theme.platform == TargetPlatform.iOS;
+    final floatingIOS = isIOS &&
+        (_iosMotion != null || _iosDown != null && popGestureInProgress);
     final overlay = navigator?.overlay?.context.findRenderObject();
     final moving =
         !animation.isCompleted &&
@@ -2025,6 +2276,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _missingReturn = null;
       _redirect = null;
       _slide = null;
+      _iosMotion = null;
+      _iosPresented = null;
+      _iosPresentedUs = 0;
+      if (_pointer == null) _iosDown = null;
     } else if (!_checked) {
       _checked = true;
       if (_owner.returning && _sourceWatch != null) {
@@ -2055,7 +2310,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         }
         source._stopPress();
       }
-    } else if (animation.status == AnimationStatus.reverse &&
+    } else if (!floatingIOS && animation.status == AnimationStatus.reverse &&
         (_releasedAt != null || !popGestureInProgress)) {
       _checkReturnTarget(overlay, source);
     }
@@ -2075,7 +2330,68 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     final origin = _origin;
     final redirect = _redirect;
     final slide = _slide;
-    if (moving && (origin != null || _owner.returning)) {
+    if (moving && floatingIOS) {
+      final size = overlay.size;
+      final motion = _iosMotion;
+      final elapsed = controller!.lastElapsedDuration?.inMicroseconds ?? 0;
+      final _IOSPose pose;
+      if (motion == null) {
+        // Use the finger's physical displacement, not the source card's
+        // position or aspect ratio, for the whole held viewport.
+        _iosTravel = (_iosDelta.dx / size.width).clamp(0.0, 1.0);
+        _iosDy = _iosDelta.dy;
+        pose = _IOSPose.held(size, _iosTravel, _iosDy);
+        _iosPresentedUs = 0;
+      } else {
+        if (motion.committed) {
+          final anchor = _origin;
+          if (anchor != null &&
+              (source == null || !source.attached ||
+                  !_unchanged(anchor, source, overlay))) {
+            _origin = CardFlight._bounds(overlay, source, presented: anchor);
+          }
+        }
+        motion.retarget(
+          _iosTarget(size, committed: motion.committed),
+          _iosPresentedUs,
+        );
+        pose = motion.pose(elapsed);
+        _iosPresentedUs = elapsed;
+        if (motion.committed) {
+          final mix = ((motion.envelope(elapsed) - .02) / .18).clamp(0.0, 1.0);
+          incoming = (mix * (2 - mix) * 255).round() / 255;
+        }
+      }
+      _iosPresented = pose;
+      _lastClip = pose.clip;
+      _owner.projectedFace = pose.face;
+      final rect = pose.clip;
+      final anchor = _origin;
+      if (anchor != null && source is _OriginOpacity && source.attached &&
+          source.hasSize && !source.size.isEmpty) {
+        if (source.activeFlight != _owner) {
+          source
+            ..activeFlight = _owner
+            ..opacity = 0;
+        }
+        if (incoming < 1) {
+          final card = source.size;
+          final scale = math.max(pose.face.width / card.width, pose.face.height / card.height);
+          lift = card;
+          _signal
+            ..liftX = pose.face.center.dx - card.width * scale / 2
+            ..liftY = pose.face.center.dy - card.height * scale / 2
+            ..liftScale = scale;
+        }
+      }
+      pageScale = math.max(rect.width / size.width, rect.height / size.height);
+      pageX = rect.center.dx - size.width * pageScale / 2;
+      pageY = rect.top;
+      clip = RRect.fromRectAndRadius(
+        rect,
+        Radius.circular(pose.radius.clamp(0.0, rect.shortestSide / 2)),
+      );
+    } else if (moving && (origin != null || _owner.returning)) {
       final size = overlay.size;
       final vanished = _missingReturn;
       final centerTarget = origin == null ? _centerReturnTarget(size) : null;

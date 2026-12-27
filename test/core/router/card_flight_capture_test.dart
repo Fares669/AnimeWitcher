@@ -104,18 +104,31 @@ void main() {
       final drag = await tester.createGesture();
       await drag.down(const Offset(1, 390), timeStamp: timestamp());
       mark('drag');
-      for (final dx in [28.0, ...List.filled(9, 32.0), 36.0]) {
+      for (final dx in [28.0, ...List.filled(9, 36.0), 36.0]) {
         await drag.moveBy(Offset(dx, 0), timeStamp: timestamp());
         await record(1);
       }
       expect(route.popGestureInProgress, isTrue);
       expect(route.animation!.value, inExclusiveRange(0, .2));
       mark('hold');
-      await record(18);
+      await record(10);
+      mark('up');
+      for (var i = 0; i < 6; i++) {
+        await drag.moveBy(const Offset(0, -30), timeStamp: timestamp());
+        await record(1);
+      }
+      await record(8);
+      mark('down');
+      for (var i = 0; i < 10; i++) {
+        await drag.moveBy(const Offset(0, 34), timeStamp: timestamp());
+        await record(1);
+      }
+      mark('hold');
+      await record(12);
       if (!commit) {
         mark('retract');
         for (var i = 0; i < 8; i++) {
-          await drag.moveBy(const Offset(-33, 0), timeStamp: timestamp());
+          await drag.moveBy(const Offset(-37.5, 0), timeStamp: timestamp());
           await record(1);
         }
         expect(route.animation!.value, inExclusiveRange(.5, 1));

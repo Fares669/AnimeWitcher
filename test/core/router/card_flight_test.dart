@@ -898,20 +898,24 @@ void main() {
         await drag.up(timeStamp: const Duration(milliseconds: 51));
         await tester.pump();
         expect(_geometry(tester)!.outerRect, previous);
-        for (var tick = 0; tick < 50; tick++) {
+        for (var tick = 0; tick < 56; tick++) {
           await tester.pump(const Duration(milliseconds: 8));
           if (_clip.evaluate().isEmpty) break;
           final rect = _geometry(tester)!.outerRect;
           expect(rect.width, lessThanOrEqualTo(previous.width + .001));
           expect(rect.height, lessThanOrEqualTo(previous.height + .001));
-          expect(
-            (rect.left - origin.left).abs(),
-            lessThanOrEqualTo((previous.left - origin.left).abs() + .001),
-          );
-          expect(
-            (rect.right - origin.right).abs(),
-            lessThanOrEqualTo((previous.right - origin.right).abs() + .001),
-          );
+          // Preserve the signed release momentum, then converge without
+          // redirecting outward after the spring has turned toward the slot.
+          if (tick >= 8) {
+            expect(
+              (rect.left - origin.left).abs(),
+              lessThanOrEqualTo((previous.left - origin.left).abs() + .001),
+            );
+            expect(
+              (rect.right - origin.right).abs(),
+              lessThanOrEqualTo((previous.right - origin.right).abs() + .001),
+            );
+          }
           previous = rect;
         }
         expect(_clip, findsNothing);
@@ -1042,7 +1046,7 @@ void main() {
         rectMoreOrLessEquals(held, epsilon: .001),
       );
       var last = held;
-      for (var step = 0; step < 44 && !route.animation!.isCompleted; step++) {
+      for (var step = 0; step < 56 && !route.animation!.isCompleted; step++) {
         await tester.pump(const Duration(milliseconds: 8));
         final next = _geometry(tester)?.outerRect ?? (Offset.zero & _viewport);
         expect(next.width, inInclusiveRange(last.width, _viewport.width));
@@ -1169,12 +1173,12 @@ void main() {
     );
   }
 
-  // Independent critically damped reference samples from the fast, held
-  // and high-velocity near-target gestures, normalized to the held clip.
-  for (final (label, steps, interval, t90, halfway, tail) in [
-    ('fast', [22, 22, 23, 23, 24], 8, 104, .37707882, .00502611),
-    ('held', [34, 52, 54, 54, 52], 75, 172, .42113629, .00367197),
-    ('near', [30, 56, 56, 56, 56, 56, 30], 10, 52, .31622777, .01),
+  // Independent reference for a floating viewport's stationary release;
+  // flings still carry signed velocity and share the same final bounds.
+  for (final (label, steps, interval) in [
+    ('fast', [22, 22, 23, 23, 24], 8),
+    ('held', [34, 52, 54, 54, 52], 75),
+    ('near', [30, 56, 56, 56, 56, 56, 30], 10),
   ]) {
     testWidgets('committed $label swipe follows the guarded critical spring', (
       tester,
@@ -1195,8 +1199,8 @@ void main() {
         await tester.pump(Duration(milliseconds: interval));
       }
       if (label == 'held') {
-        stamp += 65;
-        await tester.pump(const Duration(milliseconds: 65));
+        stamp += 140;
+        await tester.pump(const Duration(milliseconds: 140));
       }
       final held = _geometry(tester)!.outerRect;
       await touch.up(timeStamp: Duration(milliseconds: stamp + 1));
@@ -1204,19 +1208,22 @@ void main() {
       expect(_geometry(tester)!.outerRect, held);
 
       var elapsed = 0;
-      for (final (ms, residual) in [
-        (t90 ~/ 2, halfway),
-        (t90, .1),
-        (2 * t90, tail),
-      ]) {
+      var previous = held;
+      for (final ms in [80, 160, 320, 400]) {
         await tester.pump(Duration(milliseconds: ms - elapsed));
         elapsed = ms;
-        final expected = Rect.lerp(slot, held, residual)!;
         final pose = _geometry(tester)!.outerRect;
-        expect(pose.left, closeTo(expected.left, .01));
-        expect(pose.right, closeTo(expected.right, .01));
-        expect(pose.top, closeTo(expected.top, .01));
-        expect(pose.bottom, closeTo(expected.bottom, .01));
+        if (label == 'held') {
+          final u = 27.53178 * ms / 1000;
+          final expected = Rect.lerp(slot, held, (1 + u) * math.exp(-u))!;
+          expect(pose, rectMoreOrLessEquals(expected, epsilon: .002));
+        } else {
+          expect((pose.topLeft - slot.topLeft).distance,
+              lessThan((previous.topLeft - slot.topLeft).distance));
+          expect((pose.bottomRight - slot.bottomRight).distance,
+              lessThan((previous.bottomRight - slot.bottomRight).distance));
+        }
+        previous = pose;
       }
       await tester.pumpAndSettle();
       expect(_clip, findsNothing);
@@ -1227,14 +1234,14 @@ void main() {
   }
 
   testWidgets(
-    'a committed swipe carries only forward speed into the same landing',
+    'a committed floating swipe carries signed speed into the same landing',
     (tester) async {
       final deck = _Deck();
       await deck.mount(tester);
       final target = tester.getRect(find.byKey(_source));
       RRect? release;
 
-      Future<({double top, int elapsed})> swipe(double speed) async {
+      Future<({double center, double width, int elapsed})> swipe(double speed) async {
         await deck.enter(tester);
         await tester.pumpAndSettle();
         final touch = await tester.startGesture(const Offset(1, 400));
@@ -1261,39 +1268,38 @@ void main() {
         expect(_geometry(tester), held);
         var previous = held.outerRect;
         var elapsed = 0;
-        double? topAt64;
-        while (elapsed < 408) {
+        Rect? early;
+        while (elapsed < 450) {
           elapsed += 8;
           await tester.pump(const Duration(milliseconds: 8));
           if (_clip.evaluate().isEmpty) break;
           final next = _geometry(tester)!.outerRect;
-          if (elapsed == 64) topAt64 = next.top;
-          expect(next.top, inInclusiveRange(previous.top, target.top));
-          expect(next.bottom, inInclusiveRange(target.bottom, previous.bottom));
+          if (elapsed == 16) early = next;
+          if (elapsed >= 80) {
+            expect((next.center - target.center).distance,
+                lessThanOrEqualTo((previous.center - target.center).distance + .001));
+          }
           previous = next;
         }
         expect(_clip, findsNothing);
         expect(tester.getRect(find.byKey(_source)), target);
         expect(await _pixel(tester, target.center), [255, 0, 0, 255]);
-        return (top: topAt64!, elapsed: elapsed);
+        return (center: early!.center.dx, width: early.width, elapsed: elapsed);
       }
 
       final rest = await swipe(0);
       final opposing = await swipe(-195);
       final slow = await swipe(195);
       final fast = await swipe(1560);
-      expect(opposing.top, closeTo(rest.top, .001));
-      expect(slow.top, greaterThan(opposing.top));
-      expect(fast.top, greaterThan(slow.top));
-      expect(fast.elapsed, inInclusiveRange(96, slow.elapsed - 1));
-      expect(slow.elapsed, lessThan(rest.elapsed));
-      // At identical held geometry the guarded spring keeps the visible
-      // t90 and recovers the final fraction without a snap. These are the
-      // first 8ms samples past the 0.5pt and 8pt/s handoff cutoffs.
-      expect(
-        (rest.elapsed, opposing.elapsed, slow.elapsed, fast.elapsed),
-        (400, 400, 368, 240),
-      );
+      expect(opposing.center, lessThan(rest.center));
+      expect(slow.center, greaterThan(rest.center));
+      expect(fast.center, greaterThan(slow.center));
+      expect(opposing.width, greaterThan(rest.width));
+      expect(slow.width, lessThan(rest.width));
+      expect(fast.width, lessThan(slow.width));
+      for (final elapsed in [rest.elapsed, opposing.elapsed, slow.elapsed, fast.elapsed]) {
+        expect(elapsed, inInclusiveRange(400, 440));
+      }
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -1310,8 +1316,6 @@ void main() {
           await tester.pumpAndSettle();
         }
         final screen = Offset.zero & _viewport;
-        final originalCard = tester.getRect(find.byKey(_source));
-        final originalSlot = originalCard.intersect(screen);
         await deck.enter(tester);
         await tester.pumpAndSettle();
         final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
@@ -1329,11 +1333,6 @@ void main() {
         final movedCard = tester.getRect(find.byKey(_source));
         final slot = movedCard.intersect(screen);
         final held = _geometry(tester)!;
-        final progress = route.animation!.value;
-        final undisplaced = Rect.lerp(originalSlot, screen, progress)!;
-        final heldFace = Rect.lerp(originalCard, screen, progress)!.shift(
-          held.outerRect.topLeft - undisplaced.topLeft,
-        );
         expect(_pageOpacity(tester).opacity, 1);
         expect(_lift, findsNothing);
         await touch.up(timeStamp: const Duration(milliseconds: 121));
@@ -1344,7 +1343,7 @@ void main() {
         expect(_lift, findsNothing);
         var last = held.outerRect;
         var blended = false;
-        for (var i = 0; i < 46; i++) {
+        for (var i = 0; i < 56; i++) {
           await tester.pump(const Duration(milliseconds: 8));
           if (_clip.evaluate().isEmpty) break;
           last = _geometry(tester)!.outerRect;
@@ -1354,9 +1353,14 @@ void main() {
             if (clipped) {
               // The first visible face must flow from the full held card
               // toward the new full card, not stretch from the clipped slot.
-              final remaining = (last.height - slot.height) /
-                  (held.height - slot.height);
-              final face = Rect.lerp(movedCard, heldFace, remaining)!;
+              final u = 27.53178 * (i + 1) * .008;
+              final landed = 1 - (1 + u) * math.exp(-u);
+              final face = Rect.fromLTRB(
+                last.left + (movedCard.left - slot.left) * landed,
+                last.top + (movedCard.top - slot.top) * landed,
+                last.right + (movedCard.right - slot.right) * landed,
+                last.bottom + (movedCard.bottom - slot.bottom) * landed,
+              );
               final size = tester.getSize(_lift);
               final scale = math.max(
                 face.width / size.width,
@@ -1492,7 +1496,7 @@ void main() {
         expect(scope.canRequestFocus, isTrue);
         final gesture = await tester.startGesture(const Offset(1, 400));
         await gesture.moveBy(const Offset(28, 0));
-        await gesture.moveBy(const Offset(105, 0));
+        await gesture.moveBy(const Offset(132, 0));
         await tester.pump();
         expect(route.popGestureInProgress, isTrue);
         expect(transition().linearTransition, isTrue);
@@ -1504,7 +1508,7 @@ void main() {
         expect(_pageOpacity(tester).isRepaintBoundary, isFalse);
         final drag = _geometry(tester)!.outerRect;
         expect(drag.width, inExclusiveRange(118, 390));
-        expect(drag.left, closeTo(28 + 105, 0.1));
+        expect(drag.left, closeTo(160 * .7575, .1));
         final spot = tester.getCenter(find.byKey(_source));
         expect(spot.dx, lessThan(drag.left));
         // Read actual composite pixels, not a visibility flag: against a
@@ -1528,14 +1532,14 @@ void main() {
         if (cancel) {
           await gesture.moveBy(const Offset(-35, 0));
         } else {
-          await gesture.moveBy(const Offset(222, 0));
+          await gesture.moveBy(const Offset(195, 0));
         }
         await tester.pump();
         final beforeRelease = _geometry(tester);
         final beforeAlpha = _pageOpacity(tester).opacity;
         if (!cancel) {
-          // The clip is already near the card, but the face still belongs
-          // to the detail page until Cupertino commits Back.
+          // The panel is near the right edge; it retains its own geometry
+          // and the full details face until Cupertino commits Back.
           expect(route.animation!.value, inExclusiveRange(0, .2));
         }
         expect(_lift, findsNothing);
@@ -1547,7 +1551,7 @@ void main() {
         expect(_lift, findsNothing);
         if (!cancel) {
           expect(route.isCurrent, isFalse);
-          await tester.pump(const Duration(milliseconds: 32));
+          await tester.pump(const Duration(milliseconds: 144));
           expect(_lift, findsOneWidget);
           expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
         }
@@ -1563,6 +1567,77 @@ void main() {
       }
       expect(deck.scroll.offset, 120);
       expect(deck.opens, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iOS floats half-size details at the right edge and tracks vertical drag',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+      final drag = await tester.startGesture(const Offset(1, 400));
+      await drag.moveTo(const Offset(29, 400), timeStamp: const Duration(milliseconds: 30));
+      await tester.pump(const Duration(milliseconds: 30));
+      // A little beyond the edge also catches a zero-width native back
+      // clock: it must remain interactive and settle only on release.
+      await drag.moveTo(const Offset(395, 400), timeStamp: const Duration(milliseconds: 260));
+      await tester.pump(const Duration(milliseconds: 230));
+      final right = _geometry(tester)!;
+      expect(route.isCurrent, isTrue);
+      expect(route.animation!.value, greaterThan(0));
+      expect(right.width / _viewport.width, closeTo(.525, .00001));
+      expect(right.height / _viewport.height, closeTo(.525, .00001));
+      expect(right.outerRect.center.dx / _viewport.width, closeTo(1.02, .00001));
+      expect(right.tlRadiusX / _viewport.width, closeTo(.056, .00001));
+      expect(
+        right.outerRect.intersect(Offset.zero & _viewport).width / right.width,
+        inExclusiveRange(.44, .48),
+      );
+      expect(_pageOpacity(tester).opacity, 1);
+      expect(_lift, findsNothing);
+
+      // Pure vertical motion has no change in Cupertino's scalar clock.
+      // It must nonetheless paint at exactly the new Y, without a rescale.
+      final horizontalClock = route.animation!.value;
+      await drag.moveBy(const Offset(0, -190), timeStamp: const Duration(milliseconds: 440));
+      await tester.pump(const Duration(milliseconds: 180));
+      final up = _geometry(tester)!;
+      expect(up.outerRect, rectMoreOrLessEquals(right.outerRect.shift(const Offset(0, -190))));
+      expect(up.tlRadiusX, right.tlRadiusX);
+      expect(route.animation!.value, horizontalClock);
+      await drag.moveBy(const Offset(0, 260), timeStamp: const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 260));
+      expect(_geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(right.outerRect.shift(const Offset(0, 70))));
+
+      // Release with a measured downward tangent. The first frame is the
+      // held pose, then it starts moving immediately with the same sign.
+      for (var i = 1; i <= 5; i++) {
+        await drag.moveBy(const Offset(0, 10), timeStamp: Duration(milliseconds: 700 + i * 10));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      final held = _geometry(tester)!;
+      expect(_pageOpacity(tester).opacity, 1);
+      await drag.up(timeStamp: const Duration(milliseconds: 751));
+      await tester.pump();
+      expect(route.isCurrent, isFalse);
+      expect(_geometry(tester), held);
+      expect(_lift, findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(_geometry(tester)!.outerRect.center.dy, greaterThan(held.outerRect.center.dy));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(_geometry(tester)!.outerRect.center.dx, lessThan(held.outerRect.center.dx));
+      expect(_lift, findsOneWidget);
+      expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_page), findsNothing);
+      expect(tester.getRect(find.byKey(_source)), slot);
+      expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -1592,6 +1667,12 @@ void main() {
       final deep = _geometry(tester)!.outerRect;
       await tester.pump(const Duration(milliseconds: 160));
       expect(_geometry(tester)!.outerRect, deep);
+      expectDetailsFace();
+
+      await drag.moveBy(const Offset(0, 100));
+      await tester.pump();
+      expect(_geometry(tester)!.outerRect,
+          rectMoreOrLessEquals(deep.shift(const Offset(0, 100))));
       expectDetailsFace();
 
       await drag.moveBy(const Offset(-262, 0));
@@ -2110,7 +2191,7 @@ void main() {
       await tester.pump();
       expect(route.isCurrent, isFalse);
       expect(_geometry(tester)!.outerRect, rectMoreOrLessEquals(held));
-      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 64));
       final settle = _geometry(tester)!.outerRect;
       expect(settle.width, lessThan(held.width));
       expect(
