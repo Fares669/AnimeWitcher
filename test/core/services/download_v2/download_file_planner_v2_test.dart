@@ -127,30 +127,75 @@ void main() {
     },
   );
 
-  test('planned logical episode leaf preserves UTF-8 rune boundaries', () async {
+  test('planned episode leaf preserves exact name without hash suffix', () async {
     await _useTestDownloads();
     final title = MultimediaItem(title: 'Example', url: '/anime', posterUrl: '');
     const id = DownloadLogicalId('dl_123456789012abcdefghijklmnopqrst');
-    const suffix = '-123456789012.mp4';
-    final fixtures = <(String, String)>[
-      ('${'面' * 78}😀', '面' * 75),
-      ('${'ب' * 111}A😀tail', '${'ب' * 111}A😀'),
-      ('${'A' * 225}😀tail', 'A' * 225),
-      ('literal�text', 'literal�text'),
-      (
-        'broken${String.fromCharCode(0xd800)}text',
-        'broken${String.fromCharCode(0xd800)}text',
-      ),
+    final fixtures = <String>[
+      '[Group] Show - 01 (1080p).mkv',
+      '${'面' * 78}😀.mp4',
+      '${'ب' * 111}A😀tail.mp4',
+      'literal\uFFFDtext.mp4',
+      'broken${String.fromCharCode(0xd800)}text.mp4',
     ];
-    for (final (source, expected) in fixtures) {
+    for (final source in fixtures) {
       final destination = await downloadDestinationPathV2(
         title,
-        filename: '$source.mp4',
+        filename: source,
         logicalId: id,
       );
-      expect(p.basename(destination), '$expected$suffix',
-        reason: 'original scalar and surrogate handling: ${source.codeUnits}');
+      expect(p.basename(destination), source);
     }
+  });
+
+  test('episode collision adds Gopeed-style (1), (2) suffixes and bounds UTF-8', () async {
+    final temp = await _useTestDownloads();
+    final title = MultimediaItem(title: 'Example', url: '/anime', posterUrl: '');
+    const id = DownloadLogicalId('dl_123456789012abcdefghijklmnopqrst');
+
+    final first = await downloadDestinationPathV2(
+      title,
+      filename: 'episode.mp4',
+      logicalId: id,
+    );
+    expect(p.basename(first), 'episode.mp4');
+
+    // Disk collision produces "episode (1).mp4".
+    await File(first).create(recursive: true);
+    final second = await downloadDestinationPathV2(
+      title,
+      filename: 'episode.mp4',
+      logicalId: const DownloadLogicalId('dl_999999999999abcdefghijklmnopqrst'),
+    );
+    expect(p.basename(second), 'episode (1).mp4');
+
+    // Occupied-path reservation (before file hits disk) produces "episode (2).mp4".
+    final third = await downloadDestinationPathV2(
+      title,
+      filename: 'episode.mp4',
+      logicalId: const DownloadLogicalId('dl_888888888888abcdefghijklmnopqrst'),
+      occupiedPaths: <String>[second],
+    );
+    expect(p.basename(third), 'episode (2).mp4');
+
+    // Collision suffix trims on UTF-8 rune boundaries to stay within 255 bytes.
+    final maxEmojiName = '${'😀' * 62}.mp4'; // 248 + 4 = 252 bytes
+    final longFirst = await downloadDestinationPathV2(
+      title,
+      filename: maxEmojiName,
+      logicalId: id,
+    );
+    expect(p.basename(longFirst), maxEmojiName);
+    final longSecond = await downloadDestinationPathV2(
+      title,
+      filename: maxEmojiName,
+      logicalId: const DownloadLogicalId('dl_777777777777abcdefghijklmnopqrst'),
+      occupiedPaths: <String>[longFirst],
+    );
+    expect(utf8.encode(p.basename(longSecond)).length, lessThanOrEqualTo(255));
+    expect(p.basename(longSecond), endsWith(' (1).mp4'));
+    expect(p.basename(longSecond).runes, isNot(contains(0xfffd)));
+    expect(p.isWithin(p.join(temp.path, 'anime'), longSecond), isTrue);
   });
 
   test('planned bounded episode base keeps visible uncommon quality and matches identity', () async {

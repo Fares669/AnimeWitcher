@@ -195,6 +195,7 @@ final class _DownloadStage {
 class DownloadLauncher {
   final Ref _ref;
   final Set<String> _launchingItems = <String>{};
+  final Set<String> _reservedDestinations = <String>{};
   bool _batchInFlight = false;
 
   DownloadLauncher(this._ref);
@@ -562,7 +563,6 @@ class DownloadLauncher {
             metadata: prepared.metadata,
             providerId: provider.packageName,
             episode: episode,
-            forceEpisodeFilename: true,
             preparedVideoSource: PreparedVideoDownloadSourceV2(
               source: ResolvedDownloadSourceV2(
                 url: stream.url,
@@ -1023,13 +1023,35 @@ class DownloadLauncher {
       variantKey: variantKey,
       providerId: providerId,
     );
-    final destinationPath = await downloadDestinationPathV2(
-      item,
-      episode: episodeData,
-      filename: filename,
-      providerId: providerId,
-      logicalId: logicalId,
-    );
+    final store = _ref.read(logicalDownloadStoreV2Provider);
+    final existingRecord = await store.get(logicalId);
+    final String destinationPath;
+    String? reservedDestination;
+    if (existingRecord != null &&
+        existingRecord.intent != DownloadUserIntent.canceled &&
+        existingRecord.destinationPath.trim().isNotEmpty) {
+      destinationPath = existingRecord.destinationPath;
+    } else {
+      final records = await store.all();
+      final occupiedPaths = <String>{
+        ..._reservedDestinations,
+        for (final record in records)
+          if (record.logicalId != logicalId &&
+              record.intent != DownloadUserIntent.canceled &&
+              record.destinationPath.trim().isNotEmpty)
+            record.destinationPath,
+      };
+      destinationPath = await downloadDestinationPathV2(
+        item,
+        episode: episodeData,
+        filename: filename,
+        providerId: providerId,
+        logicalId: logicalId,
+        occupiedPaths: occupiedPaths,
+      );
+      reservedDestination = destinationPath;
+      _reservedDestinations.add(reservedDestination);
+    }
     final descriptor = DownloadUrlRefreshDescriptor(
       trackingUrl: episodeKey,
       providerId: providerId,
@@ -1056,21 +1078,23 @@ class DownloadLauncher {
       destinationPath,
     );
     final storage = _ref.read(storageServiceProvider);
-    final hasExistingMetadata =
-        await storage.getDownloadMetadata(logicalId.value) != null;
-    if (!hasExistingMetadata) {
-      await storage.saveDownloadMetadata(
-        logicalId.value,
-        item.copyWith(provider: providerId),
-        episode: episodeData,
-        trackingUrl: episodeKey,
-        filePath: absolutePath,
-        logicalId: logicalId.value,
-      );
-    }
-
+    var hasExistingMetadata = false;
+    var metadataSaved = false;
     final downloadManager = _ref.read(downloadManagerV2Provider);
     try {
+      hasExistingMetadata =
+          await storage.getDownloadMetadata(logicalId.value) != null;
+      if (!hasExistingMetadata) {
+        await storage.saveDownloadMetadata(
+          logicalId.value,
+          item.copyWith(provider: providerId),
+          episode: episodeData,
+          trackingUrl: episodeKey,
+          filePath: absolutePath,
+          logicalId: logicalId.value,
+        );
+        metadataSaved = true;
+      }
       await downloadManager.start(
         DownloadStartRequestV2(
           logicalId: logicalId,
@@ -1097,10 +1121,14 @@ class DownloadLauncher {
         );
       }
     } catch (startError, startStackTrace) {
-      if (!hasExistingMetadata) {
+      if (!hasExistingMetadata && metadataSaved) {
         await storage.removeDownloadMetadata(logicalId.value);
       }
       Error.throwWithStackTrace(startError, startStackTrace);
+    } finally {
+      if (reservedDestination != null) {
+        _reservedDestinations.remove(reservedDestination);
+      }
     }
   }
 

@@ -426,6 +426,8 @@ Future<String> downloadDestinationPathV2(
   required String filename,
   String? providerId,
   DownloadLogicalId? logicalId,
+  Iterable<String> occupiedPaths = const <String>[],
+  bool checkDiskCollisions = true,
 }) async {
   if (filename.isEmpty ||
       filename == '.' ||
@@ -447,12 +449,60 @@ Future<String> downloadDestinationPathV2(
     if (scope != null) ...['.providers', scope],
     title,
   ]);
-  final destinationFilename = logicalId == null
-      ? filename
-      : _filenameForLogicalDownloadV2(filename, logicalId);
-  return _pathBelowDownloadDirectoryV2(directory, <String>[
-    destinationFilename,
-  ]);
+  final caseInsensitive =
+      Platform.isWindows || Platform.isMacOS || Platform.isIOS;
+  String? documentsRoot;
+  Future<String> resolveKey(String rawPath) async {
+    var resolved = rawPath;
+    if (!p.isAbsolute(resolved) && Platform.isIOS) {
+      final root = documentsRoot ??=
+          (await getApplicationDocumentsDirectory()).path;
+      resolved = p.join(root, resolved);
+    }
+    final normalized = p.normalize(resolved);
+    return caseInsensitive ? normalized.toLowerCase() : normalized;
+  }
+
+  final occupiedKeys = <String>{};
+  for (final occupied in occupiedPaths) {
+    final trimmed = occupied.trim();
+    if (trimmed.isEmpty) continue;
+    occupiedKeys.add(await resolveKey(trimmed));
+  }
+
+  // Match Gopeed's UniqueName behavior: keep the exact server/planned filename
+  // without any hash suffix, appending " (1)", " (2)", ... only on collision.
+  for (var attempt = 0; ; attempt++) {
+    final suffix = attempt == 0 ? '' : ' ($attempt)';
+    final candidateName = _fitFilenameWithCollisionSuffixV2(
+      filename,
+      suffix,
+      maxBytes: 255,
+    );
+    final candidatePath = _pathBelowDownloadDirectoryV2(directory, <String>[
+      candidateName,
+    ]);
+    final candidateKey = await resolveKey(candidatePath);
+    if (occupiedKeys.contains(candidateKey)) {
+      continue;
+    }
+    if (checkDiskCollisions) {
+      String absoluteCandidate = candidatePath;
+      if (!p.isAbsolute(absoluteCandidate) && Platform.isIOS) {
+        final root = documentsRoot ??=
+            (await getApplicationDocumentsDirectory()).path;
+        absoluteCandidate = p.join(root, absoluteCandidate);
+      }
+      final existingType = await FileSystemEntity.type(
+        absoluteCandidate,
+        followLinks: false,
+      );
+      if (existingType != FileSystemEntityType.notFound) {
+        continue;
+      }
+    }
+    return candidatePath;
+  }
 }
 
 /// Ensures the parent directory exists for a planned Linux video path.
@@ -470,9 +520,7 @@ Future<void> prepareLinuxPackageVideoParentDirectoryV2({
   }
 
   final filename = p.basename(destinationPath);
-  final suffix = logicalId.value.substring(3, 15);
-  if (_safeServerFilenameV2(filename) == null ||
-      !p.basenameWithoutExtension(filename).endsWith('-$suffix')) {
+  if (_safeServerFilenameV2(filename) == null) {
     return;
   }
   final plannedRoot = p.normalize((await _downloadMediaRootsV2('anime')).single);
@@ -513,23 +561,28 @@ Future<void> prepareLinuxPackageVideoParentDirectoryV2({
   }
 }
 
-String _filenameForLogicalDownloadV2(
+String _fitFilenameWithCollisionSuffixV2(
   String filename,
-  DownloadLogicalId logicalId,
-) {
-  final digest = logicalId.value.startsWith('dl_')
-      ? logicalId.value.substring(3)
-      : logicalId.value;
-  final suffix = digest.length <= 12 ? digest : digest.substring(0, 12);
+  String suffix, {
+  required int maxBytes,
+}) {
+  if (suffix.isEmpty) {
+    return filename;
+  }
   final extension = p.extension(filename);
   final stem = filename.substring(0, filename.length - extension.length);
-  final marker = '-$suffix';
-  const maxBytes = 244; // leaves room for the transport ".assembling" suffix
-  final reservedBytes = utf8.encode('$marker$extension').length;
+  final reservedBytes = utf8.encode('$suffix$extension').length;
   final maxStemBytes = maxBytes - reservedBytes;
+  if (maxStemBytes <= 0) {
+    throw ArgumentError.value(
+      filename,
+      'filename',
+      'Filename limit too small for duplicate suffix',
+    );
+  }
   final boundedStem = _utf8Prefix(stem, maxStemBytes);
   final safeStem = boundedStem.isEmpty ? 'video' : boundedStem;
-  return '$safeStem$marker$extension';
+  return '$safeStem$suffix$extension';
 }
 
 String _utf8Prefix(String value, int maxBytes) {
