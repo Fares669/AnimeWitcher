@@ -43,6 +43,9 @@ import '../../library/presentation/library_auth.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/account/account_providers.dart';
 import '../../settings/presentation/account_screen.dart';
+import '../../settings/presentation/general_settings_provider.dart';
+import '../../../core/services/artwork_fallback_service.dart';
+import '../../../core/utils/image_fallbacks.dart';
 
 import 'details_controller.dart';
 import 'download_launcher.dart';
@@ -64,6 +67,8 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
 import 'widgets/details_hero_actions.dart';
+import 'widgets/anime_overview_sheet.dart';
+import 'widgets/cinematic_anime_details_hero.dart';
 import 'widgets/details_hero_library_actions.dart';
 import 'widgets/details_hero_synopsis.dart';
 import 'widgets/details_expandable_section_header.dart';
@@ -266,6 +271,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _loadingUserRating = false;
   Future<void>? _heroRatingLoad;
   bool _heroRatingDialogOpen = false;
+  bool _cinematicOverviewOpen = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingAnimeId;
 
@@ -1049,13 +1055,77 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final textColor = theme.colorScheme.onSurface;
+    final cinematic =
+        supportsCinematicAnimeArtwork(item) &&
+        ref.watch(
+          generalSettingsProvider.select((s) => s.cinematicAnimeDetails),
+        );
     _syncPersistentGlassHeader(
       context: context,
-      foregroundColor: textColor,
-      fallbackColor: isLarge && isDark
+      foregroundColor: cinematic ? Colors.white : textColor,
+      fallbackColor: cinematic || (isLarge && isDark)
           ? Colors.black45
           : theme.colorScheme.surfaceContainerHigh,
     );
+
+    if (cinematic) {
+      return _buildSelectionScaffold(
+        appBar: buildDesktopArtworkBackBar(context, overDarkArtwork: true),
+        body: CinematicAnimeDetailsHero(
+          key: const ValueKey('cinematic-anime-details-hero'),
+          item: item,
+          compact: !isLarge,
+          onRefresh: _refreshDetails,
+          onMore: () => _openCinematicOverview(context, item),
+          onViewArtwork: AppImageFallbacks.poster(item.posterViewerUrl) == null
+              ? null
+              : () => _showPosterViewer(context, item),
+          reportAction: _buildTopReportAction(
+            context,
+            item,
+            foregroundColor: Colors.white,
+          ),
+          actions: RepaintBoundary(
+            child: _buildDesktopHeroActionRow(
+              context,
+              item,
+              foregroundColor: textColor,
+              fallbackColor: isDark ? Colors.black45 : Colors.white54,
+            ),
+          ),
+          synopsis: detailsAsync.hasError && item.description == null
+              ? null
+              : DetailsHeroSynopsis(
+                  original: item.description,
+                  resolved: detailsAsync.asData?.value,
+                  mode: DetailsHeroSynopsisMode.excerpt,
+                  textAlign: TextAlign.center,
+                ),
+          nextAiring: NextAiringChip.forSchedule(item.nextAiring),
+          slivers: [
+            if (shouldShowAdultContentWarning(item))
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: AdultContentWarningBanner(),
+                ),
+              ),
+            if (isLarge)
+              SliverToBoxAdapter(
+                child: _buildDesktopEpisodesContent(
+                  context,
+                  item,
+                  episodesAsync,
+                ),
+              )
+            else
+              ..._buildPhoneEpisodeSlivers(context, item, episodesAsync),
+            if (detailsAsync.hasError)
+              SliverToBoxAdapter(child: _buildDetailsErrorPanel(context)),
+          ],
+        ),
+      );
+    }
 
     return _buildSelectionScaffold(
       appBar: buildDesktopArtworkBackBar(context),
@@ -1113,6 +1183,30 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               ),
       ),
     );
+  }
+
+  Future<void> _openCinematicOverview(
+    BuildContext context,
+    MultimediaItem item,
+  ) async {
+    if (_cinematicOverviewOpen || ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _cinematicOverviewOpen = true;
+    try {
+      await showAnimeOverviewSheet(
+        context: context,
+        item: item,
+        entryItem: widget.item,
+        onGenreTap: _openGenreResults,
+        extraTabsBuilder: (_, currentItem) => mounted
+            ? _buildDetailsExtraTabs(currentItem, overview: true)
+            : const SizedBox.shrink(),
+      );
+    } finally {
+      _cinematicOverviewOpen = false;
+      if (mounted && appleUsesPersistentLiquidGlassHeader) setState(() {});
+    }
   }
 
   /// Keep phone sections lazy and mount them in the existing flight stages.
@@ -1383,15 +1477,19 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return items.where(seen.add).toList(growable: false);
   }
 
-  void _openExtraAnime(MultimediaItem parent, MultimediaItem child) {
+  void _openExtraAnime(
+    MultimediaItem parent,
+    MultimediaItem child, {
+    BuildContext? navigationContext,
+  }) {
     final target = _inheritProvider(parent, child);
-    target.openDetails(context);
+    target.openDetails(navigationContext ?? context);
   }
 
-  void _openCharacter(Actor actor) {
+  void _openCharacter(Actor actor, {BuildContext? navigationContext}) {
     final id = actor.id?.trim() ?? '';
     if (id.isEmpty) return;
-    Navigator.of(context).push(
+    Navigator.of(navigationContext ?? context).push(
       CardFlight.route<void>(
         builder: (_) => CharacterDetailsScreen(
           characterId: id,
@@ -1402,14 +1500,19 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  void _openAnimeCharacters(MultimediaItem item, {String? characterType}) {
+  void _openAnimeCharacters(
+    MultimediaItem item, {
+    String? characterType,
+    BuildContext? navigationContext,
+  }) {
     final animeId = animeWitcherAnimeCommentTarget(item)?.animeId;
     if (animeId == null || animeId.isEmpty) return;
-    Navigator.of(context).push(
+    final origin = navigationContext ?? context;
+    Navigator.of(origin).push(
       MaterialPageRoute<void>(
         builder: (_) => AnimeCharactersScreen(
           animeId: animeId,
-          animeTitle: catalogDisplayTitle(context, item),
+          animeTitle: catalogDisplayTitle(origin, item),
           characterType: characterType,
         ),
       ),
@@ -1441,7 +1544,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   })?
   _extraMediaSnapshot;
 
-  Widget _buildDetailsExtraTabs(MultimediaItem item) {
+  Widget _buildDetailsExtraTabs(MultimediaItem item, {bool overview = false}) {
     final provider = detailsControllerProvider(
       detailsControllerKey(widget.item),
     );
@@ -1469,6 +1572,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           relatedHasMore: sections.relatedHasMore,
           similarHasMore: sections.similarHasMore,
           controller: tabsRef.read(provider.notifier),
+          overview: overview,
         );
       },
     );
@@ -1483,6 +1587,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     required bool relatedHasMore,
     required bool similarHasMore,
     required DetailsController controller,
+    required bool overview,
   }) {
     // Related wins on an identity present in both tabs. Seed the set while
     // building that tab, then deduplicate Similar against it in one pass.
@@ -1535,7 +1640,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final related = snapshot.related;
     final similarState = snapshot.similar;
     return DetailsExtraTabs(
-      key: _extraTabsKey,
+      key: overview ? null : _extraTabsKey,
       similar: similarState,
       related: relatedState.hasValue
           ? AsyncData<List<MultimediaItem>>(related)
@@ -1546,9 +1651,20 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       similarHasMore: similarHasMore,
       cast: castState,
       contentPadding: EdgeInsets.zero,
+      initialIndex: overview
+          ? detailsExtraRelatedTabIndex
+          : detailsExtraSimilarTabIndex,
+      compactEmpty: overview,
       onTabBecameVisible: _onExtraTabBecameVisible,
-      onAnimeTap: (child) => _openExtraAnime(item, child),
-      onCharacterTap: _openCharacter,
+      onAnimeTap: (child) => _openExtraAnime(
+        item,
+        child,
+        navigationContext: overview ? context : null,
+      ),
+      onCharacterTap: (actor) => _openCharacter(
+        actor,
+        navigationContext: overview ? context : null,
+      ),
       onShowMoreSimilar: () {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
@@ -1564,7 +1680,11 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         );
       },
       onShowMoreCharacters: (role) {
-        _openAnimeCharacters(item, characterType: role);
+        _openAnimeCharacters(
+          item,
+          characterType: role,
+          navigationContext: overview ? context : null,
+        );
       },
       onRetrySimilar: controller.loadRecommendationsIfNeeded,
       onRetryRelated: controller.loadRelatedIfNeeded,

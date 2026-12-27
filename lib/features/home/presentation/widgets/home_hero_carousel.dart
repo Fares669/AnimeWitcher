@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'home_hero_cinematic_title.dart';
 import 'home_hero_layout.dart';
 
 import 'package:flutter/material.dart';
@@ -49,6 +50,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
   final void Function(MultimediaItem)? onTap;
   final void Function(MultimediaItem)? onPlay;
   final VoidCallback? onNavigateUp;
+  final bool cinematicAnimeDetails;
 
   /// Called once after initState with the internal [HeroCarouselController]
   /// so the parent can drive prev/next from an external UI (e.g. header arrows).
@@ -61,6 +63,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
     this.onTap,
     this.onPlay,
     this.onNavigateUp,
+    this.cinematicAnimeDetails = false,
     this.onControllerReady,
   });
 
@@ -1007,15 +1010,31 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final compactLandscape =
         context.isHandsetLandscape ||
         (context.isDesktopLandscape && size.height < 560);
+    final cinematicArtwork = widget.cinematicAnimeDetails
+        ? homeHeroCinematicArtworkRequest(movie)
+        : null;
     final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+    final scaler = MediaQuery.textScalerOf(context);
+    final titleTextHeight =
+        scaler.scale(_titleFontSize(isDesktop, compactLandscape)) * 1.2 +
+        LayoutConstants.spacingXs;
+    final logoHeight = math.min(
+      height * 0.4,
+      compactLandscape ? 72.0 : (isDesktop ? 120.0 : 84.0),
+    );
+    final cinematicTitleHeight = math.max(
+      titleTextHeight,
+      logoHeight + LayoutConstants.spacingXs,
+    );
     final synopsis = isDesktop ? movie.description?.trim() ?? '' : '';
     int synopsisLines = 0;
     if (synopsis.isNotEmpty) {
       // The title and Play must survive short windows and large text. Budget
       // any remaining room for the optional summary rather than clipping
       // the start of the stack behind the artwork edge.
-      final scaler = MediaQuery.textScalerOf(context);
-      final titleHeight = hasLogo
+      final titleHeight = cinematicArtwork != null
+          ? cinematicTitleHeight
+          : hasLogo
           ? compactLandscape
                 ? 88 + LayoutConstants.spacingSm
                 : 140 + LayoutConstants.spacingLg
@@ -1045,7 +1064,24 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (hasLogo)
+        if (cinematicArtwork != null)
+          HomeHeroCinematicTitle(
+            artwork: cinematicArtwork,
+            title: title,
+            height: cinematicTitleHeight,
+            logoHeight: logoHeight,
+            maxLogoWidth: compactLandscape ? 220 : (isDesktop ? 360 : 300),
+            alignment: isDesktop
+                ? AlignmentDirectional.bottomStart
+                : Alignment.bottomCenter,
+            fallback: _buildTitleFallback(
+              context,
+              title,
+              isDesktop: isDesktop,
+              compactLandscape: compactLandscape,
+            ),
+          )
+        else if (hasLogo)
           Padding(
             padding: EdgeInsets.only(
               bottom: compactLandscape
@@ -1282,7 +1318,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: Colors.white,
-          fontSize: compactLandscape ? 18 : (isDesktop ? 26 : 19),
+          fontSize: _titleFontSize(isDesktop, compactLandscape),
           // Match MultimediaCard title typography: use the app's default
           // font face with the same semibold weight and line height.
           fontWeight: FontWeight.w600,
@@ -1293,6 +1329,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     );
   }
 }
+
+double _titleFontSize(bool isDesktop, bool compactLandscape) =>
+    compactLandscape ? 18 : (isDesktop ? 26 : 19);
 
 /// The two posters scale as they crossfade, but their contents rarely change.
 /// Retain the slide in the transform layer itself, only during the transition.

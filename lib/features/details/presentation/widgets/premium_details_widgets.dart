@@ -21,7 +21,13 @@ String _detailsText(
 class MetadataBar extends ConsumerWidget {
   final MultimediaItem item;
   final bool isLoading;
-  const MetadataBar({super.key, required this.item, this.isLoading = false});
+  final bool centered;
+  const MetadataBar({
+    super.key,
+    required this.item,
+    this.isLoading = false,
+    this.centered = false,
+  });
 
   String? _clean(dynamic raw) {
     if (raw == null) return null;
@@ -149,6 +155,7 @@ class MetadataBar extends ConsumerWidget {
 
   Widget _buildMetadataRow(List<Widget> entries, TextStyle? separatorStyle) {
     return Wrap(
+      alignment: centered ? WrapAlignment.center : WrapAlignment.start,
       spacing: 8,
       runSpacing: 7,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -237,7 +244,9 @@ class MetadataBar extends ConsumerWidget {
     // Visibility and the rendered badges share one fresh projection.
     final ratings = AnimeDetailsRatings.fromItem(item);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: centered
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
         _buildMetadataRow(firstRow, separatorStyle),
         if (secondRow.isNotEmpty) ...[
@@ -246,7 +255,7 @@ class MetadataBar extends ConsumerWidget {
         ],
         if (ratings.hasSummary) ...[
           const SizedBox(height: 2),
-          DetailsRatingsSummary(ratings: ratings),
+          DetailsRatingsSummary(ratings: ratings, centered: centered),
         ],
       ],
     );

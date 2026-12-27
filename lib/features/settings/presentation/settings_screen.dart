@@ -520,6 +520,28 @@ class _SettingsSectionView extends ConsumerWidget {
         AppLanguageSettingsTile(routeContext: routeContext),
         Consumer(
           builder: (context, rowRef, _) => SettingsToggleTile(
+            key: const ValueKey('settings-cinematic-anime-details'),
+            icon: Icons.movie_filter_outlined,
+            title: appText(
+              context,
+              english: 'Cinematic anime pages',
+              arabic: 'تصميم سينمائي لصفحات الأنمي',
+            ),
+            subtitle: appText(
+              context,
+              english: 'Wide artwork, title logos, and a new details panel',
+              arabic: 'صور عريضة وشعارات للعناوين ولوحة تفاصيل جديدة',
+            ),
+            value: rowRef.watch(
+              generalSettingsProvider.select((s) => s.cinematicAnimeDetails),
+            ),
+            onChanged: (enabled) => rowRef
+                .read(generalSettingsProvider.notifier)
+                .setCinematicAnimeDetails(enabled),
+          ),
+        ),
+        Consumer(
+          builder: (context, rowRef, _) => SettingsToggleTile(
             key: const ValueKey('settings-interface-blur'),
             icon: Icons.blur_on_rounded,
             title: appText(

@@ -855,11 +855,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             final leading = builders.isEmpty;
             builders.add((
               id,
-              (context) => HomeHeroCarousel(
-                movies: items,
+              (context) => _buildHomeHero(
+                context,
+                items,
                 scrollController: leading ? _scrollController : null,
-                onTap: (item) => item.openDetails(context),
-                onPlay: (item) => item.openDetails(context, autoPlay: true),
               ),
             ));
           } else {
@@ -1049,6 +1048,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         .push<void>(context);
   }
 
+  Widget _buildHomeHero(
+    BuildContext context,
+    List<MultimediaItem> movies, {
+    ScrollController? scrollController,
+  }) {
+    return Consumer(
+      builder: (_, ref, _) => HomeHeroCarousel(
+        movies: movies,
+        scrollController: scrollController,
+        cinematicAnimeDetails: ref.watch(
+          generalSettingsProvider.select((state) => state.cinematicAnimeDetails),
+        ),
+        onTap: (item) => item.openDetails(context),
+        onPlay: (item) => item.openDetails(context, autoPlay: true),
+      ),
+    );
+  }
+
   void _openNewChapters(
     BuildContext context,
     String title,
@@ -1105,13 +1122,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           slivers: [
             if (heroMovies != null)
               SliverToBoxAdapter(
-                child: HomeHeroCarousel(
-                  movies: heroMovies,
+                child: _buildHomeHero(
+                  context,
+                  heroMovies,
                   scrollController: _scrollController,
-                  onTap: (item) {
-                    item.openDetails(context);
-                  },
-                  onPlay: (item) => item.openDetails(context, autoPlay: true),
                 ),
               )
             else if (!isWidescreen)

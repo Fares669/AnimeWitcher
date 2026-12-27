@@ -1,0 +1,558 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
+import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/features/details/presentation/details_controller.dart';
+import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
+import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
+import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:animewitcher/features/library/presentation/library_state.dart';
+import 'package:animewitcher/features/onboarding/first_run_setup_screen.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
+import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../support/arabic_surface_capture.dart' show loadArabicSurfaceFonts;
+import '../../../support/memory_storage_service.dart';
+
+const _phone = Size(390, 844);
+const _landscape = Size(844, 390);
+const _canvas = ValueKey('cinematic-preview-surface');
+const _homeLogo = ValueKey('home-hero-clear-logo');
+const _hero = ValueKey('cinematic-anime-details-hero');
+const _banner = ValueKey('cinematic-anime-banner');
+const _logo = ValueKey('cinematic-anime-logo');
+const _more = ValueKey('cinematic-anime-more');
+const _overview = ValueKey('cinematic-anime-overview');
+const _close = ValueKey('cinematic-anime-overview-close');
+const _setting = ValueKey('settings-cinematic-anime-details');
+const _site = 'https://cinematic.fixture.invalid';
+const _sourceId = 'preview.catalogue';
+const _title = 'بلاك كلوفر';
+const _synopsis =
+    'في مملكة يشكّل فيها السحر كل شيء، ينشأ آستا ويونو معاً ويحلمان بأن يصبح '
+    'أحدهما إمبراطور السحر. يمتلك يونو موهبة استثنائية، فيما يبدأ آستا رحلته '
+    'من دون أي قدرة سحرية. حين يحين موعد اختيار كتب التعاويذ، يحصل آستا '
+    'على كتاب غامض يحمل ورقة نفل سوداء، ويكتشف قوة تغيّر مستقبل منافستهما. '
+    'ينضم إلى فرقة الثيران السوداء ويواجه مع رفاقه خصوماً من داخل المملكة وخارجها.';
+
+const _artKeys = [
+  'banner',
+  'poster',
+  'logo',
+  'episode-1',
+  'episode-2',
+  'episode-3',
+  'asta',
+  'yuno',
+  'noelle',
+  'film',
+  'sequel',
+  'spinoff',
+];
+
+String _art(String name) => '$_site/art/$name.png';
+
+final _works = [
+  MultimediaItem(
+    title: 'بلاك كلوفر: سيف إمبراطور السحر',
+    url: '$_site/anime/sword-of-the-wizard-king',
+    posterUrl: _art('film'),
+    contentType: MultimediaContentType.movie,
+    provider: _sourceId,
+    relationType: 'SIDE_STORY',
+    year: 2023,
+  ),
+  MultimediaItem(
+    title: 'بلاك كلوفر: الموسم الثاني',
+    url: '$_site/anime/black-clover-2',
+    posterUrl: _art('sequel'),
+    contentType: MultimediaContentType.anime,
+    provider: _sourceId,
+    relationType: 'SEQUEL',
+  ),
+  MultimediaItem(
+    title: 'بلاك كلوفر: الحكايات القصيرة',
+    url: '$_site/anime/squishy-black-clover',
+    posterUrl: _art('spinoff'),
+    contentType: MultimediaContentType.anime,
+    provider: _sourceId,
+    relationType: 'SPIN_OFF',
+    year: 2019,
+  ),
+];
+
+final _series = MultimediaItem(
+  url: '$_site/anime/black-clover',
+  title: _title,
+  description: _synopsis,
+  posterUrl: _art('poster'),
+  bannerUrl: _art('banner'),
+  logoUrl: _art('logo'),
+  contentType: MultimediaContentType.anime,
+  provider: _sourceId,
+  catalogType: 'مسلسل',
+  source: 'مانجا',
+  year: 2017,
+  duration: 24,
+  score: 8.2,
+  status: ShowStatus.completed,
+  contentRating: '+13',
+  tags: const ['أكشن', 'مغامرات', 'خيال'],
+  syncData: const {
+    'englishTitle': 'Black Clover',
+    'awStudio': 'Pierrot',
+    'awCountry': 'اليابان',
+    'awStartDate': '2017-10-03',
+    'awEndDate': '2021-03-30',
+  },
+  episodes: [
+    for (final (index, name) in ['آستا ويونو', 'وعد الصديقين', 'إلى العاصمة'].indexed)
+      Episode(
+        name: name,
+        url: '$_site/watch/black-clover/${index + 1}',
+        episode: index + 1,
+        season: 1,
+        dubStatus: DubStatus.subbed,
+        runtime: 24,
+        posterUrl: _art('episode-${index + 1}'),
+      ),
+  ],
+  cast: [
+    Actor(name: 'آستا', id: '123285', image: _art('asta'), role: 'main'),
+    Actor(name: 'يونو', id: '123284', image: _art('yuno'), role: 'main'),
+    Actor(name: 'نويل سيلفا', id: '123283', image: _art('noelle'), role: 'main'),
+  ],
+  // A fixture play target only. The capture never launches YouTube.
+  trailers: [Trailer(url: '$_site/trailer/black-clover')],
+  related: _works,
+);
+
+Map<String, List<MultimediaItem>> _fixtureShelves() => {
+  'Trending': [_series],
+  'الأعمال المترابطة': _works,
+};
+
+class _Catalog extends AnimeWitcherProvider {
+  @override
+  String get packageName => _sourceId;
+  @override
+  String get name => 'Preview';
+  @override
+  String get mainUrl => _site;
+  @override
+  String get version => '1';
+  @override
+  List<String> get languages => const ['ar'];
+  @override
+  Set<ProviderType> get supportedTypes => const {ProviderType.anime};
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() async => _fixtureShelves();
+
+  @override
+  Future<MultimediaItem> getDetails(String url) async => _series;
+
+  @override
+  Future<List<MultimediaItem>> search(
+    String query, {
+    CancelToken? cancelToken,
+  }) async => const [];
+
+  @override
+  Future<List<StreamResult>> loadStreams(String url) async => const [];
+}
+
+class _Home extends HomeData {
+  @override
+  HomeState build() => HomeSuccess(_fixtureShelves());
+}
+
+class _Details extends DetailsController {
+  @override
+  DetailsState build(String itemUrl) => DetailsState(
+    details: AsyncData(_series),
+    episodes: AsyncData(_series.episodes!),
+    cast: AsyncData(_series.cast!),
+    trailers: AsyncData(_series.trailers!),
+    related: AsyncData(_works),
+    recommendations: const AsyncData(<MultimediaItem>[]),
+    seasonMap: {1: _series.episodes!},
+    item: _series,
+    basicDetailsResolved: true,
+    nextAiringResolved: true,
+  );
+
+  @override
+  Future<void> loadDetails(MultimediaItem item, {bool autoPlay = false}) async {}
+
+  @override
+  Future<void> loadEpisodesOnDemand({bool forceReload = false}) async {}
+}
+
+class _Preferences extends MemoryStorageService {
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) =>
+      settings[key] as T? ?? defaultValue;
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
+}
+
+class _Library extends Library {
+  @override
+  LibraryState build() =>
+      const LibraryEmpty(LibraryCategory.favorite, LibraryMediaKind.anime);
+
+  @override
+  bool isFavorite(String url, {String? providerId}) => false;
+
+  @override
+  LibraryCategory? itemCategory(
+    String url, {
+    String? providerId,
+    bool manga = false,
+  }) => null;
+}
+
+class _Downloads extends DownloadsNotifier {
+  @override
+  Future<List<DownloadItem>> build() async => const [];
+}
+
+class _SignedOut extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+class _EmptyHistory extends ContinueWatchingNotifier {
+  @override
+  List<HistoryItem> build() => const [];
+
+  @override
+  Future<void> refreshFromServer() async {}
+}
+
+class _CachePaths extends PathProviderPlatform {
+  _CachePaths(this.path);
+  final String path;
+
+  @override
+  Future<String?> getTemporaryPath() async => path;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => path;
+}
+
+Finder _decodedInside(Key key) => find.descendant(
+  of: find.byKey(key),
+  matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+  matchRoot: true,
+);
+
+Future<void> _waitFor(WidgetTester tester, List<Finder> targets) async {
+  // Disk cache and image codecs finish in real time, not the test fake clock.
+  for (var i = 0; i < 200; i++) {
+    if (targets.every((finder) => finder.evaluate().isNotEmpty)) {
+      await tester.pumpAndSettle();
+      return;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 15)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  for (final target in targets) {
+    expect(target, findsWidgets);
+  }
+}
+
+Future<void> _showAppearance(WidgetTester tester, GoRouter router) async {
+  unawaited(router.push<void>('/settings'));
+  await tester.pumpAndSettle();
+  final appearance = find.byKey(const ValueKey(SettingsSection.appearance));
+  await tester.ensureVisible(appearance);
+  await tester.tap(appearance);
+  await tester.pumpAndSettle();
+  await tester.ensureVisible(find.byKey(_setting));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  final path = Platform.environment['AW_ANIME_PREVIEW_DIR'];
+  final fixtures = Platform.environment['AW_ANIME_PREVIEW_ARTWORK_DIR'];
+  late Directory cachePath;
+  late PathProviderPlatform originalPaths;
+  late BaseCacheManager originalDefaultCache;
+  late DefaultCacheManager cache;
+
+  if (path != null) {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    setUpAll(() async {
+      expect(fixtures, isNotNull, reason: 'Prepare the preview art first.');
+      await loadArabicSurfaceFonts();
+      cachePath = await Directory.systemTemp.createTemp('anime-preview-cache-');
+      originalPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _CachePaths(cachePath.path);
+      originalDefaultCache = CachedNetworkImageProvider.defaultCacheManager;
+      cache = DefaultCacheManager();
+      CachedNetworkImageProvider.defaultCacheManager = cache;
+
+      for (final name in _artKeys) {
+        final bytes = await File('$fixtures/$name.png').readAsBytes();
+        final url = _art(name);
+        for (final manager in [posterCacheManager, cache]) {
+          await manager.putFile(
+            url,
+            bytes,
+            fileExtension: 'png',
+            maxAge: const Duration(days: 1),
+          );
+        }
+      }
+    });
+
+    tearDownAll(() async {
+      CachedNetworkImageProvider.defaultCacheManager = originalDefaultCache;
+      await posterCacheManager.dispose();
+      if (!identical(cache, originalDefaultCache)) await cache.dispose();
+      PathProviderPlatform.instance = originalPaths;
+      await cachePath.delete(recursive: true);
+    });
+  }
+
+  testWidgets(
+    'capture the real cinematic anime journey from the Settings switch',
+    (tester) async {
+      final output = Directory(path!)..createSync(recursive: true);
+      final files = <Map<String, Object>>[];
+      Future<void> screenshot(String name) async {
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.takeException(), isNull);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(_canvas),
+        );
+        await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 2);
+          try {
+            final png = (await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            ))!;
+            await File('${output.path}/$name.png').writeAsBytes(
+              png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            );
+            files.add({
+              'file': '$name.png',
+              'width': image.width,
+              'height': image.height,
+            });
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+
+      const phoneInsets = FakeViewPadding(top: 47, bottom: 34);
+      tester.view
+        ..physicalSize = _phone
+        ..devicePixelRatio = 1
+        ..padding = phoneInsets
+        ..viewPadding = phoneInsets;
+      addTearDown(tester.view.reset);
+      final visibility = VisibilityDetectorController.instance;
+      final interval = visibility.updateInterval;
+      visibility.updateInterval = Duration.zero;
+      final artworkFallback = artworkFallbackEnabled.value;
+      artworkFallbackEnabled.value = false;
+      const secureStorage = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(secureStorage, (_) async => null);
+      addTearDown(() {
+        visibility.updateInterval = interval;
+        artworkFallbackEnabled.value = artworkFallback;
+        messenger.setMockMethodCallHandler(secureStorage, null);
+      });
+
+      final prefs = _Preferences()..settings[FirstRunSetup.storageKey] = 'done';
+      final source = _Catalog();
+      final container = ProviderContainer(
+        retry: (_, _) => null,
+        overrides: [
+          storageServiceProvider.overrideWithValue(prefs),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+          homeDataProvider.overrideWith(_Home.new),
+          detailsControllerProvider(_series.url).overrideWith(_Details.new),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+          continueWatchingProvider.overrideWith(_EmptyHistory.new),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+          libraryProvider.overrideWith(_Library.new),
+          downloadsProvider.overrideWith(_Downloads.new),
+          logicalDownloadStoreV2Provider.overrideWithValue(
+            InMemoryLogicalDownloadStoreV2(),
+          ),
+        ],
+      );
+      final router = GoRouter(
+        initialLocation: '/home',
+        routes: [
+          GoRoute(
+            path: '/home',
+            builder: (_, __) => const HomeScreen(),
+          ),
+          GoRoute(
+            path: '/settings',
+            builder: (_, __) => const SettingsScreen(),
+          ),
+          GoRoute(
+            path: '/details',
+            pageBuilder: (context, state) =>
+                DetailsRoute($extra: state.extra! as DetailsRouteExtra)
+                    .buildPage(context, state),
+          ),
+        ],
+      );
+      addTearDown(() {
+        router.dispose();
+        container.dispose();
+      });
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createDarkTheme(null),
+            routerConfig: router,
+            builder: (_, child) => RepaintBoundary(key: _canvas, child: child!),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(find.byKey(_homeLogo), findsNothing);
+
+      await _showAppearance(tester, router);
+      final settingsRow = find.byKey(_setting);
+      final toggle = find.descendant(of: settingsRow, matching: find.byType(Switch));
+      expect(toggle.hitTestable(), findsOneWidget);
+      expect(tester.widget<Switch>(toggle).value, isFalse);
+      await screenshot('settings-off');
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Switch>(toggle).value, isTrue);
+      expect(container.read(generalSettingsProvider).cinematicAnimeDetails, isTrue);
+      expect(prefs.settings['cinematic_anime_details'], isTrue);
+      await screenshot('settings-on');
+
+      // The appearance detail is a MaterialPageRoute on top of /settings.
+      Navigator.of(tester.element(settingsRow)).pop();
+      await tester.pumpAndSettle();
+      router.pop();
+      await tester.pumpAndSettle();
+
+      await _waitFor(tester, [_decodedInside(_homeLogo)]);
+      expect(find.byType(HomeHeroCarousel), findsOneWidget);
+      await screenshot('home-clearlogo');
+
+      // A genuine tap on the hero (outside its play and details buttons).
+      final carousel = tester.getRect(find.byType(HomeHeroCarousel));
+      await tester.tapAt(Offset(carousel.center.dx, carousel.top + 125));
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailsScreen), findsOneWidget);
+      expect(find.byKey(_hero), findsOneWidget);
+      expect(
+        Directionality.of(tester.element(find.byKey(_hero))),
+        TextDirection.rtl,
+      );
+      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      await screenshot('anime-details');
+
+      final more = find.byKey(_more);
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      expect(more.hitTestable(), findsOneWidget);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      final overview = find.byKey(_overview);
+      expect(overview, findsOneWidget);
+      expect(
+        find.descendant(of: overview, matching: find.text(_synopsis)),
+        findsOneWidget,
+      );
+      await screenshot('anime-more');
+      await tester.tap(find.byKey(_close));
+      await tester.pumpAndSettle();
+      expect(overview, findsNothing);
+      expect(find.byType(DetailsScreen), findsOneWidget);
+
+      const landscapeInsets = FakeViewPadding(left: 47, right: 47, bottom: 21);
+      tester.view
+        ..physicalSize = _landscape
+        ..padding = landscapeInsets
+        ..viewPadding = landscapeInsets;
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(_hero));
+      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      await screenshot('anime-details-landscape');
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(files, hasLength(6));
+      File('${output.path}/capture.json').writeAsStringSync(
+        const JsonEncoder.withIndent('  ').convert({
+          'renderer': 'Flutter widget tester (Linux; not an iPhone recording)',
+          'targetPlatform': 'iOS',
+          'locale': 'ar',
+          'fixture': 'Black Clover; catalogue, switching and artwork caches isolated',
+          'characterArtwork': 'See artwork-sources.json for URLs and fallbacks.',
+          'capturePixelRatio': 2,
+          'screens': files,
+        }),
+      );
+    },
+    skip: path == null,
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+}
