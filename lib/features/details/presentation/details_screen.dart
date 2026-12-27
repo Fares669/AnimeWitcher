@@ -45,7 +45,6 @@ import '../../../core/account/account_providers.dart';
 import '../../settings/presentation/account_screen.dart';
 import '../../settings/presentation/general_settings_provider.dart';
 import '../../../core/services/artwork_fallback_service.dart';
-import '../../../core/utils/image_fallbacks.dart';
 
 import 'details_controller.dart';
 import 'download_launcher.dart';
@@ -1095,9 +1094,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           item: item,
           compact: !isLarge,
           onRefresh: _refreshDetails,
-          onViewArtwork: AppImageFallbacks.poster(item.posterViewerUrl) == null
-              ? null
-              : () => _showPosterViewer(context, item),
           reportAction: _buildTopReportAction(
             context,
             item,

@@ -588,6 +588,15 @@ void main() {
       await _settleRoute(tester);
       expect(find.byType(DetailsScreen), findsOneWidget);
       expect(find.byKey(_hero), findsOneWidget);
+      // A title with real cached artwork must not show the artwork viewer
+      // button in the cinematic header. The traditional poster viewer remains.
+      expect(
+        find.descendant(
+          of: find.byKey(_hero),
+          matching: find.byIcon(Icons.fullscreen_rounded),
+        ),
+        findsNothing,
+      );
       expect(
         Directionality.of(tester.element(find.byKey(_hero))),
         TextDirection.rtl,

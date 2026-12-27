@@ -32,7 +32,6 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
     required this.slivers,
     this.nextAiring,
     this.reportAction,
-    this.onViewArtwork,
   });
 
   final MultimediaItem item;
@@ -43,7 +42,6 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
   final List<Widget> slivers;
   final Widget? nextAiring;
   final Widget? reportAction;
-  final VoidCallback? onViewArtwork;
 
   Future<void> _copyTitle(BuildContext context, String title) async {
     await Clipboard.setData(ClipboardData(text: title));
@@ -185,36 +183,12 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
                               ),
                             ),
                           ),
-                          if (reportAction != null || onViewArtwork != null)
+                          if (reportAction != null)
                             Positioned(
                               top: safe.top + 5,
                               right:
                                   safe.right + 8 + windowControlsTrailingInset,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (onViewArtwork != null)
-                                    IconButton(
-                                      tooltip: appText(
-                                        context,
-                                        english: 'View artwork',
-                                        arabic: 'عرض الصورة',
-                                      ),
-                                      onPressed: onViewArtwork,
-                                      style: IconButton.styleFrom(
-                                        foregroundColor: Colors.white,
-                                        backgroundColor: const Color(
-                                          0x45000000,
-                                        ),
-                                        minimumSize: const Size.square(44),
-                                      ),
-                                      icon: const Icon(
-                                        Icons.fullscreen_rounded,
-                                      ),
-                                    ),
-                                  if (reportAction != null) reportAction!,
-                                ],
-                              ),
+                              child: reportAction!,
                             ),
                         ],
                       ),

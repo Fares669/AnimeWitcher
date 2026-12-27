@@ -29,6 +29,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       var moreOpens = 0;
+      var reports = 0;
       final item = MultimediaItem(
         title: 'Fixture anime title',
         url: 'https://example.test/works/fixture',
@@ -59,6 +60,10 @@ void main() {
                   onMore: () => moreOpens++,
                 ),
                 actions: const SizedBox(height: 44),
+                reportAction: IconButton(
+                  icon: const Icon(Icons.flag_outlined),
+                  onPressed: () => reports++,
+                ),
                 slivers: const [
                   SliverToBoxAdapter(child: Text('Existing episode section')),
                 ],
@@ -74,6 +79,9 @@ void main() {
       expect(tester.getSize(find.byKey(_banner)).width, scenario.size.width);
       expect(find.byKey(_logo), findsNothing);
       expect(find.byKey(_title), findsOneWidget);
+      expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
+      await tester.tap(find.byIcon(Icons.flag_outlined));
+      expect(reports, 1);
       expect(
         tester.getCenter(find.byKey(_title)).dx,
         closeTo(scenario.size.width / 2, 1),
