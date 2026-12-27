@@ -1,0 +1,83 @@
+name: CardFlight comparison
+
+on:
+  push:
+    branches: [feat/apple-fluid-cardflight]
+    paths:
+      - .github/workflows/card-flight-comparison.yml
+      - lib/shared/widgets/card_flight.dart
+      - test/core/router/card_flight_capture_test.dart
+      - test/core/router/card_flight_test.dart
+      - tool/card_flight/compose.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: card-flight-comparison-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.repository == 'Fares669/AnimeWitcher'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BASE_SHA: c2aa7d2271ed1aa41559573121b70aec7c6174d8
+      FLIGHT: lib/shared/widgets/card_flight.dart
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+
+      - name: Install the repository test and video prerequisites
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev ffmpeg python3-pil
+
+      - name: Prepare dependencies and generated sources
+        run: |
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build
+
+      - name: Render identical gestures on both revisions
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          cp "$FLIGHT" "$RUNNER_TEMP/card_flight.candidate.dart"
+          trap 'cp "$RUNNER_TEMP/card_flight.candidate.dart" "$FLIGHT"' EXIT
+          git show "$BASE_SHA:$FLIGHT" > "$FLIGHT"
+          AW_CARD_FLIGHT_CAPTURE_DIR="$RUNNER_TEMP/before" flutter test --no-pub test/core/router/card_flight_capture_test.dart
+          cp "$RUNNER_TEMP/card_flight.candidate.dart" "$FLIGHT"
+          AW_CARD_FLIGHT_CAPTURE_DIR="$RUNNER_TEMP/after" flutter test --no-pub test/core/router/card_flight_capture_test.dart
+
+      - name: Compose the verified pair
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deliverables"
+          /usr/bin/python3 tool/card_flight/compose.py "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" "$RUNNER_TEMP/deliverables/card-flight-comparison.mp4"
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -show_entries format=duration "$RUNNER_TEMP/deliverables/card-flight-comparison.mp4"
+          ffmpeg -v error -i "$RUNNER_TEMP/deliverables/card-flight-comparison.mp4" -f null -
+          cp "$RUNNER_TEMP/after/capture.json" "$RUNNER_TEMP/deliverables/"
+          {
+            echo "Before: $BASE_SHA"
+            echo "After: $GITHUB_SHA"
+            flutter --version
+          } > "$RUNNER_TEMP/deliverables/revisions.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: card-flight-comparison
+          path: ${{ runner.temp }}/deliverables/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Test the candidate CardFlight regression suite
+        run: flutter test --no-pub test/core/router/card_flight_test.dart
