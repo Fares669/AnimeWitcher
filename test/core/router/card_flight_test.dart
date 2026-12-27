@@ -1493,13 +1493,23 @@ void main() {
         final beforeRelease = _geometry(tester);
         final beforeAlpha = _pageOpacity(tester).opacity;
         if (!cancel) {
-          expect(_lift, findsOneWidget);
-          expect(beforeAlpha, inExclusiveRange(0, 1));
+          // The clip is already near the card, but the face still belongs
+          // to the detail page until Cupertino commits Back.
+          expect(route.animation!.value, inExclusiveRange(0, .2));
         }
+        expect(_lift, findsNothing);
+        expect(beforeAlpha, 1);
         await gesture.up();
         await tester.pump();
         expect(_geometry(tester), beforeRelease);
         expect(_pageOpacity(tester).opacity, beforeAlpha);
+        expect(_lift, findsNothing);
+        if (!cancel) {
+          expect(route.isCurrent, isFalse);
+          await tester.pump(const Duration(milliseconds: 32));
+          expect(_lift, findsOneWidget);
+          expect(_pageOpacity(tester).opacity, inExclusiveRange(0, 1));
+        }
         await tester.pumpAndSettle();
         expect(find.byKey(_page), cancel ? findsOneWidget : findsNothing);
         expect(source.opacity, 1);
@@ -1512,6 +1522,58 @@ void main() {
       }
       expect(deck.scroll.offset, 120);
       expect(deck.opens, 1);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'a deep iOS Back that retracts and cancels never borrows the card face',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final slot = tester.getRect(find.byKey(_source));
+      await deck.enter(tester);
+      await tester.pumpAndSettle();
+      final page = tester.element(find.byKey(_page));
+      final route = ModalRoute.of(page)!;
+
+      void expectDetailsFace() {
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_lift, findsNothing);
+      }
+
+      final drag = await tester.startGesture(const Offset(1, 400));
+      await drag.moveBy(const Offset(28, 0));
+      await drag.moveBy(const Offset(322, 0));
+      await tester.pump();
+      expect(route.popGestureInProgress, isTrue);
+      expect(route.animation!.value, inExclusiveRange(0, .2));
+      final deep = _geometry(tester)!.outerRect;
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(_geometry(tester)!.outerRect, deep);
+      expectDetailsFace();
+
+      await drag.moveBy(const Offset(-262, 0));
+      await tester.pump();
+      expect(route.animation!.value, inExclusiveRange(.5, 1));
+      final retracted = _geometry(tester);
+      expectDetailsFace();
+      await drag.up();
+      await tester.pump();
+      expect(_geometry(tester), retracted);
+      expectDetailsFace();
+      for (var frame = 0; frame < 6; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expectDetailsFace();
+      }
+      await tester.pumpAndSettle();
+
+      expect(route.isCurrent, isTrue);
+      expect(route.popGestureInProgress, isFalse);
+      expect(tester.element(find.byKey(_page)), same(page));
+      expect(_geometry(tester), isNull);
+      expectDetailsFace();
+      expect(tester.getRect(find.byKey(_source, skipOffstage: false)), slot);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );

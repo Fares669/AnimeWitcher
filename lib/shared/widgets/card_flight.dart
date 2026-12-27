@@ -1458,6 +1458,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   _PageSpring? _pressPose;
   int _lastReturnUs = 0;
   double? _releasedAt;
+  double? _gestureDissolveStart;
   int? _pointer;
   VelocityTracker? _samples;
   _CardBounds? _origin;
@@ -1872,10 +1873,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // animation. A committed pop is no longer a finger moving outwards.
     // Use the controller for time, but start at the last presented frame
     // even when the last pointer update and the release share one frame.
-    final release = popGestureInProgress && !_reversingCancel
-        ? controller?.value
-        : null;
+    final gestureValue = popGestureInProgress ? controller?.value : null;
+    final release = _reversingCancel ? null : gestureValue;
     final popped = super.didPop(result);
+    // A pointer-up may cancel Back, and a system pointer cancellation may
+    // commit it. Only the committed route can start the visual handoff.
+    if (popped && gestureValue != null && gestureValue > 0) {
+      _gestureDissolveStart = gestureValue;
+    }
     if (popped && release != null && release > 0) {
       _releasedAt = release;
       final samples = _samples;
@@ -1998,6 +2003,8 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    final theme = Theme.of(context);
+    final isIOS = theme.platform == TargetPlatform.iOS;
     final overlay = navigator?.overlay?.context.findRenderObject();
     final moving =
         !animation.isCompleted &&
@@ -2200,15 +2207,24 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       );
       // Dissolve just once, close to the card. The page covers the real
       // face instead of fading both against the list, so posters behind
-      // them don't ghost through. Use expansion (not time) to keep swipes,
-      // reversals and releases on the very same frame.
+      // them don't ghost through. Back can move and resize the iOS detail
+      // surface while held, but it only hands off to the card on commit.
       const cardOnly = .02;
       const pageOnly = .20;
-      final dissolve = vanished == null
+      var dissolve = vanished == null
           ? shown
           : missingProgress * math.max(pageOnly, vanished.shown);
-      incoming = vanished?.opacity ?? 1;
-      if (dissolve < pageOnly) {
+      final commit = isIOS ? _gestureDissolveStart : null;
+      final holdingDetail = isIOS && popGestureInProgress && commit == null;
+      if (commit != null) {
+        // On a deep swipe the held rect is already in the dissolve zone.
+        // Rebase the dissolve independently so its first settle frame still
+        // shows exactly the held face. The geometry/spring is unchanged.
+        final remaining = (animation.value / commit).clamp(0.0, 1.0);
+        dissolve = math.max(dissolve, pageOnly * remaining);
+      }
+      incoming = holdingDetail ? 1 : vanished?.opacity ?? 1;
+      if (!holdingDetail && dissolve < pageOnly) {
         final mix = math.max(
           0.0,
           (dissolve - cardOnly) / (pageOnly - cardOnly),
@@ -2297,7 +2313,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // above this page must still reach the platform builder.
     final key = moving && secondaryAnimation.isDismissed
         ? (
-            Theme.of(context).pageTransitionsTheme,
+            theme.pageTransitionsTheme,
             secondaryAnimation,
             popGestureInProgress,
             animation.status,
@@ -2311,8 +2327,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         secondaryAnimation,
         const Builder(builder: _FlightFrame.read),
       );
-      if (!flight._reduced &&
-          Theme.of(context).platform == TargetPlatform.iOS) {
+      if (!flight._reduced && isIOS) {
         _shell = Listener(
           onPointerDown: _sample,
           onPointerMove: _sample,
