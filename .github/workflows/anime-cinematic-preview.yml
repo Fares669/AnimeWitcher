@@ -28,9 +28,6 @@ jobs:
     if: github.repository == 'Fares669/AnimeWitcher'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      AW_ANIME_PREVIEW_DIR: ${{ runner.temp }}/anime-cinematic-preview
-      AW_ANIME_PREVIEW_ARTWORK_DIR: ${{ runner.temp }}/anime-cinematic-artwork
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,6 +55,9 @@ jobs:
       # mustn't hide test results, and vice versa.
       - name: Render the real app pages with isolated fixtures
         id: capture
+        env:
+          AW_ANIME_PREVIEW_DIR: ${{ runner.temp }}/anime-cinematic-preview
+          AW_ANIME_PREVIEW_ARTWORK_DIR: ${{ runner.temp }}/anime-cinematic-artwork
         run: |
           set -euo pipefail
           /usr/bin/python3 tool/anime_cinematic/prepare_artwork.py "$AW_ANIME_PREVIEW_ARTWORK_DIR"
@@ -100,7 +100,7 @@ jobs:
         if: steps.capture.outcome == 'success'
         with:
           name: cinematic-anime-preview
-          path: ${{ env.AW_ANIME_PREVIEW_DIR }}
+          path: ${{ runner.temp }}/anime-cinematic-preview
           if-no-files-found: error
           retention-days: 7
 
