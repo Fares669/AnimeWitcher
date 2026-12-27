@@ -25,6 +25,7 @@ class CinematicAnimeDetailsHero extends ConsumerStatefulWidget {
   const CinematicAnimeDetailsHero({
     super.key,
     required this.item,
+    this.baseItem,
     required this.compact,
     required this.onRefresh,
     required this.synopsis,
@@ -35,6 +36,7 @@ class CinematicAnimeDetailsHero extends ConsumerStatefulWidget {
   });
 
   final MultimediaItem item;
+  final MultimediaItem? baseItem;
   final bool compact;
   final Future<void> Function() onRefresh;
   final Widget synopsis;
@@ -185,15 +187,26 @@ class _CinematicAnimeDetailsHeroState
                 constraints: const BoxConstraints(maxWidth: 660),
                 child: Column(
                   children: [
-                    MetadataBar(item: item, centered: true),
-                    SizedBox(height: compact ? 14 : 18),
-                    widget.actions,
+                    MetadataBar(
+                      item: item,
+                      fallbackItem: widget.baseItem,
+                      cinematic: true,
+                      centered: true,
+                    ),
                     if (nextAiring != null) ...[
                       const SizedBox(height: 12),
                       nextAiring,
                     ],
-                    SizedBox(height: compact ? 16 : 22),
-                    widget.synopsis,
+                    SizedBox(height: compact ? 14 : 18),
+                    KeyedSubtree(
+                      key: const ValueKey('cinematic-anime-synopsis'),
+                      child: widget.synopsis,
+                    ),
+                    SizedBox(height: compact ? 8 : 12),
+                    KeyedSubtree(
+                      key: const ValueKey('cinematic-anime-actions'),
+                      child: widget.actions,
+                    ),
                   ],
                 ),
               ),
@@ -208,23 +221,37 @@ class _CinematicAnimeDetailsHeroState
             clipBehavior: Clip.none,
             children: [
               Positioned.fill(
+                child: ColoredBox(color: Theme.of(context).scaffoldBackgroundColor),
+              ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                // Never paint the art all the way to the section boundary.
+                // Both this clip and the opaque shade overlap by many px.
+                bottom: 22,
                 child: IgnorePointer(
                   child: ExcludeSemantics(
-                    child: Flow(
-                      clipBehavior: Clip.none,
-                      delegate: _ArtworkParallaxDelegate(
-                        _scroll,
-                        reduceMotion: media.disableAnimations,
+                    child: ClipRect(
+                      clipper: _HeroArtworkClipper(
+                        upwardBudget: media.size.height,
                       ),
-                      children: [
-                        _CinematicBackdrop(
-                          key: const ValueKey('cinematic-anime-banner'),
-                          banners: banners,
-                          poster: poster,
-                          width: width,
-                          portrait: portrait,
+                      child: Flow(
+                        clipBehavior: Clip.none,
+                        delegate: _ArtworkParallaxDelegate(
+                          _scroll,
+                          reduceMotion: media.disableAnimations,
                         ),
-                      ],
+                        children: [
+                          _CinematicBackdrop(
+                            key: const ValueKey('cinematic-anime-banner'),
+                            banners: banners,
+                            poster: poster,
+                            width: width,
+                            portrait: portrait,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -235,6 +262,19 @@ class _CinematicAnimeDetailsHeroState
                     key: const ValueKey('cinematic-anime-parallax-gradient'),
                     titleTop: titleTop,
                     logoHeight: logoHeight,
+                  ),
+                ),
+              ),
+              // Cover the final physical edge with the exact scaffold color.
+              // A fractional sliver translation cannot reveal artwork here.
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 28,
+                child: IgnorePointer(
+                  child: ColoredBox(
+                    color: Theme.of(context).scaffoldBackgroundColor,
                   ),
                 ),
               ),
@@ -474,8 +514,8 @@ class _CinematicForegroundShade extends StatelessWidget {
         final beforeTitle = stop(titleTop - logoHeight);
         final titleStart = stop(titleTop);
         final titleEnd = stop(titleTop + logoHeight + 10);
-        final belowCopy = math.max(titleEnd, stop(height - 42));
-        final full = math.max(belowCopy, stop(height - 8));
+        final belowCopy = math.max(titleEnd, stop(height - 72));
+        final full = math.max(belowCopy, stop(height - 42));
         return DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(

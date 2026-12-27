@@ -1092,6 +1092,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         body: CinematicAnimeDetailsHero(
           key: const ValueKey('cinematic-anime-details-hero'),
           item: item,
+          baseItem: widget.item,
           compact: !isLarge,
           onRefresh: _refreshDetails,
           reportAction: _buildTopReportAction(

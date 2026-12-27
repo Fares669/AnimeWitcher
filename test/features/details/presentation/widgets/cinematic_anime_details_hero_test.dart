@@ -2,6 +2,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_synopsis.dart';
+import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,6 +16,13 @@ const _more = ValueKey<String>('cinematic-anime-more');
 const _fade = ValueKey<String>('cinematic-anime-synopsis-fade');
 const _shade = ValueKey<String>('cinematic-anime-parallax-gradient');
 const _scroll = PageStorageKey<String>('cinematic-anime-details-scroll');
+const _metadata = ValueKey<String>('cinematic-anime-metadata');
+const _synopsis = ValueKey<String>('cinematic-anime-synopsis');
+const _actions = ValueKey<String>('cinematic-anime-actions');
+const _rating = ValueKey<String>('cinematic-anime-rating');
+const _year = ValueKey<String>('cinematic-anime-meta-year');
+const _type = ValueKey<String>('cinematic-anime-meta-type');
+const _status = ValueKey<String>('cinematic-anime-meta-status');
 
 const _viewportCases = [
   (size: Size(390, 844), locale: Locale('ar'), compact: true),
@@ -37,6 +45,11 @@ void main() {
         url: 'https://example.test/works/fixture',
         posterUrl: '',
         contentType: MultimediaContentType.anime,
+        year: 2017,
+        catalogType: 'مسلسل',
+        status: ShowStatus.completed,
+        score: 8.2,
+        contentRating: '13+',
       );
       await tester.pumpWidget(
         ProviderScope(
@@ -81,6 +94,31 @@ void main() {
       expect(tester.getSize(find.byKey(_banner)).width, scenario.size.width);
       expect(find.byKey(_logo), findsNothing);
       expect(find.byKey(_title), findsOneWidget);
+      expect(find.byKey(_metadata), findsOneWidget);
+      expect(find.byKey(_rating), findsOneWidget);
+      expect(find.text('8.2'), findsOneWidget);
+      final meta = tester.getRect(find.byKey(_metadata));
+      for (final key in [_year, _type, _status, _rating]) {
+        expect(
+          tester.getCenter(find.byKey(key)).dy,
+          closeTo(meta.center.dy, 1),
+        );
+      }
+      final isRtl = scenario.locale.languageCode == 'ar';
+      final x = [_year, _type, _status, _rating]
+          .map((key) => tester.getCenter(find.byKey(key)).dx)
+          .toList();
+      for (var i = 1; i < x.length; i++) {
+        expect(isRtl ? x[i] < x[i - 1] : x[i] > x[i - 1], isTrue);
+      }
+      expect(
+        meta.bottom,
+        lessThan(tester.getTopLeft(find.byKey(_synopsis)).dy),
+      );
+      expect(
+        tester.getTopLeft(find.byKey(_actions)).dy,
+        greaterThan(tester.getRect(find.byKey(_synopsis)).bottom),
+      );
       expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
       await tester.tap(find.byIcon(Icons.flag_outlined));
       expect(reports, 1);
@@ -102,6 +140,48 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('cinematic metadata preserves real source rating from card', (
+    tester,
+  ) async {
+    final resolved = MultimediaItem(
+      title: 'Sparse details',
+      url: 'https://example.test/details/sparse',
+      posterUrl: '',
+      contentType: MultimediaContentType.anime,
+    );
+    final card = resolved.copyWith(
+      year: 2026,
+      score: 8.15,
+      syncData: const {'awMalScore': '8.15'},
+    );
+    Widget page(MultimediaItem? fallback) => ProviderScope(
+      child: MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SizedBox(
+            width: 340,
+            child: MetadataBar(
+              item: resolved,
+              fallbackItem: fallback,
+              cinematic: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(page(card));
+    expect(find.byKey(_rating), findsOneWidget);
+    expect(find.text('MAL'), findsOneWidget);
+    expect(find.text('8.15'), findsOneWidget);
+    expect(find.text('2026'), findsOneWidget);
+    await tester.pumpWidget(page(null));
+    expect(find.byKey(_rating), findsNothing);
+    expect(find.byKey(_year), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final locale in const [Locale('en'), Locale('ar')]) {
     testWidgets('More fades only the trailing final line in ${locale.languageCode}', (

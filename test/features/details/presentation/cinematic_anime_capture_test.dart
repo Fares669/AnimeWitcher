@@ -58,6 +58,14 @@ const _homeLogo = ValueKey('home-hero-clear-logo');
 const _hero = ValueKey('cinematic-anime-details-hero');
 const _banner = ValueKey('cinematic-anime-banner');
 const _logo = ValueKey('cinematic-anime-logo');
+const _gradient = ValueKey('cinematic-anime-parallax-gradient');
+const _metadata = ValueKey('cinematic-anime-metadata');
+const _synopsisKey = ValueKey('cinematic-anime-synopsis');
+const _actions = ValueKey('cinematic-anime-actions');
+const _rating = ValueKey('cinematic-anime-rating');
+const _metaYear = ValueKey('cinematic-anime-meta-year');
+const _metaType = ValueKey('cinematic-anime-meta-type');
+const _metaStatus = ValueKey('cinematic-anime-meta-status');
 const _more = ValueKey('cinematic-anime-more');
 const _overview = ValueKey('cinematic-anime-overview');
 const _close = ValueKey('cinematic-anime-overview-close');
@@ -138,12 +146,16 @@ final _series = MultimediaItem(
   source: 'مانجا',
   year: 2017,
   duration: 24,
-  score: 8.2,
+  score: 8.15,
   status: ShowStatus.completed,
   contentRating: '+13',
   tags: const ['أكشن', 'مغامرات', 'خيال'],
   syncData: const {
     'englishTitle': 'Black Clover',
+    // Fixed representative MAL snapshot from public catalogue mirrors
+    // checked 2026-12-27; this is not a live rating source.
+    'mal_id': '34572',
+    'awMalScore': '8.15',
     'awStudio': 'Pierrot',
     'awCountry': 'اليابان',
     'awStartDate': '2017-10-03',
@@ -462,16 +474,57 @@ void main() {
     (tester) async {
       final output = Directory(path!)..createSync(recursive: true);
       final files = <Map<String, Object>>[];
+      final seamSamples = <Map<String, Object>>[];
       Map<String, Object>? parallax;
-      Future<void> screenshot(String name, {bool settle = true}) async {
+      Future<void> screenshot(
+        String name, {
+        bool settle = true,
+        bool checkSeam = false,
+      }) async {
         if (settle) await tester.pump(const Duration(milliseconds: 250));
         expect(tester.takeException(), isNull);
         final boundary = tester.renderObject<RenderRepaintBoundary>(
           find.byKey(_canvas),
         );
+        final edge = checkSeam
+            ? (tester.getRect(find.byKey(_gradient)).bottom -
+                tester.getRect(find.byKey(_canvas)).top) * 2
+            : null;
         await tester.runAsync(() async {
           final image = await boundary.toImage(pixelRatio: 2);
           try {
+            if (edge != null) {
+              // The gradient is fully opaque at the hero clip boundary.
+              // Probe actual rendered pixels in empty outer gutters, not
+              // in text/episode controls that could legitimately change.
+              final raw = (await image.toByteData(
+                format: ui.ImageByteFormat.rawRgba,
+              ))!;
+              final row = edge.floor();
+              expect(row, inExclusiveRange(4, image.height - 5));
+              var maxDelta = 0;
+              for (final x in [8, 16, image.width - 17, image.width - 9]) {
+                for (var y = row - 3; y <= row + 3; y++) {
+                  for (var c = 0; c < 3; c++) {
+                    final pixel = (y * image.width + x) * 4 + c;
+                    final backdrop = ((row + 4) * image.width + x) * 4 + c;
+                    final delta = (raw.getUint8(pixel) - raw.getUint8(backdrop)).abs();
+                    if (delta > maxDelta) maxDelta = delta;
+                  }
+                }
+              }
+              expect(
+                maxDelta,
+                lessThanOrEqualTo(4),
+                reason: 'Unexpected boundary color spike in $name at y=$edge',
+              );
+              seamSamples.add({
+                'screen': '$name.png',
+                'boundaryY': edge,
+                'maxRgbChannelDelta': maxDelta,
+                'pixelRatio': 2,
+              });
+            }
             final png = (await image.toByteData(
               format: ui.ImageByteFormat.png,
             ))!;
@@ -635,6 +688,50 @@ void main() {
       // Capture the page top with the actual episode section still expanded.
       await _jumpToTop(tester, _detailsScroll);
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      final metadata = find.byKey(_metadata);
+      final fields = <(Key, String)>[
+        (_metaYear, '2017'),
+        (_metaType, 'مسلسل'),
+        (_metaStatus, 'مكتمل'),
+        (_rating, '8.15'),
+      ];
+      expect(metadata, findsOneWidget);
+      final metadataBounds = tester.getRect(metadata);
+      expect(metadataBounds.top, greaterThanOrEqualTo(0));
+      expect(metadataBounds.bottom, lessThanOrEqualTo(_phone.height));
+      expect(
+        metadataBounds.top,
+        greaterThanOrEqualTo(tester.getRect(find.byKey(_logo)).bottom),
+        reason: 'Metadata follows the logo.',
+      );
+      expect(
+        metadataBounds.bottom,
+        lessThanOrEqualTo(tester.getRect(find.byKey(_synopsisKey)).top),
+        reason: 'Metadata remains above the synopsis.',
+      );
+      final baseline = tester.getCenter(find.byKey(_metaYear)).dy;
+      for (final (key, text) in fields) {
+        final finder = find.byKey(key);
+        expect(finder, findsOneWidget);
+        expect(
+          find.descendant(
+            of: finder,
+            matching: find.text(text, findRichText: true),
+            matchRoot: true,
+          ),
+          findsWidgets,
+        );
+        final box = tester.getRect(finder);
+        expect(box.width, greaterThan(0));
+        expect(box.left, greaterThanOrEqualTo(0));
+        expect(box.right, lessThanOrEqualTo(_phone.width));
+        expect(box.center.dy, closeTo(baseline, 3));
+      }
+      expect(
+        tester.getTopLeft(find.byKey(_actions)).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(find.byKey(_synopsisKey)).dy),
+        reason: 'The full action row follows the synopsis.',
+      );
       await screenshot('anime-details');
 
       // Film the real touch-driven scroll, one Flutter render per 1/30 sec.
@@ -685,7 +782,7 @@ void main() {
       }
 
       mark('top');
-      await screenshot('anime-parallax-top', settle: false);
+      await screenshot('anime-parallax-top', settle: false, checkSeam: true);
       await record(15);
 
       final down = await tester.createGesture();
@@ -702,7 +799,7 @@ void main() {
       expect(logoTravel, closeTo(middleOffset, 12));
       expect(artworkTravel / logoTravel, inExclusiveRange(0.30, 0.70));
       mark('middle');
-      await screenshot('anime-parallax-mid', settle: false);
+      await screenshot('anime-parallax-mid', settle: false, checkSeam: true);
 
       for (var i = 0; i < 21; i++) {
         await down.moveBy(const Offset(0, -10), timeStamp: timestamp());
@@ -847,6 +944,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(files, hasLength(12));
+      expect(seamSamples, hasLength(2));
       expect(parallax, isNotNull);
       File('${output.path}/capture.json').writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
@@ -855,6 +953,17 @@ void main() {
           'locale': 'ar',
           'fixture': 'Black Clover; catalogue, switching and artwork caches isolated',
           'characterArtwork': 'See artwork-sources.json for URLs and fallbacks.',
+          'ratingFixture': {
+            'malId': 34572,
+            'score': 8.15,
+            'kind': 'Frozen test example, not live MAL data',
+            'snapshotDate': '2026-12-27',
+            'catalogueMirrors': [
+              'https://mal-nextjs.vercel.app/anime/34572',
+              'https://www.anime-archived.com/anime/34572',
+            ],
+          },
+          'seamSamples': seamSamples,
           'capturePixelRatio': 2,
           'screens': files,
           'parallax': parallax!,
