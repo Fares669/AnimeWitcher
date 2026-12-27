@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      BASE_SHA: c2aa7d2271ed1aa41559573121b70aec7c6174d8
+      BASE_SHA: 8ef6e3c49cf8f7cef4b3932c1df2d0a6da382bbc
       FLIGHT: lib/shared/widgets/card_flight.dart
     steps:
       - uses: actions/checkout@v5

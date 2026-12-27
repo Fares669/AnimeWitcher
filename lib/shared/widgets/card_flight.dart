@@ -1338,12 +1338,25 @@ class _IOSPose {
   static const edgeCenter = 1.02;
   static const cornerFraction = .056;
 
+  // Upward travel is deliberately heavy. Two smooth rubber bands give a
+  // quick initial resistance, then approach a limit of 14% of the viewport
+  // height. Their combined tangent is 1 at zero, matching free downward
+  // travel without a discontinuity in position or release velocity.
+  static (double, double) _verticalMotion(double height, double dy) {
+    if (dy >= 0) return (dy, 1);
+    final up = -dy / height;
+    final fast = .012 / (.012 + up);
+    final slow = .268 / (.268 + up);
+    return (dy * (fast + slow) / 2, (fast * fast + slow * slow) / 2);
+  }
+
   static _IOSPose held(Size size, double travel, double dy) {
     final scale = 1 - (1 - minScale) * travel;
+    final (vertical, _) = _verticalMotion(size.height, dy);
     final rect = Rect.fromCenter(
       center: Offset(
         size.width * (.5 + (edgeCenter - .5) * travel),
-        (size.height * .5 + dy).clamp(0.0, size.height),
+        (size.height * .5 + vertical).clamp(0.0, size.height),
       ),
       width: size.width * scale,
       height: size.height * scale,
@@ -1356,9 +1369,10 @@ class _IOSPose {
   // Rects in the velocity pose are four signed edge derivatives, not bounds.
   static _IOSPose velocity(Size size, double travel, double dy, Offset speed) {
     var dx = (speed.dx / size.width).clamp(-4.0, 4.0);
-    var vy = speed.dy.clamp(-4 * size.height, 4 * size.height);
+    final (vertical, tangent) = _verticalMotion(size.height, dy);
+    var vy = speed.dy.clamp(-4 * size.height, 4 * size.height) * tangent;
     if (travel >= 1 && dx > 0 || travel <= 0 && dx < 0) dx = 0;
-    final cy = size.height * .5 + dy;
+    final cy = size.height * .5 + vertical;
     if (cy >= size.height && vy > 0 || cy <= 0 && vy < 0) vy = 0;
     final vx = size.width * (edgeCenter - .5) * dx;
     final dw = -size.width * (1 - minScale) * dx / 2;

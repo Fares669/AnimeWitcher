@@ -113,13 +113,13 @@ void main() {
       mark('hold');
       await record(10);
       mark('up');
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0; i < 12; i++) {
         await drag.moveBy(const Offset(0, -30), timeStamp: timestamp());
         await record(1);
       }
       await record(8);
       mark('down');
-      for (var i = 0; i < 10; i++) {
+      for (var i = 0; i < 15; i++) {
         await drag.moveBy(const Offset(0, 34), timeStamp: timestamp());
         await record(1);
       }

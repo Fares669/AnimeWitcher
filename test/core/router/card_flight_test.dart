@@ -1601,29 +1601,73 @@ void main() {
       expect(_pageOpacity(tester).opacity, 1);
       expect(_lift, findsNothing);
 
-      // Pure vertical motion has no change in Cupertino's scalar clock.
-      // It must nonetheless paint at exactly the new Y, without a rescale.
+      // Pure vertical motion has no change in Cupertino's scalar clock,
+      // and now pulls against an increasingly resistant upward rubber band.
       final horizontalClock = route.animation!.value;
-      await drag.moveBy(const Offset(0, -190), timeStamp: const Duration(milliseconds: 440));
-      await tester.pump(const Duration(milliseconds: 180));
-      final up = _geometry(tester)!;
-      expect(up.outerRect, rectMoreOrLessEquals(right.outerRect.shift(const Offset(0, -190))));
-      expect(up.tlRadiusX, right.tlRadiusX);
-      expect(route.animation!.value, horizontalClock);
-      await drag.moveBy(const Offset(0, 260), timeStamp: const Duration(milliseconds: 700));
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(_geometry(tester)!.outerRect,
-          rectMoreOrLessEquals(right.outerRect.shift(const Offset(0, 70))));
+      double upwardDisplacement() {
+        final pose = _geometry(tester)!;
+        final rise = right.outerRect.center.dy - pose.outerRect.center.dy;
+        expect(
+          pose.outerRect,
+          rectMoreOrLessEquals(right.outerRect.shift(Offset(0, -rise))),
+        );
+        expect(pose.tlRadiusX, right.tlRadiusX);
+        expect(route.animation!.value, horizontalClock);
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_lift, findsNothing);
+        return rise;
+      }
+
+      await drag.moveBy(const Offset(0, -40),
+          timeStamp: const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 40));
+      final smallRise = upwardDisplacement();
+      expect(smallRise, inExclusiveRange(15, 25));
+      await drag.moveBy(const Offset(0, -150),
+          timeStamp: const Duration(milliseconds: 440));
+      await tester.pump(const Duration(milliseconds: 140));
+      final midRise = upwardDisplacement();
+      expect(midRise, inExclusiveRange(45, 65));
+      await drag.moveBy(const Offset(0, -200),
+          timeStamp: const Duration(milliseconds: 640));
+      await tester.pump(const Duration(milliseconds: 200));
+      final largeRise = upwardDisplacement();
+      expect(largeRise, inExclusiveRange(70, 85));
+      expect(largeRise - midRise, lessThan(midRise - smallRise));
+
+      // Stress the asymptote even beyond the physical touchscreen.
+      await drag.moveBy(const Offset(0, -800),
+          timeStamp: const Duration(milliseconds: 840));
+      await tester.pump(const Duration(milliseconds: 200));
+      final extremeRise = upwardDisplacement();
+      expect(extremeRise, greaterThan(largeRise));
+      expect(extremeRise, lessThan(_viewport.height * .14));
+
+      // The return through neutral is continuous; downward motion remains
+      // completely responsive, with no horizontal shift or rescaling.
+      await drag.moveBy(const Offset(0, 1189.9),
+          timeStamp: const Duration(milliseconds: 1040));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(upwardDisplacement(), closeTo(.1, .001));
+      await drag.moveBy(const Offset(0, .2),
+          timeStamp: const Duration(milliseconds: 1050));
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(upwardDisplacement(), closeTo(-.1, .001));
+      await drag.moveBy(const Offset(0, 69.9),
+          timeStamp: const Duration(milliseconds: 1120));
+      await tester.pump(const Duration(milliseconds: 70));
+      expect(upwardDisplacement(), closeTo(-70, .001));
 
       // Release with a measured downward tangent. The first frame is the
       // held pose, then it starts moving immediately with the same sign.
       for (var i = 1; i <= 5; i++) {
-        await drag.moveBy(const Offset(0, 10), timeStamp: Duration(milliseconds: 700 + i * 10));
+        await drag.moveBy(const Offset(0, 10),
+            timeStamp: Duration(milliseconds: 1120 + i * 10));
         await tester.pump(const Duration(milliseconds: 10));
       }
       final held = _geometry(tester)!;
       expect(_pageOpacity(tester).opacity, 1);
-      await drag.up(timeStamp: const Duration(milliseconds: 751));
+      await drag.up(timeStamp: const Duration(milliseconds: 1171));
       await tester.pump();
       expect(route.isCurrent, isFalse);
       expect(_geometry(tester), held);
@@ -1638,6 +1682,66 @@ void main() {
       expect(find.byKey(_page), findsNothing);
       expect(tester.getRect(find.byKey(_source)), slot);
       expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'iOS upward release inherits the rubber-band tangent',
+    (tester) async {
+      final deck = _Deck();
+      await deck.mount(tester);
+      final slot = tester.getRect(find.byKey(_source));
+
+      Future<double> firstStep({required bool moving}) async {
+        await deck.enter(tester);
+        await tester.pumpAndSettle();
+        final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
+        final drag = await tester.startGesture(const Offset(1, 400));
+        await drag.moveTo(const Offset(29, 400),
+            timeStamp: const Duration(milliseconds: 30));
+        await tester.pump(const Duration(milliseconds: 30));
+        await drag.moveTo(const Offset(395, 400),
+            timeStamp: const Duration(milliseconds: 260));
+        await tester.pump(const Duration(milliseconds: 230));
+        await drag.moveBy(const Offset(0, -130),
+            timeStamp: const Duration(milliseconds: 390));
+        await tester.pump(const Duration(milliseconds: 130));
+
+        // The final six samples describe a constant -1000 px/s velocity,
+        // ending at -190 px of raw finger travel (about -56 px on screen).
+        for (var i = 1; i <= 6; i++) {
+          await drag.moveBy(const Offset(0, -10),
+              timeStamp: Duration(milliseconds: 390 + i * 10));
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        final held = _geometry(tester)!;
+        expect(held.outerRect.center.dy,
+            closeTo(_viewport.height / 2 - 56.4383, .01));
+        if (!moving) await tester.pump(const Duration(milliseconds: 200));
+        await drag.up(
+            timeStamp: Duration(milliseconds: moving ? 451 : 651));
+        await tester.pump();
+        expect(route.isCurrent, isFalse);
+        expect(_geometry(tester), held);
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_lift, findsNothing);
+        await tester.pump(const Duration(milliseconds: 1));
+        final step = _geometry(tester)!.outerRect.center.dy -
+            held.outerRect.center.dy;
+        await tester.pumpAndSettle();
+        expect(find.byKey(_page), findsNothing);
+        expect(tester.getRect(find.byKey(_source)), slot);
+        return step;
+      }
+
+      final stationary = await firstStep(moving: false);
+      final moving = await firstStep(moving: true);
+      // Both springs have the same held pose and target. The difference
+      // after 1 ms isolates the mapped initial velocity. Raw finger velocity
+      // would contribute nearly -1 px; the rubber-band derivative (~.149)
+      // must instead contribute roughly -.145 px without a release jump.
+      expect(moving - stationary, inExclusiveRange(-.25, -.07));
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
@@ -1675,16 +1779,28 @@ void main() {
           rectMoreOrLessEquals(deep.shift(const Offset(0, 100))));
       expectDetailsFace();
 
+      await drag.moveBy(const Offset(0, -290));
+      await tester.pump();
+      final rise = deep.center.dy - _geometry(tester)!.outerRect.center.dy;
+      expect(rise, inExclusiveRange(45, 65));
+      expectDetailsFace();
+
       await drag.moveBy(const Offset(-262, 0));
       await tester.pump();
       expect(route.animation!.value, inExclusiveRange(.5, 1));
-      final retracted = _geometry(tester);
+      final retracted = _geometry(tester)!;
       expectDetailsFace();
       await drag.up();
       await tester.pump();
       expect(_geometry(tester), retracted);
       expectDetailsFace();
-      for (var frame = 0; frame < 6; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(
+        _geometry(tester)!.outerRect.center.dy,
+        greaterThan(retracted.outerRect.center.dy),
+      );
+      expectDetailsFace();
+      for (var frame = 0; frame < 5; frame++) {
         await tester.pump(const Duration(milliseconds: 16));
         expectDetailsFace();
       }

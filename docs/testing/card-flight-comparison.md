@@ -11,7 +11,11 @@ route outcome, not pointer-up. The iOS held geometry is independent of the sourc
 displacement without taking ownership from Cupertino's horizontal navigation gesture. At the right edge the floating
 detail viewport uses ~0.525× uniform scale, a center at 1.02× viewport width, and a radius of 0.056× viewport width.
 These are proportions inferred from the supplied iPhone observations, not constants specified by Apple. While the
-finger is held, moving up/down translates the intact viewport vertically at the same size. On commit or cancellation
+finger is held, moving up/down translates the intact viewport vertically at the same size. Downward displacement
+is unchanged; upward displacement now uses a smooth rubber band, approaching a maximum of 14% of viewport
+height. At 844 logical pixels high, pulling up 40, 190 or 390 pixels moves the page about 21, 56 or 77 pixels
+respectively. The curve matches the downward tangent at zero, and its derivative scales the release velocity.
+This resistance is a product choice, not a published Apple constant. On commit or cancellation
 each edge starts from its displayed position with signed velocity, settling with a critically damped 420ms route-owned
 clock. Only a commit dissolves to the source card. Opening, button Back and other platforms retain their existing path.
 
@@ -22,7 +26,7 @@ fonts, and deterministic local artwork. It draws 390×844 at DPR 1 and text scal
 on a Linux widget-test renderer. It does not run the whole app or verify native iOS pixels, system timings, or performance.
 
 The branch-scoped GitHub Actions comparison runs the same fixture twice with only
-`lib/shared/widgets/card_flight.dart` swapped: base `c2aa7d2271ed1aa41559573121b70aec7c6174d8` then branch head.
+`lib/shared/widgets/card_flight.dart` swapped: base `8ef6e3c49cf8f7cef4b3932c1df2d0a6da382bbc` (the preceding linear two-axis version) then branch head.
 It archives one synchronized H.264 MP4, revisions, and capture metadata. The timeline shows the deep hold,
 vertical-only movement at the edge, release-to-commit, then deep hold, up/down, retract and release-to-cancel. No live
 account, provider, media or secrets are used.
