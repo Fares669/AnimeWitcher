@@ -150,7 +150,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:GOPEED_SRC_DIR)) {
         $currentCommit = ([string](& git -C $SrcDir rev-parse HEAD 2>$null)).Trim()
         if ($LASTEXITCODE -eq 0 -and $currentCommit -eq $GopeedCommit) {
             $needFetch = $false
-            Write-Host "Using cached Gopeed checkout at $GopeedCommit: $SrcDir"
+            Write-Host "Using cached Gopeed checkout at ${GopeedCommit}: $SrcDir"
         }
     }
     if ($needFetch) {
