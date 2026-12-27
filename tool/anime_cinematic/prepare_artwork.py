@@ -36,6 +36,16 @@ ARTWORK = {
             f"{ANILIST}/media/anime/cover/large/bx97940-fyh8o7gNbha0.png",
         ),
     ),
+    # Keep the orientation assets separate so the fixture really exercises
+    # a portrait AniList cover and a distinct AniList wide fallback.
+    "anilist-portrait": (
+        (460, 650),
+        (f"{ANILIST}/media/anime/cover/large/bx97940-fyh8o7gNbha0.png",),
+    ),
+    "anilist-banner": (
+        (1900, 400),
+        (f"{ANILIST}/media/anime/banner/97940-1URQdQ4U1a0b.jpg",),
+    ),
     "logo": (
         (800, 310),
         (

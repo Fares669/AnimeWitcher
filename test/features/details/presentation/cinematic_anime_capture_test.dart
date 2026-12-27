@@ -12,6 +12,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
@@ -85,6 +86,8 @@ const _synopsis =
 const _artKeys = [
   'banner',
   'poster',
+  'anilist-portrait',
+  'anilist-banner',
   'logo',
   'episode-1',
   'episode-2',
@@ -155,6 +158,7 @@ final _series = MultimediaItem(
     // Fixed representative MAL snapshot from public catalogue mirrors
     // checked 2026-12-27; this is not a live rating source.
     'mal_id': '34572',
+    'anilistId': '97940',
     'awMalScore': '8.15',
     'awStudio': 'Pierrot',
     'awCountry': 'اليابان',
@@ -359,6 +363,14 @@ Finder _decodedWithin(Finder root) => find.descendant(
 );
 
 Finder _decodedInside(Key key) => _decodedWithin(find.byKey(key));
+
+// The new production hero keys the actual image candidate by source URL.
+Finder _cinematicArtwork(String name) => find.byKey(
+  ValueKey<String>('cinematic-anime-image:${_art(name)}'),
+);
+
+Finder _decodedCinematicArtwork(String name) =>
+    _decodedWithin(_cinematicArtwork(name));
 
 Finder _outerScrollable(Key key) =>
     find.descendant(of: find.byKey(key), matching: find.byType(Scrollable)).first;
@@ -567,10 +579,26 @@ void main() {
 
       final prefs = _Preferences()..settings[FirstRunSetup.storageKey] = 'done';
       final source = _Catalog();
+      final orientationRequests = <Map<String, Object?>>[];
       final container = ProviderContainer(
         retry: (_, _) => null,
         overrides: [
           storageServiceProvider.overrideWithValue(prefs),
+          // Resolve the production portrait/landscape request using cached
+          // fixture bytes from the verified AniList sources. This source is
+          // deliberately not an AnimeWitcher-native account/provider; the
+          // landscape screenshot therefore exercises the AniList fallback.
+          animeCinematicImageProvider.overrideWith((_, request) {
+            orientationRequests.add({
+              'portrait': request.portrait,
+              'nativeBannerUrl': request.nativeBannerUrl,
+              'malId': request.malId,
+              'aniListId': request.aniListId,
+            });
+            return request.portrait
+                ? _art('anilist-portrait')
+                : request.nativeBannerUrl ?? _art('anilist-banner');
+          }),
           extensionManagerProvider.overrideWithValue([source]),
           activeProviderProvider.overrideWithValue(source),
           homeDataProvider.overrideWith(_Home.new),
@@ -676,7 +704,10 @@ void main() {
         Directionality.of(tester.element(find.byKey(_hero))),
         TextDirection.rtl,
       );
-      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      await _waitFor(tester, [
+        _decodedCinematicArtwork('anilist-portrait'),
+        _decodedInside(_logo),
+      ]);
       // The revised cinematic design opens Episodes by default. Finding a
       // real row without touching the toggle proves the default expansion.
       final firstEpisode = find.byKey(ValueKey(_series.episodes!.first.url));
@@ -687,7 +718,10 @@ void main() {
 
       // Capture the page top with the actual episode section still expanded.
       await _jumpToTop(tester, _detailsScroll);
-      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      await _waitFor(tester, [
+        _decodedCinematicArtwork('anilist-portrait'),
+        _decodedInside(_logo),
+      ]);
       final metadata = find.byKey(_metadata);
       final fields = <(Key, String)>[
         (_metaYear, '2017'),
@@ -946,12 +980,33 @@ void main() {
         ..viewPadding = landscapeInsets;
       await _settleRoute(tester);
       await _jumpToTop(tester, _detailsScroll);
-      await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
+      await _waitFor(tester, [
+        _decodedCinematicArtwork('anilist-banner'),
+        _decodedInside(_logo),
+      ]);
+      expect(_cinematicArtwork('anilist-portrait'), findsNothing);
       await screenshot('anime-details-landscape');
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      expect(
+        orientationRequests.any(
+          (request) => request['portrait'] == true &&
+              request['nativeBannerUrl'] == null &&
+              request['aniListId'] == 97940,
+        ),
+        isTrue,
+      );
+      expect(
+        orientationRequests.any(
+          (request) => request['portrait'] == false &&
+              request['nativeBannerUrl'] == null &&
+              request['aniListId'] == 97940,
+        ),
+        isTrue,
+        reason: 'Non-native fixture exercises the exact AniList wide fallback.',
+      );
       expect(files, hasLength(12));
       expect(seamSamples, hasLength(2));
       expect(parallax, isNotNull);
@@ -973,6 +1028,13 @@ void main() {
             ],
           },
           'seamSamples': seamSamples,
+          'orientationArtwork': {
+            'portrait': 'anilist-portrait',
+            'landscape': 'anilist-banner',
+            'landscapeReason': 'A non-native fixture exercises AniList fallback; native priority is covered by focused production tests.',
+            'requests': orientationRequests,
+            'sources': 'See artwork-sources.json for downloaded origins.',
+          },
           'capturePixelRatio': 2,
           'screens': files,
           'parallax': parallax!,

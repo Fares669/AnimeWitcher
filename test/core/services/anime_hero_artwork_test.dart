@@ -47,9 +47,19 @@ Map<String, dynamic> _zip({int mal = 34572, int aniList = 97940}) => {
   ],
 };
 
-Map<String, dynamic> _aniList({int id = 97940, String? banner}) => {
+Map<String, dynamic> _aniList({
+  int id = 97940,
+  String? banner,
+  Map<String, String?>? cover,
+}) => {
   'data': {
-    'Media': {'id': id, 'idMal': 34572, 'type': 'ANIME', 'bannerImage': banner},
+    'Media': {
+      'id': id,
+      'idMal': 34572,
+      'type': 'ANIME',
+      'bannerImage': banner,
+      'coverImage': cover,
+    },
   },
 };
 
@@ -274,5 +284,216 @@ void main() {
     expect(await service.heroArtworkFor(request), (logoUrl: null, bannerUrl: null));
     expect(await service.heroArtworkFor(request), (logoUrl: null, bannerUrl: null));
     expect(sources.calls, hasLength(2));
+  });
+
+  group('cinematic orientation artwork', () {
+    const aniListPoster = 'https://fixture.invalid/anilist-cover.png';
+    const aniListLarge = 'https://fixture.invalid/anilist-large.png';
+    const nativeProvider = 'com.fares669.animewitcher.native';
+
+    test('portrait ignores native wide art; landscape prefers a valid native banner', () async {
+      final sources = _Sources((_) => (
+        status: 200,
+        data: _aniList(
+          cover: const {'extraLarge': aniListPoster, 'large': aniListLarge},
+          banner: _background,
+        ),
+      ));
+      final service = sources.service;
+      final item = _item(source: nativeProvider, banner: _banner);
+      final wide = animeCinematicImageRequest(item, portrait: false);
+      expect(wide.nativeBannerUrl, _banner);
+      expect(await service.cinematicImageFor(wide), _banner);
+      expect(sources.calls, isEmpty);
+      final portrait = animeCinematicImageRequest(item, portrait: true);
+      expect(portrait.nativeBannerUrl, isNull);
+      expect(await service.cinematicImageFor(portrait), aniListPoster);
+
+      // A failure of the original banner bypasses it. Both exact AniList
+      // image variants came from one response; rotating needs no extra GET.
+      final fallback = animeCinematicImageRequest(
+        item,
+        portrait: false,
+        skipNativeBanner: true,
+      );
+      expect(await service.cinematicImageFor(fallback), _background);
+      expect(sources.calls.map((r) => r.uri.host), ['graphql.anilist.co']);
+      expect(sources.calls.single.data['variables'], {
+        'id': 97940,
+        'malId': 34572,
+      });
+    });
+
+    test('exact AniList cover and banner share an in-flight provider request', () async {
+      final gate = Completer<void>();
+      final sent = Completer<void>();
+      final sources = _Sources((_) async {
+        if (!sent.isCompleted) sent.complete();
+        await gate.future;
+        return (
+          status: 200,
+          data: _aniList(
+            cover: const {'extraLarge': 'not-a-url', 'large': aniListLarge},
+            banner: _banner,
+          ),
+        );
+      });
+      final container = ProviderContainer(
+        overrides: [
+          dioClientProvider.overrideWithValue(sources.dio),
+          storageServiceProvider.overrideWithValue(MemoryStorageService()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final item = _item(source: nativeProvider, banner: _poster);
+      final tall = animeCinematicImageProvider(
+        animeCinematicImageRequest(item, portrait: true),
+      );
+      final wide = animeCinematicImageProvider(
+        animeCinematicImageRequest(item, portrait: false),
+      );
+      final tallState = container.listen(tall, (_, _) {});
+      final wideState = container.listen(wide, (_, _) {});
+      final tallResult = container.read(tall.future);
+      final wideResult = container.read(wide.future);
+      await sent.future.timeout(const Duration(seconds: 2));
+      gate.complete();
+      expect(await tallResult, aniListLarge);
+      expect(await wideResult, _banner);
+      tallState.close();
+      wideState.close();
+      expect(sources.calls.map((r) => r.uri.host), ['graphql.anilist.co']);
+    });
+
+    test('non-native and synthesized local banners cannot take native priority', () {
+      expect(
+        animeCinematicImageRequest(
+          _item(source: nativeProvider, banner: _poster),
+          portrait: false,
+        ).nativeBannerUrl,
+        isNull,
+      );
+      expect(
+        animeCinematicImageRequest(
+          _item(source: 'witanime', banner: _banner),
+          portrait: false,
+        ).nativeBannerUrl,
+        isNull,
+      );
+    });
+
+    test('resolved native cover provenance survives legacy fallback and rendition changes', () {
+      const portraitRendition =
+          'https://a.storyblok.com/f/42/600x900/abc/poster.jpg/m/600x0/filters:quality(90)';
+      final missing = _item(
+        source: nativeProvider,
+        banner: portraitRendition,
+        ids: const {'mal_id': '34572', nativeAnimeBannerSyncKey: ''},
+      );
+      expect(
+        animeCinematicImageRequest(missing, portrait: false).nativeBannerUrl,
+        isNull,
+      );
+      // Older local items lack provenance. Stored artwork dimensions still
+      // rule out a Storyblok portrait with a different rendition URL.
+      expect(
+        animeCinematicImageRequest(
+          _item(source: nativeProvider, banner: portraitRendition),
+          portrait: false,
+        ).nativeBannerUrl,
+        isNull,
+      );
+      final realCover = _item(
+        source: nativeProvider,
+        banner: portraitRendition,
+        ids: const {'mal_id': '34572', nativeAnimeBannerSyncKey: _background},
+      );
+      expect(
+        animeCinematicImageRequest(realCover, portrait: false).nativeBannerUrl,
+        _background,
+      );
+      expect(
+        animeCinematicImageRequest(realCover, portrait: true).nativeBannerUrl,
+        isNull,
+      );
+      // Even if a sparse record reuses its own genuine wide cover as the
+      // poster, the declared native cover is authoritative in landscape.
+      expect(
+        animeCinematicImageRequest(
+          _item(
+            source: nativeProvider,
+            banner: _poster,
+            ids: const {nativeAnimeBannerSyncKey: _poster},
+          ),
+          portrait: false,
+        ).nativeBannerUrl,
+        _poster,
+      );
+      expect(
+        animeCinematicImageRequest(
+          realCover,
+          portrait: false,
+          skipNativeBanner: true,
+        ).nativeBannerUrl,
+        isNull,
+      );
+    });
+
+    test('a wrong AniList identity or absent orientation is a genuine miss', () async {
+      final sources = _Sources((request) {
+        final wrongId = request.data['variables']['id'] == 97940;
+        return (
+          status: 200,
+          data: wrongId
+              ? _aniList(
+                  id: 97941,
+                  cover: const {'extraLarge': aniListPoster},
+                  banner: _banner,
+                )
+              : _aniList(banner: _banner),
+        );
+      });
+      final service = sources.service;
+      final exact = _item();
+      expect(
+        await service.cinematicImageFor(animeCinematicImageRequest(exact, portrait: true)),
+        isNull,
+      );
+      expect(
+        await service.cinematicImageFor(animeCinematicImageRequest(exact, portrait: false)),
+        isNull,
+      );
+      // MAL-only exact response has a wide image but no portrait. Never
+      // cross-fill portrait with the banner.
+      final malOnly = _item(ids: const {'mal_id': '34572'});
+      expect(
+        await service.cinematicImageFor(animeCinematicImageRequest(malOnly, portrait: true)),
+        isNull,
+      );
+      expect(
+        await service.cinematicImageFor(animeCinematicImageRequest(malOnly, portrait: false)),
+        _banner,
+      );
+      expect(sources.calls.map((r) => r.uri.host), [
+        'graphql.anilist.co',
+        'graphql.anilist.co',
+      ]);
+    });
+
+    test('network failure is not cached and a missing banner does not become a portrait', () async {
+      var calls = 0;
+      final sources = _Sources((_) {
+        calls++;
+        if (calls == 1) return (status: 503, data: null);
+        return (status: 200, data: _aniList(cover: const {'extraLarge': aniListPoster}));
+      });
+      final service = sources.service;
+      final portrait = animeCinematicImageRequest(_item(), portrait: true);
+      final landscape = animeCinematicImageRequest(_item(), portrait: false);
+      expect(await service.cinematicImageFor(portrait), isNull);
+      expect(await service.cinematicImageFor(portrait), aniListPoster);
+      expect(await service.cinematicImageFor(landscape), isNull);
+      expect(sources.calls, hasLength(2));
+    });
   });
 }

@@ -4844,7 +4844,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final banner = providerCover.isNotEmpty
         ? storyblokAtStoredWidth(providerCover, maxWidth: storyblokBannerWidth)
         : poster;
-    final syncData = <String, String>{};
+    // Keep the legacy all-purpose banner for existing consumers, while the
+    // cinematic landscape hero can distinguish the actual catalogue cover
+    // from a poster (possibly rewritten to a different Storyblok rendition).
+    final syncData = <String, String>{
+      nativeAnimeBannerSyncKey: _bannerFromHit(source),
+    };
     void putSync(String key, dynamic raw) {
       final value = _text(raw);
       if (value.isNotEmpty) syncData[key] = value;

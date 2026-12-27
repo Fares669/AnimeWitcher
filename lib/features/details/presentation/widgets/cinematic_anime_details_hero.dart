@@ -80,21 +80,11 @@ class _CinematicAnimeDetailsHeroState
     final art = ref
         .watch(
           animeHeroArtworkProvider(
-            animeHeroArtworkRequest(item, includeBanner: true),
+            animeHeroArtworkRequest(item),
           ),
         )
         .asData
         ?.value;
-    final poster = AppImageFallbacks.poster(item.posterUrl);
-    final inlineBanner = AppImageFallbacks.optional(item.bannerUrl);
-    final banners = <String>{
-      if (inlineBanner != null &&
-          inlineBanner != poster &&
-          inlineBanner != item.posterViewerUrl.trim())
-        inlineBanner,
-      if (AppImageFallbacks.optional(art?.bannerUrl) case final banner?)
-        if (banner != poster) banner,
-    };
     final logos = <String>{
       if (AppImageFallbacks.optional(item.logoUrl) case final logo?) logo,
       if (AppImageFallbacks.optional(art?.logoUrl) case final logo?) logo,
@@ -245,10 +235,11 @@ class _CinematicAnimeDetailsHeroState
                         children: [
                           _CinematicBackdrop(
                             key: const ValueKey('cinematic-anime-banner'),
-                            banners: banners,
-                            poster: poster,
+                            item: item,
                             width: width,
-                            portrait: portrait,
+                            // Track the actual viewport orientation, rather
+                            // than flipping artwork when a keyboard opens.
+                            portrait: media.orientation == Orientation.portrait,
                           ),
                         ],
                       ),
@@ -324,19 +315,55 @@ class _CinematicAnimeDetailsHeroState
   }
 }
 
-class _CinematicBackdrop extends StatelessWidget {
+class _CinematicBackdrop extends ConsumerStatefulWidget {
   const _CinematicBackdrop({
     super.key,
-    required this.banners,
-    required this.poster,
+    required this.item,
     required this.width,
     required this.portrait,
   });
 
-  final Set<String> banners;
-  final String? poster;
+  final MultimediaItem item;
   final double width;
   final bool portrait;
+
+  @override
+  ConsumerState<_CinematicBackdrop> createState() =>
+      _CinematicBackdropState();
+}
+
+class _CinematicBackdropState extends ConsumerState<_CinematicBackdrop> {
+  String? _failedNativeBanner;
+  String? _queuedNativeFailure;
+
+  @override
+  void didUpdateWidget(covariant _CinematicBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider ||
+        oldWidget.item.bannerUrl != widget.item.bannerUrl) {
+      _failedNativeBanner = null;
+      _queuedNativeFailure = null;
+    }
+  }
+
+  /// A native banner may have a valid URL but fail to decode. Ask AniList
+  /// only then; ordinary landscape visits never require an extra fallback
+  /// request while their own server artwork is working.
+  void _nativeBannerFailed(String url) {
+    if (_failedNativeBanner == url || _queuedNativeFailure == url) return;
+    _queuedNativeFailure = url;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _queuedNativeFailure != url) return;
+      _queuedNativeFailure = null;
+      final request = animeCinematicImageRequest(
+        widget.item,
+        portrait: widget.portrait,
+      );
+      if (request.nativeBannerUrl != url) return;
+      setState(() => _failedNativeBanner = url);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -347,32 +374,61 @@ class _CinematicBackdrop extends StatelessWidget {
       theme.colorScheme.surfaceContainerHighest,
       0.62,
     )!;
+    final item = widget.item;
+    final portrait = widget.portrait;
+    final nativeRequest = animeCinematicImageRequest(item, portrait: portrait);
+    final nativeBanner = nativeRequest.nativeBannerUrl;
+    final skipNative =
+        nativeBanner != null && nativeBanner == _failedNativeBanner;
+    final artwork = ref
+        .watch(
+          animeCinematicImageProvider(
+            skipNative
+                ? animeCinematicImageRequest(
+                    item,
+                    portrait: portrait,
+                    skipNativeBanner: true,
+                  )
+                : nativeRequest,
+          ),
+        )
+        .asData
+        ?.value;
+    final posters = <String>{
+      if (AppImageFallbacks.poster(item.fullPosterUrl) case final poster?)
+        poster,
+      if (AppImageFallbacks.poster(item.posterUrl) case final poster?) poster,
+    };
+    final urls = <String>{
+      if (nativeBanner != null && !skipNative) nativeBanner,
+      if (AppImageFallbacks.optional(artwork) case final url?)
+        if (!skipNative || url != nativeBanner) url,
+      ...posters,
+    };
     return RepaintBoundary(
       child: Stack(
         fit: StackFit.expand,
         children: [
           ColoredBox(color: artGround),
           LayoutBuilder(
-            builder: (context, bounds) => ArtworkDecode(
-              // Covering a tall hero with a landscape still can require more
-              // pixels than the visible width alone. Size that decode for the
-              // crop instead of magnifying a thumbnail of the picture.
-              paintedWidth: banners.isNotEmpty
-                  ? math.max(width, bounds.maxHeight * 16 / 9)
-                  : width,
-              sizeHighQualityToDisplay: true,
-              builder: (context, decodeWidth) => ValueListenableBuilder<bool>(
-                valueListenable: malArtworkUnreachable,
-                builder: (context, _, _) {
-                  final urls = preferReachableArtwork([
-                    ...banners,
-                    if (poster != null) poster!,
-                  ]);
-                  Widget at(int index) {
-                    if (index >= urls.length) return const SizedBox.shrink();
-                    final url = urls[index];
-                    final isPoster = url == poster;
-                    return Image(
+            builder: (context, bounds) => ValueListenableBuilder<bool>(
+              valueListenable: malArtworkUnreachable,
+              builder: (context, _, _) {
+                final candidates = preferReachableArtwork(urls);
+                Widget at(int index) {
+                  if (index >= candidates.length) return const SizedBox.shrink();
+                  final url = candidates[index];
+                  final isPoster = portrait || posters.contains(url);
+                  return ArtworkDecode(
+                    // Portrait cover decoding follows its actual display
+                    // width. Landscape cropping gets the additional pixels
+                    // a wide still needs, without inflating the portrait.
+                    paintedWidth: isPoster
+                        ? widget.width
+                        : math.max(widget.width, bounds.maxHeight * 16 / 9),
+                    sizeHighQualityToDisplay: true,
+                    builder: (context, decodeWidth) => Image(
+                      key: ValueKey<String>('cinematic-anime-image:$url'),
                       image: ResizeImage.resizeIfNeeded(
                         decodeWidth,
                         null,
@@ -384,22 +440,29 @@ class _CinematicBackdrop extends StatelessWidget {
                           cacheManager: posterCacheManager,
                         ),
                       ),
+                      // Minimal uniform cover scaling preserves portrait
+                      // composition and never stretches the source.
                       fit: BoxFit.cover,
-                      // Preserve the top of the portrait when it becomes a
-                      // landscape crop. A true backdrop is composed for centre.
                       alignment: isPoster
-                          ? Alignment(0, portrait ? -0.45 : -0.64)
+                          ? (portrait
+                              ? Alignment.topCenter
+                              : const Alignment(0, -0.64))
                           : const Alignment(0, -0.12),
                       excludeFromSemantics: true,
                       gaplessPlayback: true,
                       filterQuality: FilterQuality.medium,
-                      errorBuilder: (_, _, _) => at(index + 1),
-                    );
-                  }
+                      errorBuilder: (_, _, _) {
+                        if (url == nativeBanner && !skipNative) {
+                          _nativeBannerFailed(url);
+                        }
+                        return at(index + 1);
+                      },
+                    ),
+                  );
+                }
 
-                  return at(0);
-                },
-              ),
+                return at(0);
+              },
             ),
           ),
           const DecoratedBox(

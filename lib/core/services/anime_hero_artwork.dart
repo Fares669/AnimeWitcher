@@ -137,6 +137,75 @@ final animeHeroArtworkProvider = FutureProvider.autoDispose
       return ref.watch(artworkFallbackServiceProvider).heroArtworkFor(request);
     });
 
+/// A separate orientation-aware artwork request leaves the logo lookup and
+/// its Home carousel consumers unchanged. A banner is never used in portrait.
+typedef AnimeCinematicImageRequest = ({
+  int? aniListId,
+  int? malId,
+  bool portrait,
+  String? nativeBannerUrl,
+});
+
+AnimeCinematicImageRequest animeCinematicImageRequest(
+  MultimediaItem item, {
+  required bool portrait,
+  bool skipNativeBanner = false,
+}) {
+  final request = animeHeroArtworkRequest(item, includeBanner: !portrait);
+  final native = const {
+    animeWitcherNativeProviderId,
+    'animewitcher',
+    'anime witcher',
+  }.contains(item.provider?.trim().toLowerCase());
+  return (
+    aniListId: request.aniListId,
+    malId: request.malId,
+    portrait: portrait,
+    nativeBannerUrl:
+        !portrait &&
+            !skipNativeBanner &&
+            native &&
+            _heroAnimeNamespace(item.contentType)
+        ? _nativeCinematicBanner(item, request.bannerUrl)
+        : null,
+  );
+}
+
+final _storyblokStoredSize = RegExp(r'^(\d+)x(\d+)$');
+
+String? _nativeCinematicBanner(MultimediaItem item, String? legacyBanner) {
+  final declared = item.syncData?[nativeAnimeBannerSyncKey];
+  // Resolved native details explicitly distinguish a real cover from a
+  // fallback. For older saved cards, only accept the non-poster banner
+  // candidate; its stored Storyblok dimensions can further rule out posters.
+  final banner = declared == null ? legacyBanner : _heroUrl(declared);
+  if (banner == null) return null;
+  final uri = Uri.tryParse(banner);
+  if (uri?.host == 'a.storyblok.com') {
+    final parts = uri!.pathSegments;
+    if (parts.length >= 3 && parts.first == 'f') {
+      final size = _storyblokStoredSize.firstMatch(parts[2]);
+      final width = int.tryParse(size?.group(1) ?? '');
+      final height = int.tryParse(size?.group(2) ?? '');
+      if (width != null && height != null && width <= height) return null;
+    }
+  }
+  return banner;
+}
+
+/// Exact AniList cover in portrait. In landscape, prefer the existing native
+/// banner and use the exact AniList banner for missing/unloadable artwork.
+/// Null means the caller should keep its original poster, not reuse the
+/// other orientation's image. AniList does not expose a textless-cover flag.
+final animeCinematicImageProvider = FutureProvider.autoDispose
+    .family<String?, AnimeCinematicImageRequest>((ref, request) {
+      if (!request.portrait && request.nativeBannerUrl != null) {
+        return request.nativeBannerUrl;
+      }
+      if (request.aniListId == null && request.malId == null) return null;
+      return ref.watch(artworkFallbackServiceProvider).cinematicImageFor(request);
+    });
+
 // Survives the Home → Details route change without retaining a screen or a
 // completed AniZip response (which can include hundreds of episodes).
 final _animeHeroArtworkResolverProvider = Provider<_AnimeHeroArtworkResolver>(
@@ -190,6 +259,7 @@ final class _HeroSourceCache<K, V> {
 }
 
 typedef _AniZipHeroArt = ({AnimeHeroArtwork artwork, _HeroWorkIds ids});
+typedef _AniListHeroImages = ({String? poster, String? banner});
 
 final class _AnimeHeroArtworkResolver {
   static const _timeout = Duration(seconds: 6);
@@ -197,7 +267,24 @@ final class _AnimeHeroArtworkResolver {
     hasArt: (entry) =>
         entry.artwork.logoUrl != null && entry.artwork.bannerUrl != null,
   );
-  final _aniList = _HeroSourceCache<_HeroWorkIds, String>(hasArt: (_) => true);
+  final _aniList = _HeroSourceCache<_HeroWorkIds, _AniListHeroImages>(
+    hasArt: (images) => images.poster != null && images.banner != null,
+  );
+
+  Future<String?> cinematicImage(
+    ArtworkFallbackService service,
+    AnimeCinematicImageRequest request,
+  ) async {
+    final ids = (aniListId: request.aniListId, malId: request.malId);
+    final images = await _aniListImages(service, ids);
+    return request.portrait ? images?.poster : images?.banner;
+  }
+
+  Future<_AniListHeroImages?> _aniListImages(
+    ArtworkFallbackService service,
+    _HeroWorkIds ids,
+  ) async =>
+      (await _aniList.read(ids, () => _imagesFromAniList(service, ids))).value;
 
   Future<AnimeHeroArtwork> resolve(
     ArtworkFallbackService service,
@@ -209,7 +296,7 @@ final class _AnimeHeroArtworkResolver {
     // missing banner tries AniList before spending an AniZip request.
     final logoLookup = request.logoUrl == null ? _zipArt(service, ids) : null;
     final aniListBanner = needsBanner
-        ? (await _aniList.read(ids, () => _bannerFromAniList(service, ids))).value
+        ? (await _aniListImages(service, ids))?.banner
         : null;
     final zipped = logoLookup != null
         ? await logoLookup
@@ -301,15 +388,18 @@ final class _AnimeHeroArtworkResolver {
     );
   }
 
-  Future<_HeroSource<String>> _bannerFromAniList(
+  Future<_HeroSource<_AniListHeroImages>> _imagesFromAniList(
     ArtworkFallbackService service,
     _HeroWorkIds ids,
   ) async {
     const failed = (value: null, answered: false);
     const missing = (value: null, answered: true);
     const document = r'''
-query AnimeHeroBanner($id: Int, $malId: Int) {
-  Media(id: $id, idMal: $malId, type: ANIME) { id idMal type bannerImage }
+query AnimeHeroImages($id: Int, $malId: Int) {
+  Media(id: $id, idMal: $malId, type: ANIME) {
+    id idMal type bannerImage
+    coverImage { extraLarge large medium }
+  }
 }
 ''';
     final cancel = CancelToken();
@@ -352,7 +442,18 @@ query AnimeHeroBanner($id: Int, $malId: Int) {
           (ids.malId != null && _heroId(media['idMal']) != ids.malId)) {
         return missing;
       }
-      return (value: _heroUrl(media['bannerImage']), answered: true);
+      final cover = media['coverImage'];
+      String? poster;
+      if (cover is Map) {
+        for (final size in const ['extraLarge', 'large', 'medium']) {
+          poster = _heroUrl(cover[size]);
+          if (poster != null) break;
+        }
+      }
+      return (
+        value: (poster: poster, banner: _heroUrl(media['bannerImage'])),
+        answered: true,
+      );
     } on DioException catch (error) {
       return error.response?.statusCode == 404 ? missing : failed;
     } on TimeoutException {

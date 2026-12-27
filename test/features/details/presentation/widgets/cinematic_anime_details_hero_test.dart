@@ -1,3 +1,11 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
@@ -30,7 +38,186 @@ const _viewportCases = [
   (size: Size(1440, 900), locale: Locale('en'), compact: false),
 ];
 
+const _aniListCover = 'https://artwork.fixture.invalid/anilist-cover.png';
+const _aniListBanner = 'https://artwork.fixture.invalid/anilist-banner.png';
+const _nativeBanner = 'https://artwork.fixture.invalid/native-banner.png';
+const _localPoster = 'https://artwork.fixture.invalid/local-poster.png';
+
+ImageInfo _frame({required bool portrait}) {
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawColor(Colors.teal, ui.BlendMode.src);
+  final picture = recorder.endRecording();
+  final result = ImageInfo(
+    image: picture.toImageSync(portrait ? 12 : 20, portrait ? 20 : 12),
+  );
+  picture.dispose();
+  return result;
+}
+
+Future<void> _seedBackdrop(
+  String url,
+  int width,
+  Future<ImageInfo> frame,
+) async {
+  final provider = ResizeImage.resizeIfNeeded(
+    width,
+    null,
+    CachedNetworkImageProvider(url, cacheManager: posterCacheManager),
+  );
+  final key = await provider.obtainKey(ImageConfiguration.empty);
+  imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(frame));
+}
+
+Finder _backdropImage(String url) =>
+    find.byKey(ValueKey<String>('cinematic-anime-image:$url'));
+
+Finder _decodedBackdrop(String url) => find.descendant(
+  of: _backdropImage(url),
+  matching: find.byWidgetPredicate(
+    (widget) => widget is RawImage && widget.image != null,
+  ),
+);
+
 void main() {
+  for (final scenario in ['native', 'native decode failure', 'missing artwork']) {
+    testWidgets('orientation chooses decoded artwork: $scenario', (
+      tester,
+    ) async {
+      final quality = highQualityArtwork.value;
+      final reachability = malArtworkUnreachable.value;
+      highQualityArtwork.value = false;
+      malArtworkUnreachable.value = false;
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() {
+        tester.view.reset();
+        highQualityArtwork.value = quality;
+        malArtworkUnreachable.value = reachability;
+        imageCache
+          ..clear()
+          ..clearLiveImages();
+      });
+
+      final failedNative = scenario == 'native decode failure';
+      final missing = scenario == 'missing artwork';
+      final portraitAvailable = scenario == 'native';
+      final item = MultimediaItem(
+        title: 'Responsive artwork',
+        url: 'https://example.test/works/responsive',
+        provider: 'animewitcher',
+        posterUrl: _localPoster,
+        bannerUrl: missing ? null : _nativeBanner,
+        contentType: MultimediaContentType.anime,
+        syncData: const {'anilistId': '97940'},
+      );
+      for (final width in [390, 844]) {
+        await _seedBackdrop(
+          _localPoster,
+          width,
+          SynchronousFuture(_frame(portrait: true)),
+        );
+      }
+      await _seedBackdrop(
+        _aniListCover,
+        390,
+        SynchronousFuture(_frame(portrait: true)),
+      );
+      await _seedBackdrop(
+        _aniListBanner,
+        844,
+        SynchronousFuture(_frame(portrait: false)),
+      );
+      final nativeFrame = Completer<ImageInfo>();
+      await _seedBackdrop(
+        _nativeBanner,
+        844,
+        failedNative
+            ? nativeFrame.future
+            : SynchronousFuture(_frame(portrait: false)),
+      );
+
+      final requests = <AnimeCinematicImageRequest>[];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            animeHeroArtworkProvider.overrideWith(
+              (_, _) => (logoUrl: null, bannerUrl: null),
+            ),
+            animeCinematicImageProvider.overrideWith((_, request) {
+              requests.add(request);
+              if (request.portrait) {
+                return portraitAvailable ? _aniListCover : null;
+              }
+              return request.nativeBannerUrl ??
+                  (failedNative ? _aniListBanner : null);
+            }),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: CinematicAnimeDetailsHero(
+                item: item,
+                compact: true,
+                onRefresh: () async {},
+                synopsis: const SizedBox(height: 20),
+                actions: const SizedBox(height: 44),
+                slivers: const [],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final portraitUrl = portraitAvailable ? _aniListCover : _localPoster;
+      expect(_decodedBackdrop(portraitUrl), findsOneWidget);
+      expect(
+        tester.widget<Image>(_backdropImage(portraitUrl)).alignment,
+        Alignment.topCenter,
+      );
+      expect(_backdropImage(_nativeBanner), findsNothing);
+      expect(requests.any((request) => request.portrait), isTrue);
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+
+      if (failedNative) {
+        expect(_backdropImage(_nativeBanner), findsOneWidget);
+        expect(
+          requests.where((request) => !request.portrait).every(
+            (request) => request.nativeBannerUrl == _nativeBanner,
+          ),
+          isTrue,
+        );
+        nativeFrame.completeError(StateError('Native fixture failed to decode'));
+        await tester.pumpAndSettle();
+        expect(_decodedBackdrop(_aniListBanner), findsOneWidget);
+        expect(_backdropImage(_nativeBanner), findsNothing);
+        expect(
+          requests.any(
+            (request) => !request.portrait && request.nativeBannerUrl == null,
+          ),
+          isTrue,
+        );
+      } else {
+        expect(
+          _decodedBackdrop(missing ? _localPoster : _nativeBanner),
+          findsOneWidget,
+        );
+        expect(_backdropImage(_aniListCover), findsNothing);
+        expect(_backdropImage(_aniListBanner), findsNothing);
+        if (!missing) {
+          expect(
+            requests.where((request) => !request.portrait).every(
+              (request) => request.nativeBannerUrl == _nativeBanner,
+            ),
+            isTrue,
+          );
+        }
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+
   for (final scenario in _viewportCases) {
     testWidgets('cinematic fallback and More fit ${scenario.size}', (
       tester,

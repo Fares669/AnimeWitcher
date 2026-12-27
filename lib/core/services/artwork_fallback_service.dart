@@ -121,6 +121,18 @@ class ArtworkFallbackService {
     return resolver.resolve(this, request);
   }
 
+  Future<String?> cinematicImageFor(AnimeCinematicImageRequest request) {
+    if (!request.portrait && request.nativeBannerUrl != null) {
+      return Future.value(request.nativeBannerUrl);
+    }
+    if (_disposed || (request.aniListId == null && request.malId == null)) {
+      return Future<String?>.value();
+    }
+    final resolver = _heroArtwork ??=
+        _heroArtworkFactory?.call() ?? _AnimeHeroArtworkResolver();
+    return resolver.cinematicImage(this, request);
+  }
+
   /// A screen paints its cards over several frames, so lookups are collected
   /// briefly and sent together rather than one request per card. AniList
   /// allows 50 ids per query, which is more than a screen ever shows.

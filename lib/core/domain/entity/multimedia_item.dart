@@ -9,6 +9,10 @@ enum ShowStatus { completed, ongoing, upcoming }
 /// have not started airing.
 const kNotYetAiredArabicState = 'لم يتم بثه بعد';
 
+/// A resolved native catalogue record's actual cover_uri, independent of
+/// bannerUrl's legacy poster fallback. An empty value is a known missing cover.
+const nativeAnimeBannerSyncKey = 'awNativeBannerUrl';
+
 enum DubStatus { none, dubbed, subbed }
 
 class Actor {
