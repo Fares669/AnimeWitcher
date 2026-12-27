@@ -61,7 +61,6 @@ const _logo = ValueKey('cinematic-anime-logo');
 const _more = ValueKey('cinematic-anime-more');
 const _overview = ValueKey('cinematic-anime-overview');
 const _close = ValueKey('cinematic-anime-overview-close');
-const _episodesToggle = ValueKey<String>('details-episodes-toggle');
 const _detailsScroll = PageStorageKey<String>('cinematic-anime-details-scroll');
 const _overviewScroll = ValueKey('cinematic-anime-overview-scroll');
 const _setting = ValueKey('settings-cinematic-anime-details');
@@ -354,7 +353,7 @@ Future<void> _jumpToTop(WidgetTester tester, Key scroll) async {
 
 Future<void> _waitFor(WidgetTester tester, List<Finder> targets) async {
   // Disk cache and image codecs finish in real time, not the test fake clock.
-  for (var i = 0; i < 200; i++) {
+  for (var i = 0; i < 400; i++) {
     if (targets.every((finder) => finder.evaluate().isNotEmpty)) {
       // Advance the image fade without waiting on other off-screen loads.
       await tester.pump(const Duration(milliseconds: 700));
@@ -367,6 +366,19 @@ Future<void> _waitFor(WidgetTester tester, List<Finder> targets) async {
   }
   for (final target in targets) {
     expect(target, findsWidgets);
+  }
+}
+
+// Allow actual disk/image work to complete while driving finite navigation
+// animations. A visible image shimmer can keep pumpAndSettle running while
+// its disk cache is waiting in real time, so don't settle blindly on a route.
+Future<void> _settleRoute(WidgetTester tester) async {
+  await tester.pump();
+  for (var i = 0; i < 10; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 80));
   }
 }
 
@@ -561,12 +573,19 @@ void main() {
 
       await _waitFor(tester, [_decodedInside(_homeLogo)]);
       expect(find.byType(HomeHeroCarousel), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(HomeHeroCarousel),
+          matching: find.textContaining('أكشن'),
+        ),
+        findsNothing,
+      );
       await screenshot('home-clearlogo');
 
       // A genuine tap on the hero (outside its play and details buttons).
       final carousel = tester.getRect(find.byType(HomeHeroCarousel));
       await tester.tapAt(Offset(carousel.center.dx, carousel.top + 125));
-      await tester.pumpAndSettle();
+      await _settleRoute(tester);
       expect(find.byType(DetailsScreen), findsOneWidget);
       expect(find.byKey(_hero), findsOneWidget);
       expect(
@@ -574,33 +593,25 @@ void main() {
         TextDirection.rtl,
       );
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
-      final episodesToggle = find.byKey(_episodesToggle);
-      await _scrollTo(tester, _detailsScroll, episodesToggle);
-      expect(episodesToggle.hitTestable(), findsOneWidget);
-      await tester.tap(episodesToggle);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 350));
-      expect(
-        find.byKey(const ValueKey<String>('details-episode-controls-reveal')),
-        findsOneWidget,
-      );
-      // Capture the page top with the actual episode section expanded.
+      // The revised cinematic design opens Episodes by default. Finding a
+      // real row without touching the toggle proves the default expansion.
+      final firstEpisode = find.byKey(ValueKey(_series.episodes!.first.url));
+      await _scrollTo(tester, _detailsScroll, firstEpisode, alignment: 0.28);
+      expect(firstEpisode.hitTestable(), findsOneWidget);
+      await _waitFor(tester, [_decodedWithin(firstEpisode)]);
+      await screenshot('anime-episodes');
+
+      // Capture the page top with the actual episode section still expanded.
       await _jumpToTop(tester, _detailsScroll);
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
       await screenshot('anime-details');
 
-      final firstEpisode = find.byKey(ValueKey(_series.episodes!.first.url));
-      await _scrollTo(tester, _detailsScroll, firstEpisode, alignment: 0.28);
-      await _waitFor(tester, [_decodedWithin(firstEpisode)]);
-      await screenshot('anime-episodes');
-      await _jumpToTop(tester, _detailsScroll);
-
       final more = find.byKey(_more);
       await tester.ensureVisible(more);
-      await tester.pumpAndSettle();
+      await _settleRoute(tester);
       expect(more.hitTestable(), findsOneWidget);
       await tester.tap(more);
-      await tester.pumpAndSettle();
+      await _settleRoute(tester);
       final overview = find.byKey(_overview);
       expect(overview, findsOneWidget);
       expect(
@@ -638,7 +649,7 @@ void main() {
       await _waitFor(tester, [_decodedWithin(rail)]);
       await screenshot('anime-more-characters');
       await tester.tap(find.byKey(_close));
-      await tester.pumpAndSettle();
+      await _settleRoute(tester);
       expect(overview, findsNothing);
       expect(find.byType(DetailsScreen), findsOneWidget);
 
@@ -647,7 +658,7 @@ void main() {
         ..physicalSize = _landscape
         ..padding = landscapeInsets
         ..viewPadding = landscapeInsets;
-      await tester.pumpAndSettle();
+      await _settleRoute(tester);
       await _jumpToTop(tester, _detailsScroll);
       await _waitFor(tester, [_decodedInside(_banner), _decodedInside(_logo)]);
       await screenshot('anime-details-landscape');

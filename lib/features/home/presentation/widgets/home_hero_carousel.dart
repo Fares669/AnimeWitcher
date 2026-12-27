@@ -30,6 +30,8 @@ import 'package:animewitcher/core/utils/catalog_title.dart';
 import '../../../../core/providers/device_info_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/services/artwork_fallback_service.dart'
+    show AnimeHeroArtworkRequest;
 import '../../../details/presentation/details_ratings.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
@@ -914,12 +916,16 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         ),
       ),
     );
+    final cinematicArtwork = widget.cinematicAnimeDetails
+        ? homeHeroCinematicArtworkRequest(movie)
+        : null;
     final content = _buildCarouselContent(
       height: height,
       isDesktop: isDesktop,
       movie: movie,
       theme: theme,
       context: context,
+      cinematicArtwork: cinematicArtwork,
     );
 
     // Keep the art edge to edge, but never place the title or actions in
@@ -927,6 +933,19 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final safe = MediaQuery.paddingOf(context);
     // Keep an 8dp gap beside each desktop navigation target.
     final captionInset = isDesktop && widget.movies.length > 1 ? 64.0 : 24.0;
+    // The cinematic title now occupies the lower caption instead of genres.
+    // Leave room for the progress dots (and a compact, scalable counter).
+    final compactCounter =
+        widget.movies.length > 1 &&
+        _ProgressDotState.totalWidth(widget.movies.length) + 24 > size.width;
+    final captionBottom = cinematicArtwork != null && !isDesktop
+        ? compactCounter
+              ? math.max(
+                  30.0,
+                  26.0 + MediaQuery.textScalerOf(context).scale(11),
+                )
+              : 30.0
+        : 48.0;
 
     Widget placeLayers(double scrollOffset) {
       final parallaxOffset = scrollOffset * 0.1;
@@ -968,7 +987,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             Positioned(
               left: safe.left + captionInset,
               right: safe.right + captionInset,
-              bottom: 48,
+              bottom: captionBottom,
               child: Transform.translate(
                 offset: Offset(0, contentOffset),
                 child: interactiveContent,
@@ -992,6 +1011,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required MultimediaItem movie,
     required ThemeData theme,
     required BuildContext context,
+    required AnimeHeroArtworkRequest? cinematicArtwork,
   }) {
     final logoUrl = movie.logoUrl?.trim();
     final name = catalogDisplayTitle(context, movie).trim();
@@ -1010,9 +1030,6 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final compactLandscape =
         context.isHandsetLandscape ||
         (context.isDesktopLandscape && size.height < 560);
-    final cinematicArtwork = widget.cinematicAnimeDetails
-        ? homeHeroCinematicArtworkRequest(movie)
-        : null;
     final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
     final scaler = MediaQuery.textScalerOf(context);
     final titleTextHeight =
@@ -1040,6 +1057,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
                 : 140 + LayoutConstants.spacingLg
           : scaler.scale(compactLandscape ? 18 : 26) * 1.2 +
                 LayoutConstants.spacingXs;
+      // Retain the prior desktop synopsis line budget. Otherwise removing
+      // genres could add a summary line and move the logo back upward.
       final genreHeight = genres.isEmpty
           ? 0
           : scaler.scale(theme.textTheme.labelSmall?.fontSize ?? 11) * 1.6;
@@ -1102,7 +1121,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             isDesktop: isDesktop,
             compactLandscape: compactLandscape,
           ),
-        if (genres.isNotEmpty)
+        if (cinematicArtwork == null && genres.isNotEmpty)
           // Under the name and on the same edge as it. Pinned left to right
           // in a box the width of the window, the line ran to the far side
           // of the screen from the title it belongs to.

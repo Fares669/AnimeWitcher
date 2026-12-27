@@ -16,7 +16,6 @@ import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/window_controls_inset.dart';
-import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'premium_details_widgets.dart';
 
@@ -28,7 +27,6 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
     required this.item,
     required this.compact,
     required this.onRefresh,
-    required this.onMore,
     required this.synopsis,
     required this.actions,
     required this.slivers,
@@ -40,8 +38,7 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
   final MultimediaItem item;
   final bool compact;
   final Future<void> Function() onRefresh;
-  final VoidCallback onMore;
-  final Widget? synopsis;
+  final Widget synopsis;
   final Widget actions;
   final List<Widget> slivers;
   final Widget? nextAiring;
@@ -59,8 +56,6 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final theme = Theme.of(context);
-    final color = theme.colorScheme;
     final media = MediaQuery.of(context);
     final title = catalogDisplayTitle(context, item);
     final art = ref
@@ -241,34 +236,8 @@ class CinematicAnimeDetailsHero extends ConsumerWidget {
                                 const SizedBox(height: 12),
                                 nextAiring!,
                               ],
-                              if (synopsis != null) ...[
-                                SizedBox(height: compact ? 16 : 22),
-                                synopsis!,
-                              ],
-                              const SizedBox(height: 10),
-                              OutlinedButton.icon(
-                                key: const ValueKey('cinematic-anime-more'),
-                                onPressed: onMore,
-                                icon: const Icon(
-                                  Icons.info_outline_rounded,
-                                  size: 18,
-                                ),
-                                label: Text(
-                                  AppLocalizations.of(context)!.showMore,
-                                ),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: color.onSurface,
-                                  side: BorderSide(
-                                    color: color.outlineVariant.withValues(
-                                      alpha: 0.68,
-                                    ),
-                                  ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                  ),
-                                  minimumSize: const Size(48, 44),
-                                ),
-                              ),
+                              SizedBox(height: compact ? 16 : 22),
+                              synopsis,
                             ],
                           ),
                         ),
@@ -381,11 +350,15 @@ class _CinematicBackdrop extends StatelessWidget {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0.25, 0.57, 0.84, 1.0],
+                // A long eased fade reaches the exact page surface before
+                // the end of the picture, avoiding a one-pixel artwork seam.
+                stops: const [0.16, 0.45, 0.66, 0.86, 0.94, 1],
                 colors: [
                   surface.withValues(alpha: 0),
-                  surface.withValues(alpha: 0.10),
-                  surface.withValues(alpha: 0.82),
+                  surface.withValues(alpha: 0.12),
+                  surface.withValues(alpha: 0.47),
+                  surface.withValues(alpha: 0.88),
+                  surface,
                   surface,
                 ],
               ),

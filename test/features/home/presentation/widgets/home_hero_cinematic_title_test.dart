@@ -63,6 +63,7 @@ Future<void> _show(
   MultimediaItem movie, {
   required bool enabled,
   required FutureOr<AnimeHeroArtwork> Function(AnimeHeroArtworkRequest) art,
+  List<MultimediaItem> otherMovies = const [],
 }) async {
   await tester.pumpWidget(
     ProviderScope(
@@ -76,7 +77,7 @@ Future<void> _show(
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: HomeHeroCarousel(
-            movies: [movie],
+            movies: [movie, ...otherMovies],
             cinematicAnimeDetails: enabled,
           ),
         ),
@@ -129,7 +130,11 @@ void main() {
         },
       );
 
-      final genreBefore = tester.getRect(find.text(_genre));
+      final heroBottom = tester.getRect(find.byType(HomeHeroCarousel)).bottom;
+      final captionBottom = tester.getRect(_fallbackFinder).bottom;
+      // The title is down in the former genre area, not above it.
+      expect(captionBottom, closeTo(heroBottom - 30, 0.5));
+      expect(find.text(_genre), findsNothing);
       expect(find.text(_title), findsOneWidget);
       expect(_fallbackFinder, findsOneWidget);
       expect(_logoFinder, findsNothing);
@@ -148,7 +153,8 @@ void main() {
       expect(find.text(_title), findsNothing);
       expect(find.bySemanticsLabel(_title), findsOneWidget);
       expect(tester.getSize(_logoFinder).width, lessThanOrEqualTo(300));
-      expect(tester.getRect(find.text(_genre)), genreBefore);
+      expect(tester.getRect(_logoFinder).bottom, closeTo(captionBottom, 0.5));
+      expect(find.text(_genre), findsNothing);
     } finally {
       semantics.dispose();
     }
@@ -191,6 +197,24 @@ void main() {
     expect(_logoFinder, findsNothing);
   });
 
+  testWidgets('lower title has breathing room above the carousel dots', (
+    tester,
+  ) async {
+    _prepare(tester);
+    await _show(
+      tester,
+      _item(),
+      enabled: true,
+      art: (_) => const (logoUrl: null, bannerUrl: null),
+      otherMovies: [_item().copyWith(title: 'Other anime', url: '/other')],
+    );
+    final indicator = tester.getRect(find.byKey(const ValueKey('hcd_0')));
+    final title = tester.getRect(_fallbackFinder);
+    expect(indicator.top - title.bottom, greaterThanOrEqualTo(5));
+    expect(find.text(_genre), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final type in [
     MultimediaContentType.anime,
     MultimediaContentType.manga,
@@ -210,6 +234,7 @@ void main() {
         },
       );
       expect(calls, 0);
+      expect(find.text(_genre), findsOneWidget);
       expect(find.text(_title), findsOneWidget);
       expect(_logoFinder, findsNothing);
       expect(_fallbackFinder, findsNothing);

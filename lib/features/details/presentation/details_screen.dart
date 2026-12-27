@@ -255,6 +255,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _didTriggerAutoPlay = false;
   bool _episodesExpanded = false;
   bool _episodesVisible = false;
+  bool? _episodesLayoutMode;
+  bool _legacyEpisodesExpanded = false;
+  bool _cinematicEpisodesExpanded = true;
+  int _episodesLayoutRevision = 0;
+  bool _cinematicEpisodeLoadQueued = false;
+  bool _cinematicEpisodeLoadRequested = false;
   static const _episodeLoadingRowCount = 10;
   static const int _maxBelowFoldStage = 3;
   final ValueNotifier<int> _belowFoldStage = ValueNotifier<int>(
@@ -679,6 +685,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       setState(() {
         _episodesExpanded = true;
         _episodesVisible = true;
+        _legacyEpisodesExpanded = true;
+        _cinematicEpisodesExpanded = true;
       });
       unawaited(_episodesRevealController.forward());
       await controller.loadLinkedEpisode(target);
@@ -693,6 +701,15 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         oldWidget.item.contentType != widget.item.contentType) {
       _episodeSearch.value = '';
       _episodeBrowse.reset();
+      _episodesLayoutRevision++;
+      _cinematicEpisodeLoadRequested = false;
+      if (_episodesLayoutMode != true) {
+        _legacyEpisodesExpanded = _episodesExpanded;
+      } else {
+        _legacyEpisodesExpanded = false;
+      }
+      _episodesLayoutMode = null;
+      _cinematicEpisodesExpanded = true;
       scheduleLibraryRead();
     }
   }
@@ -920,6 +937,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         _belowFoldStage.value < _maxBelowFoldStage) {
       _belowFoldStage.value = _maxBelowFoldStage;
     }
+    if (status == AnimationStatus.completed) _queueCinematicEpisodeLoad();
   }
 
   void _revealBelowFoldImmediately() {
@@ -1026,11 +1044,17 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final pageItem = ref.read(provider);
     final detailsAsync = pageItem.details;
     final details = detailsAsync.value;
+    final currentItem = pageItem.item;
+    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
+    final cinematic =
+        supportsCinematicAnimeArtwork(currentItem ?? details ?? widget.item) &&
+        ref.watch(
+          generalSettingsProvider.select((s) => s.cinematicAnimeDetails),
+        );
+    if (initialPageReady) _syncEpisodesLayout(cinematic);
     final episodesAsync = (_episodesVisible || isLarge)
         ? ref.watch(provider.select((s) => s.episodes))
         : pageItem.episodes;
-    final currentItem = pageItem.item;
-    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
@@ -1055,11 +1079,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final textColor = theme.colorScheme.onSurface;
-    final cinematic =
-        supportsCinematicAnimeArtwork(item) &&
-        ref.watch(
-          generalSettingsProvider.select((s) => s.cinematicAnimeDetails),
-        );
     _syncPersistentGlassHeader(
       context: context,
       foregroundColor: cinematic ? Colors.white : textColor,
@@ -1076,7 +1095,6 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           item: item,
           compact: !isLarge,
           onRefresh: _refreshDetails,
-          onMore: () => _openCinematicOverview(context, item),
           onViewArtwork: AppImageFallbacks.poster(item.posterViewerUrl) == null
               ? null
               : () => _showPosterViewer(context, item),
@@ -1093,14 +1111,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               fallbackColor: isDark ? Colors.black45 : Colors.white54,
             ),
           ),
-          synopsis: detailsAsync.hasError && item.description == null
-              ? null
-              : DetailsHeroSynopsis(
-                  original: item.description,
-                  resolved: detailsAsync.asData?.value,
-                  mode: DetailsHeroSynopsisMode.excerpt,
-                  textAlign: TextAlign.center,
-                ),
+          synopsis: DetailsHeroSynopsis(
+            original: item.description,
+            resolved: detailsAsync.asData?.value,
+            mode: DetailsHeroSynopsisMode.excerpt,
+            onMore: () => _openCinematicOverview(context, item),
+          ),
           nextAiring: NextAiringChip.forSchedule(item.nextAiring),
           slivers: [
             if (shouldShowAdultContentWarning(item))
@@ -1183,6 +1199,79 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               ),
       ),
     );
+  }
+
+  /// Each layout remembers the user's explicit expansion choice. Cinematic
+  /// starts open, while returning to the traditional layout preserves its old
+  /// collapsed default (or the user's previous explicit action there).
+  void _syncEpisodesLayout(bool cinematic) {
+    final previous = _episodesLayoutMode;
+    if (previous == cinematic) return;
+    if (previous == true) {
+      _cinematicEpisodesExpanded = _episodesExpanded;
+    } else if (previous == false) {
+      _legacyEpisodesExpanded = _episodesExpanded;
+    }
+    final revision = ++_episodesLayoutRevision;
+    _episodesLayoutMode = cinematic;
+    final expanded = cinematic
+        ? _cinematicEpisodesExpanded
+        : _legacyEpisodesExpanded;
+    _episodesExpanded = expanded;
+    _episodesVisible = expanded;
+    // This updates the descendant reveal before it is built. Switching
+    // layouts must not briefly render a collapsed/transparent episode list.
+    _episodesRevealController.value = expanded ? 1 : 0;
+    if (cinematic && expanded) {
+      _queueCinematicEpisodeLoad();
+    } else if (previous != null && !expanded) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            revision != _episodesLayoutRevision ||
+            _episodesExpanded) {
+          return;
+        }
+        final provider = detailsControllerProvider(
+          detailsControllerKey(widget.item),
+        );
+        if (ref.read(provider).selectedEpisodeKeys.isNotEmpty) {
+          ref.read(provider.notifier).clearEpisodeSelection();
+        }
+      });
+    }
+  }
+
+  /// Preserve the light CardFlight opening frames; their destination can
+  /// paint an expanded section immediately but only starts the optional
+  /// catalogue fetch once the route has reached its settled stage.
+  void _queueCinematicEpisodeLoad() {
+    if (_episodesLayoutMode != true ||
+        !_episodesExpanded ||
+        _cinematicEpisodeLoadQueued ||
+        _cinematicEpisodeLoadRequested ||
+        _belowFoldStage.value < _maxBelowFoldStage) {
+      return;
+    }
+    _cinematicEpisodeLoadQueued = true;
+    final revision = _episodesLayoutRevision;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _cinematicEpisodeLoadQueued = false;
+      if (!mounted) return;
+      if (revision != _episodesLayoutRevision) {
+        _queueCinematicEpisodeLoad();
+        return;
+      }
+      if (_episodesLayoutMode != true || !_episodesExpanded) return;
+      _cinematicEpisodeLoadRequested = true;
+      unawaited(
+        ref
+            .read(
+              detailsControllerProvider(detailsControllerKey(widget.item))
+                  .notifier,
+            )
+            .loadEpisodesOnDemand(),
+      );
+    });
   }
 
   Future<void> _openCinematicOverview(
@@ -1271,6 +1360,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         _episodesExpanded = true;
         _episodesVisible = true;
       });
+      if (_episodesLayoutMode == true) _cinematicEpisodeLoadRequested = true;
       unawaited(controller.loadEpisodesOnDemand());
       unawaited(_episodesRevealController.forward());
       return;
@@ -1314,7 +1404,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
   }
 
-  /// The episode catalog stays collapsed and unfetched until requested.
+  /// The legacy episode catalog stays collapsed and unfetched until requested.
   List<Widget> _buildPhoneEpisodeSlivers(
     BuildContext context,
     MultimediaItem item,
