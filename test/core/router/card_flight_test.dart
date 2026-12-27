@@ -1309,8 +1309,12 @@ void main() {
           deck.scroll.jumpTo(offset);
           await tester.pumpAndSettle();
         }
+        final screen = Offset.zero & _viewport;
+        final originalCard = tester.getRect(find.byKey(_source));
+        final originalSlot = originalCard.intersect(screen);
         await deck.enter(tester);
         await tester.pumpAndSettle();
+        final route = ModalRoute.of(tester.element(find.byKey(_page)))!;
         final touch = await tester.startGesture(const Offset(1, 400));
         for (var i = 1; i <= 6; i++) {
           await touch.moveBy(
@@ -1322,22 +1326,59 @@ void main() {
         // The very same render object is still present, with no index change.
         deck.scroll.jumpTo(offset + 56);
         await tester.pump();
-        final slot = tester
-            .getRect(find.byKey(_source))
-            .intersect(Offset.zero & _viewport);
+        final movedCard = tester.getRect(find.byKey(_source));
+        final slot = movedCard.intersect(screen);
         final held = _geometry(tester)!;
-        final face = clipped ? tester.getRect(_lift) : null;
+        final progress = route.animation!.value;
+        final undisplaced = Rect.lerp(originalSlot, screen, progress)!;
+        final heldFace = Rect.lerp(originalCard, screen, progress)!.shift(
+          held.outerRect.topLeft - undisplaced.topLeft,
+        );
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_lift, findsNothing);
         await touch.up(timeStamp: const Duration(milliseconds: 121));
         await tester.pump();
+        expect(route.isCurrent, isFalse);
         expect(_geometry(tester), held);
-        if (face != null) expect(tester.getRect(_lift), face);
+        expect(_pageOpacity(tester).opacity, 1);
+        expect(_lift, findsNothing);
         var last = held.outerRect;
+        var blended = false;
         for (var i = 0; i < 46; i++) {
           await tester.pump(const Duration(milliseconds: 8));
           if (_clip.evaluate().isEmpty) break;
           last = _geometry(tester)!.outerRect;
+          final opacity = _pageOpacity(tester).opacity;
+          if (!blended && opacity > 0 && opacity < 1) {
+            expect(_lift, findsOneWidget);
+            if (clipped) {
+              // The first visible face must flow from the full held card
+              // toward the new full card, not stretch from the clipped slot.
+              final remaining = (last.height - slot.height) /
+                  (held.height - slot.height);
+              final face = Rect.lerp(movedCard, heldFace, remaining)!;
+              final size = tester.getSize(_lift);
+              final scale = math.max(
+                face.width / size.width,
+                face.height / size.height,
+              );
+              expect(
+                tester.getRect(_lift),
+                rectMoreOrLessEquals(
+                  Rect.fromCenter(
+                    center: face.center,
+                    width: size.width * scale,
+                    height: size.height * scale,
+                  ),
+                  epsilon: .1,
+                ),
+              );
+            }
+            blended = true;
+          }
         }
         expect(_clip, findsNothing);
+        expect(blended, isTrue);
         expect(last.top, closeTo(slot.top, 2));
         expect(last.bottom, closeTo(slot.bottom, 3));
         expect(await _pixel(tester, slot.center), [255, 0, 0, 255]);

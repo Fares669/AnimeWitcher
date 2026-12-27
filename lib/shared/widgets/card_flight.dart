@@ -2247,6 +2247,19 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
             ..activeFlight = _owner
             ..opacity = 0;
         }
+        if (incoming == 1 &&
+            (holdingDetail || commit != null) &&
+            shown < pageOnly) {
+          // Retain the full, unclipped face geometry even while only the
+          // detail page paints. Release can redirect to a moved shelf slot;
+          // rebasing the artwork from the visible clip instead would lose
+          // the portion hidden by a rail or the viewport edge.
+          _owner.projectedFace = expand(
+            origin.card,
+            redirect?.face,
+            slide?.face,
+          );
+        }
         if (incoming < 1) {
           // Keep the face in its natural aspect, even for wide episodes or
           // a card partially clipped by a rail. Only the clip morphs shape.
