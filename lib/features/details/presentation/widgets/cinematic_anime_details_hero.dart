@@ -187,6 +187,11 @@ class _CinematicAnimeDetailsHeroState
                 constraints: const BoxConstraints(maxWidth: 660),
                 child: Column(
                   children: [
+                    KeyedSubtree(
+                      key: const ValueKey('cinematic-anime-synopsis'),
+                      child: widget.synopsis,
+                    ),
+                    SizedBox(height: compact ? 6 : 8),
                     MetadataBar(
                       item: item,
                       fallbackItem: widget.baseItem,
@@ -197,12 +202,7 @@ class _CinematicAnimeDetailsHeroState
                       const SizedBox(height: 12),
                       nextAiring,
                     ],
-                    SizedBox(height: compact ? 14 : 18),
-                    KeyedSubtree(
-                      key: const ValueKey('cinematic-anime-synopsis'),
-                      child: widget.synopsis,
-                    ),
-                    SizedBox(height: compact ? 8 : 12),
+                    SizedBox(height: compact ? 12 : 16),
                     KeyedSubtree(
                       key: const ValueKey('cinematic-anime-actions'),
                       child: widget.actions,

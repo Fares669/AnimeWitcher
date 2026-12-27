@@ -116,7 +116,7 @@ class _DetailsHeroSynopsisState extends ConsumerState<DetailsHeroSynopsis> {
               story,
               fallback: Directionality.of(context),
             ),
-            maxLines: excerpt ? 3 : null,
+            maxLines: excerpt ? 2 : null,
             overflow: excerpt ? TextOverflow.ellipsis : TextOverflow.visible,
             style: theme.textTheme.bodyLarge?.copyWith(
               color: colors.onSurface.withValues(alpha: 0.88),
@@ -167,7 +167,7 @@ class _SynopsisReadMore extends StatelessWidget {
     final rtl = direction == TextDirection.rtl;
     final excerpt = Text(
       text,
-      maxLines: 3,
+      maxLines: 2,
       overflow: TextOverflow.ellipsis,
       textAlign: TextAlign.start,
       textDirection: direction,
@@ -198,7 +198,7 @@ class _SynopsisReadMore extends StatelessWidget {
           textAlign: TextAlign.start,
           textScaler: scaler,
           locale: locale,
-          maxLines: 3,
+          maxLines: 2,
           ellipsis: '\u2026',
         )..layout(minWidth: width, maxWidth: width);
         final labelPainter = TextPainter(
@@ -233,13 +233,17 @@ class _SynopsisReadMore extends StatelessWidget {
         if (lines.isEmpty || width < buttonWidth + 36) return below();
         final last = lines.last;
         final room = rtl ? last.left : width - last.left - last.width;
-        if (!overflowed && room < buttonWidth + 8) return below();
+        // A two-line story may fit without truncating but leave no room for
+        // More. Fade its tail too, rather than adding a third visible line.
+        final fadeTail =
+            overflowed || (lines.length == 2 && room < buttonWidth + 8);
+        if (!fadeTail && room < buttonWidth + 8) return below();
         final lineTop = math.max(0.0, paragraphHeight - last.height);
         final lineHeight = paragraphHeight - lineTop;
         final buttonHeight = math.max(44.0, lineHeight);
         final extraBottom = buttonHeight - lineHeight;
         final fadeWidth = math.min(width, buttonWidth + 34);
-        final buttonLeft = overflowed
+        final buttonLeft = fadeTail
             ? (rtl ? 0.0 : width - buttonWidth)
             : (rtl
                   ? last.left - buttonWidth - 8
@@ -256,7 +260,7 @@ class _SynopsisReadMore extends StatelessWidget {
               padding: EdgeInsets.only(bottom: extraBottom),
               child: SizedBox(
                 width: width,
-                child: overflowed
+                child: fadeTail
                     ? SynopsisTailFade(
                         key: const ValueKey('cinematic-anime-synopsis-fade'),
                         fadeRect: fadeRect,

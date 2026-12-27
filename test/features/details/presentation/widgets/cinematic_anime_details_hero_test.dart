@@ -112,12 +112,16 @@ void main() {
         expect(isRtl ? x[i] < x[i - 1] : x[i] > x[i - 1], isTrue);
       }
       expect(
-        meta.bottom,
-        lessThan(tester.getTopLeft(find.byKey(_synopsis)).dy),
+        tester.getTopLeft(find.byKey(_synopsis)).dy,
+        greaterThanOrEqualTo(tester.getRect(find.byKey(_title)).bottom),
+      );
+      expect(
+        tester.getRect(find.byKey(_synopsis)).bottom,
+        lessThan(meta.top),
       );
       expect(
         tester.getTopLeft(find.byKey(_actions)).dy,
-        greaterThan(tester.getRect(find.byKey(_synopsis)).bottom),
+        greaterThan(meta.bottom),
       );
       expect(find.byIcon(Icons.fullscreen_rounded), findsNothing);
       await tester.tap(find.byIcon(Icons.flag_outlined));
@@ -225,8 +229,12 @@ void main() {
       final mask = tester.widget<SynopsisTailFade>(find.byKey(_fade));
       final fade = mask.fadeRect.shift(tester.getTopLeft(find.byKey(_fade)));
       final action = tester.getRect(find.byKey(_more));
-      // Three lines are visible; the fade belongs only to the last one.
-      expect(fade.top, greaterThan(paragraph.top + paragraph.height * 0.5));
+      // Two lines are visible; the fade belongs only to the second one.
+      expect(tester.widget<Text>(find.text(story)).maxLines, 2);
+      expect(
+        fade.top,
+        closeTo(paragraph.top + paragraph.height * 0.5, 2),
+      );
       expect(fade.bottom, closeTo(paragraph.bottom, 1));
       expect(fade.width, lessThan(paragraph.width / 2));
       expect(

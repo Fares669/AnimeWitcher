@@ -699,16 +699,25 @@ void main() {
       final metadataBounds = tester.getRect(metadata);
       expect(metadataBounds.top, greaterThanOrEqualTo(0));
       expect(metadataBounds.bottom, lessThanOrEqualTo(_phone.height));
+      final synopsis = find.byKey(_synopsisKey);
+      final synopsisBounds = tester.getRect(synopsis);
+      expect(
+        synopsisBounds.top,
+        greaterThanOrEqualTo(tester.getRect(find.byKey(_logo)).bottom),
+        reason: 'The synopsis follows the logo.',
+      );
       expect(
         metadataBounds.top,
-        greaterThanOrEqualTo(tester.getRect(find.byKey(_logo)).bottom),
-        reason: 'Metadata follows the logo.',
+        greaterThanOrEqualTo(synopsisBounds.bottom),
+        reason: 'Metadata follows the synopsis.',
       );
-      expect(
-        metadataBounds.bottom,
-        lessThanOrEqualTo(tester.getRect(find.byKey(_synopsisKey)).top),
-        reason: 'Metadata remains above the synopsis.',
+      final excerpt = find.descendant(
+        of: synopsis,
+        matching: find.text(_synopsis),
       );
+      expect(excerpt, findsOneWidget);
+      expect(tester.widget<Text>(excerpt).maxLines, 2);
+      expect(tester.renderObject<RenderParagraph>(excerpt).didExceedMaxLines, isTrue);
       final baseline = tester.getCenter(find.byKey(_metaYear)).dy;
       for (final (key, text) in fields) {
         final finder = find.byKey(key);
@@ -729,8 +738,8 @@ void main() {
       }
       expect(
         tester.getTopLeft(find.byKey(_actions)).dy,
-        greaterThanOrEqualTo(tester.getBottomLeft(find.byKey(_synopsisKey)).dy),
-        reason: 'The full action row follows the synopsis.',
+        greaterThanOrEqualTo(metadataBounds.bottom),
+        reason: 'The full action row follows the metadata.',
       );
       await screenshot('anime-details');
 
