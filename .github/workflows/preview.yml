@@ -40,7 +40,7 @@ on:
         type: boolean
 
   push:
-    branches: [fix/download-manager-performance-v2, feature/cunny-upscaling]
+    branches: [fix/download-manager-performance-v2, feature/cunny-upscaling, feat/social-account-profiles]
 
 jobs:
   android:
