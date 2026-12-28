@@ -13,7 +13,7 @@ import '../../../../shared/widgets/catalog_direction.dart';
 import '../../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../../../../shared/widgets/recoverable_network_state.dart';
-import '../../../settings/presentation/account_screen.dart';
+import '../../../../shared/widgets/account_avatar_button.dart';
 import '../library_auth.dart';
 import '../library_bulk_removal.dart';
 import '../library_lists.dart';
@@ -644,11 +644,7 @@ class _ShelfSignInButtonState extends ConsumerState<_ShelfSignInButton> {
     if (account?.isSignedIn == true) return;
     _opening = true;
     try {
-      await Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const AnimeWitcherAccountScreen(),
-        ),
-      );
+      await openAccountScreen(context);
     } finally {
       _opening = false;
     }

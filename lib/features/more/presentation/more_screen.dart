@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:animewitcher/shared/widgets/account_avatar_button.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 
@@ -8,7 +9,6 @@ import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/account/animewitcher_account_models.dart';
-import '../../settings/presentation/account_screen.dart';
 import '../../settings/presentation/account_ui_helpers.dart';
 import '../../settings/presentation/settings_screen.dart';
 import 'alphabetical_anime_catalog.dart';
@@ -72,6 +72,7 @@ class MoreScreen extends ConsumerWidget {
           minimum: EdgeInsets.only(top: headerTop),
           child: MoreSidebarShell(
             header: const _MoreSidebarAccountHeader(),
+            headerOpensInitialDestination: true,
             groups: <MoreDestinationGroup>[
               MoreDestinationGroup(
                 heading: moreHeadingSetup(context),
@@ -83,7 +84,7 @@ class MoreScreen extends ConsumerWidget {
                       english: 'Account',
                       arabic: 'الحساب',
                     ),
-                    builder: (_) => const AnimeWitcherAccountScreen(),
+                    builder: (_) => const AnimeWitcherAccountEntry(),
                   ),
                 ],
               ),
@@ -257,11 +258,7 @@ class MoreScreen extends ConsumerWidget {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : null,
-                onTap: () => Navigator.of(context, rootNavigator: true).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const AnimeWitcherAccountScreen(),
-                  ),
-                ),
+                onTap: () => openAccountScreen(context),
               ),
               _MoreTile(
                 icon: Icons.sort_by_alpha_rounded,

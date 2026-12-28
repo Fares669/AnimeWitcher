@@ -18,6 +18,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/animewitcher_composer_field.dart';
+import 'widgets/animewitcher_discussion_report_action.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_composer_layout.dart';
@@ -495,7 +496,12 @@ class _AnimeWitcherRepliesScreenState
     return buildAnimeWitcherThreadCard(
       colors: colors,
       children: [
-        buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
+        buildAnimeWitcherCommentAuthorHeader(
+          context,
+          reply,
+          theme: theme,
+          trailing: AnimeWitcherDiscussionReportAction(comment: reply),
+        ),
         const SizedBox(height: 10),
         if (hideBody)
           Align(

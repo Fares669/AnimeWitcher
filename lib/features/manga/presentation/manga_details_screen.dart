@@ -34,7 +34,7 @@ import '../../library/presentation/downloads_provider.dart';
 import '../../library/presentation/history_provider.dart';
 import '../../library/presentation/library_auth.dart';
 import '../../library/presentation/library_provider.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 import '../reader/manga_reader_cover_provider.dart';
 import 'manga_details_controller.dart';
 import 'manga_details_state.dart';
@@ -297,11 +297,7 @@ class _MangaDetailsScreenState extends ConsumerState<MangaDetailsScreen>
           duration: const Duration(seconds: 3),
         );
     if (!context.mounted) return false;
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const AnimeWitcherAccountScreen(),
-      ),
-    );
+    await openAccountScreen(context);
     return ref.read(animeWitcherAccountServiceProvider).isSignedIn;
   }
 

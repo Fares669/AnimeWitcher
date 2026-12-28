@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/account/account_providers.dart';
@@ -8,11 +7,12 @@ import '../../../core/account/animewitcher_account_config.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/account_profile_cover.dart';
-import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/layout_constants.dart';
-import '../../../shared/widgets/custom_widgets.dart';
+import '../../../core/utils/localized_text.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
+import '../../../shared/widgets/app_page_header.dart';
+import '../../../shared/widgets/custom_widgets.dart';
 import '../../../shared/widgets/glass_dialog.dart';
 import '../../comments/presentation/animewitcher_my_comments_screen.dart';
 import '../../more/presentation/more_sidebar_shell.dart';
@@ -27,8 +27,37 @@ final _accountEmailPattern = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$');
 
 enum _AccountFormMode { signIn, createAccount }
 
+typedef _SettingsOwner = ({String documentId, String uid});
+
+_SettingsOwner? _settingsIdentity(AnimeWitcherProfile? profile) =>
+    profile == null ? null : (documentId: profile.documentId, uid: profile.uid);
+
+/// Private management surface, separate from the profile visitors can see.
+/// The entry point may pin the account identity when it opens this page.
+class AnimeWitcherAccountSettingsScreen extends StatelessWidget {
+  const AnimeWitcherAccountSettingsScreen({super.key, this.owner});
+
+  final ({String documentId, String uid})? owner;
+
+  @override
+  Widget build(BuildContext context) =>
+      AnimeWitcherAccountScreen._settings(key: ValueKey(owner), owner: owner);
+}
+
 class AnimeWitcherAccountScreen extends ConsumerStatefulWidget {
-  const AnimeWitcherAccountScreen({super.key});
+  const AnimeWitcherAccountScreen({super.key})
+    : _settingsOnly = false,
+      _settingsOwner = null;
+
+  const AnimeWitcherAccountScreen._settings({
+    super.key,
+    required _SettingsOwner? owner,
+  })
+    : _settingsOnly = true,
+      _settingsOwner = owner;
+
+  final bool _settingsOnly;
+  final _SettingsOwner? _settingsOwner;
 
   @override
   ConsumerState<AnimeWitcherAccountScreen> createState() =>
@@ -46,6 +75,8 @@ class _AnimeWitcherAccountScreenState
   bool _confirming = false;
   ModalRoute<dynamic>? _confirmationRoute;
   int _ownerRevision = 0;
+  _SettingsOwner? _settingsOwner;
+  bool _settingsRetired = false;
 
   String? _formError;
   String? _verificationEmail;
@@ -75,6 +106,12 @@ class _AnimeWitcherAccountScreenState
   }
 
   @override
+  void initState() {
+    super.initState();
+    _settingsOwner = widget._settingsOwner;
+  }
+
+  @override
   void dispose() {
     _nameController.dispose();
     _emailController.dispose();
@@ -91,6 +128,15 @@ class _AnimeWitcherAccountScreenState
     ref.listen(animeWitcherAccountControllerProvider, (before, after) {
       final a = before?.asData?.value.profile;
       final b = after.asData?.value.profile;
+      if (widget._settingsOnly &&
+          !_settingsRetired &&
+          _settingsOwner != null &&
+          after.asData != null &&
+          _settingsIdentity(b) != _settingsOwner) {
+        // A profile opened by A does not become a management page for B.
+        // Retire it even when A signs out and back in within the same frame.
+        _settingsRetired = true;
+      }
       if (a?.uid != b?.uid || a?.documentId != b?.documentId) {
         _ownerRevision++;
         final obsolete = _confirmationRoute;
@@ -128,6 +174,21 @@ class _AnimeWitcherAccountScreenState
     // In the extended Scaffold body, MediaQuery already includes the full
     // app bar. Read the actual safe area here so it is only applied once.
     final headerTop = appPageAdaptiveHeaderContentTopInset(context);
+
+    if (widget._settingsOnly) {
+      final identity = _settingsIdentity(profile);
+      _settingsOwner ??= identity;
+      if (identity != null && identity != _settingsOwner) {
+        _settingsRetired = true;
+      }
+      return _buildSettingsPage(
+        _settingsRetired || identity != _settingsOwner ? null : profile,
+        busy: busy,
+        loading: account.isLoading && !_settingsRetired,
+        configured: configured,
+        headerTop: headerTop,
+      );
+    }
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -183,6 +244,173 @@ class _AnimeWitcherAccountScreenState
   Widget _anime3rbAccountTile() => const Anime3rbAccountSection();
 
   Widget _witanimeAccountTile() => const WitanimeAccountSection();
+
+  Widget _buildSettingsPage(
+    AnimeWitcherProfile? profile, {
+    required bool busy,
+    required bool loading,
+    required bool configured,
+    required double headerTop,
+  }) {
+    final insets = MediaQuery.paddingOf(context);
+    final title = appText(
+      context,
+      english: 'Account settings',
+      arabic: 'إعدادات الحساب',
+    );
+    return Scaffold(
+      extendBodyBehindAppBar: true,
+      appBar: AppPageAppBar.adaptive(
+        context,
+        title: title,
+        canPop: Navigator.of(context).canPop(),
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: profile == null
+              ? Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    LayoutConstants.spacingLg,
+                    headerTop,
+                    LayoutConstants.spacingLg,
+                    insets.bottom,
+                  ),
+                  child: Center(
+                    child: loading
+                        ? const CircularProgressIndicator()
+                        : Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              _settingsRetired
+                                  ? appText(
+                                      context,
+                                      english:
+                                          'Your account changed. Reopen Account settings to continue.',
+                                      arabic:
+                                          'تغيّر الحساب. افتح إعدادات الحساب من جديد للمتابعة.',
+                                    )
+                                  : appText(
+                                      context,
+                                      english:
+                                          'Sign in to manage your account settings.',
+                                      arabic:
+                                          'سجّل الدخول لإدارة إعدادات حسابك.',
+                                    ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                  ),
+                )
+              : ListView(
+                  padding: EdgeInsets.fromLTRB(
+                    insets.left,
+                    headerTop + LayoutConstants.spacingMd,
+                    insets.right,
+                    insets.bottom + LayoutConstants.spacingLg,
+                  ),
+                  children: [
+                    _buildSettingsIdentity(profile),
+                    if (!configured)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                        child: _ErrorBanner(
+                          message: appText(
+                            context,
+                            english:
+                                'Account sync is unavailable in this build.',
+                            arabic: 'مزامنة الحساب غير متاحة في هذه النسخة.',
+                          ),
+                        ),
+                      ),
+                    SettingsGroup(
+                      title: appText(
+                        context,
+                        english: 'Profile and privacy',
+                        arabic: 'الملف الشخصي والخصوصية',
+                      ),
+                      children: [
+                        _editProfileTile(profile, busy),
+                        _privacyTile(profile, busy),
+                      ],
+                    ),
+                    SettingsGroup(
+                      title: appText(
+                        context,
+                        english: 'Security',
+                        arabic: 'الأمان',
+                      ),
+                      children: [
+                        if (_usesPassword(profile)) ...[
+                          _emailTile(profile, busy),
+                          _passwordTile(profile, busy),
+                        ],
+                        _signOutTile(profile, busy),
+                      ],
+                    ),
+                    _buildDangerGroup(profile, busy),
+                    _anime3rbAccountTile(),
+                    _witanimeAccountTile(),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsIdentity(AnimeWitcherProfile profile) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final name = accountPublicName(profile);
+    final email = profile.email?.trim() ?? '';
+    final photo = profile.photoUrl?.trim() ?? '';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: LayoutConstants.spacingMd),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: settingsTileColor(colors),
+          border: Border.all(
+            color: colors.outlineVariant.withValues(alpha: 0.5),
+          ),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(LayoutConstants.spacingMd),
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundColor: colors.primaryContainer,
+                foregroundImage: photo.isEmpty
+                    ? null
+                    : AccountProfileAvatar(NetworkImage(photo)),
+                onForegroundImageError: photo.isEmpty ? null : (_, _) {},
+                child: Icon(
+                  Icons.person_rounded,
+                  color: colors.onPrimaryContainer,
+                ),
+              ),
+              const SizedBox(width: LayoutConstants.spacingMd),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      name.isEmpty ? 'AnimeWitcher' : name,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (email.isNotEmpty) _RevealableEmail(email: email),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   Widget _buildSignedOut(
     bool busy,
@@ -675,92 +903,107 @@ class _AnimeWitcherAccountScreenState
     );
   }
 
-  Widget _buildManageGroup(AnimeWitcherProfile profile, bool busy) {
-    final hasPassword =
-        profile.hasPasswordProvider ||
-        (profile.providerIds.isEmpty &&
-            profile.signInMethod == AnimeWitcherSignInMethod.email);
-    return SettingsGroup(
-      title: appText(
-        context,
-        english: 'Manage account',
-        arabic: 'إدارة الحساب',
-      ),
-      children: [
-        SettingsTile(
-          icon: Icons.manage_accounts_rounded,
-          title: appText(
-            context,
-            english: 'Edit profile',
-            arabic: 'تعديل الملف الشخصي',
-          ),
-          onTap: busy ? null : () => _openProfileEditor(profile),
+  bool _usesPassword(AnimeWitcherProfile profile) =>
+      profile.hasPasswordProvider ||
+      (profile.providerIds.isEmpty &&
+          profile.signInMethod == AnimeWitcherSignInMethod.email);
+
+  SettingsTile _editProfileTile(AnimeWitcherProfile profile, bool busy) =>
+      SettingsTile(
+        icon: Icons.manage_accounts_rounded,
+        title: appText(
+          context,
+          english: 'Edit profile',
+          arabic: 'تعديل الملف الشخصي',
         ),
-        SettingsTile(
-          icon: Icons.privacy_tip_outlined,
-          title: appText(
-            context,
-            english: 'Privacy and content',
-            arabic: 'الخصوصية والمحتوى',
-          ),
-          subtitle: appText(
-            context,
-            english: 'Profile visibility and ecchi content filtering',
-            arabic: 'ظهور الملف الشخصي وفلترة محتوى الإيتشي',
-          ),
-          onTap: busy ? null : () => _openPrivacySettings(profile),
+        onTap: busy ? null : () => _openProfileEditor(profile),
+      );
+
+  SettingsTile _privacyTile(AnimeWitcherProfile profile, bool busy) =>
+      SettingsTile(
+        icon: Icons.privacy_tip_outlined,
+        title: appText(
+          context,
+          english: 'Privacy and content',
+          arabic: 'الخصوصية والمحتوى',
         ),
-        SettingsTile(
-          icon: Icons.chat_bubble_outline_rounded,
-          title: appText(context, english: 'My comments', arabic: 'تعليقاتي'),
-          onTap: busy ? null : _openMyComments,
+        subtitle: appText(
+          context,
+          english: 'Profile visibility and ecchi content filtering',
+          arabic: 'ظهور الملف الشخصي وفلترة محتوى الإيتشي',
         ),
-        SettingsTile(
-          icon: Icons.rate_review_outlined,
-          title: appText(context, english: 'My reviews', arabic: 'مراجعاتي'),
-          onTap: busy ? null : _openMyReviews,
+        onTap: busy ? null : () => _openPrivacySettings(profile),
+      );
+
+  SettingsTile _emailTile(AnimeWitcherProfile profile, bool busy) =>
+      SettingsTile(
+        icon: Icons.alternate_email_rounded,
+        title: appText(
+          context,
+          english: 'Change email',
+          arabic: 'تغيير البريد الإلكتروني',
         ),
-        if (hasPassword) ...[
+        subtitle: appText(
+          context,
+          english: 'The new address must be verified',
+          arabic: 'يجب التحقق من البريد الجديد',
+        ),
+        subtitleIsDescription: true,
+        onTap: busy ? null : () => _openEmailEditor(profile),
+      );
+
+  SettingsTile _passwordTile(AnimeWitcherProfile profile, bool busy) =>
+      SettingsTile(
+        icon: Icons.password_rounded,
+        title: appText(
+          context,
+          english: 'Change password',
+          arabic: 'تغيير كلمة المرور',
+        ),
+        subtitle: appText(
+          context,
+          english: 'Confirm your current password first',
+          arabic: 'أكد كلمة المرور الحالية أولًا',
+        ),
+        subtitleIsDescription: true,
+        onTap: busy ? null : () => _openPasswordEditor(profile),
+      );
+
+  SettingsTile _signOutTile(AnimeWitcherProfile profile, bool busy) =>
+      SettingsTile(
+        icon: Icons.logout_rounded,
+        title: appText(context, english: 'Sign out', arabic: 'تسجيل الخروج'),
+        isLast: true,
+        onTap: busy ? null : () => _signOut(profile),
+      );
+
+  Widget _buildManageGroup(AnimeWitcherProfile profile, bool busy) =>
+      SettingsGroup(
+        title: appText(
+          context,
+          english: 'Manage account',
+          arabic: 'إدارة الحساب',
+        ),
+        children: [
+          _editProfileTile(profile, busy),
+          _privacyTile(profile, busy),
           SettingsTile(
-            icon: Icons.alternate_email_rounded,
-            title: appText(
-              context,
-              english: 'Change email',
-              arabic: 'تغيير البريد الإلكتروني',
-            ),
-            subtitle: appText(
-              context,
-              english: 'The new address must be verified',
-              arabic: 'يجب التحقق من البريد الجديد',
-            ),
-            subtitleIsDescription: true,
-            onTap: busy ? null : () => _openEmailEditor(profile),
+            icon: Icons.chat_bubble_outline_rounded,
+            title: appText(context, english: 'My comments', arabic: 'تعليقاتي'),
+            onTap: busy ? null : _openMyComments,
           ),
           SettingsTile(
-            icon: Icons.password_rounded,
-            title: appText(
-              context,
-              english: 'Change password',
-              arabic: 'تغيير كلمة المرور',
-            ),
-            subtitle: appText(
-              context,
-              english: 'Confirm your current password first',
-              arabic: 'أكد كلمة المرور الحالية أولًا',
-            ),
-            subtitleIsDescription: true,
-            onTap: busy ? null : () => _openPasswordEditor(profile),
+            icon: Icons.rate_review_outlined,
+            title: appText(context, english: 'My reviews', arabic: 'مراجعاتي'),
+            onTap: busy ? null : _openMyReviews,
           ),
+          if (_usesPassword(profile)) ...[
+            _emailTile(profile, busy),
+            _passwordTile(profile, busy),
+          ],
+          _signOutTile(profile, busy),
         ],
-        SettingsTile(
-          icon: Icons.logout_rounded,
-          title: appText(context, english: 'Sign out', arabic: 'تسجيل الخروج'),
-          isLast: true,
-          onTap: busy ? null : () => _signOut(profile),
-        ),
-      ],
-    );
-  }
+      );
 
   Widget _buildDangerGroup(AnimeWitcherProfile profile, bool busy) {
     return SettingsGroup(
@@ -768,6 +1011,13 @@ class _AnimeWitcherAccountScreenState
       children: [
         SettingsTile(
           icon: Icons.delete_forever_rounded,
+          leading: widget._settingsOnly
+              ? Icon(
+                  Icons.delete_forever_rounded,
+                  size: 21,
+                  color: Theme.of(context).colorScheme.error,
+                )
+              : null,
           title: appText(
             context,
             english: 'Delete account',
@@ -828,15 +1078,19 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _openPrivacySettings(AnimeWitcherProfile profile) async {
-    final saved = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => AnimeWitcherPrivacySettingsScreen(
-          initialSettings: profile.privacySettings,
-          owner: (documentId: profile.documentId, uid: profile.uid),
-        ),
+    final revision = _ownerRevision;
+    if (!_activePage || !_canActOn(profile, revision)) return;
+    final route = MaterialPageRoute<bool>(
+      builder: (_) => AnimeWitcherPrivacySettingsScreen(
+        initialSettings: profile.privacySettings,
+        owner: (documentId: profile.documentId, uid: profile.uid),
       ),
     );
-    if (saved == true && mounted && ModalRoute.isCurrentOf(context) != false) {
+    if (await Navigator.of(context).push<bool>(route) != true || !mounted) {
+      return;
+    }
+    await route.completed;
+    if (_activePage && _canActOn(profile, revision)) {
       _showMessage(
         appText(
           context,
@@ -848,12 +1102,20 @@ class _AnimeWitcherAccountScreenState
   }
 
   Future<void> _openEmailEditor(AnimeWitcherProfile profile) async {
-    final sent = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => AnimeWitcherChangeEmailScreen(profile: profile),
+    final revision = _ownerRevision;
+    if (!_activePage || !_canActOn(profile, revision)) return;
+    final route = MaterialPageRoute<bool>(
+      builder: (_) => AnimeWitcherChangeEmailScreen(
+        profile: profile,
+        bindToCurrentAccount: true,
       ),
     );
-    if (sent == true && mounted) {
+    if (await Navigator.of(context).push<bool>(route) != true || !mounted) {
+      return;
+    }
+    await route.completed;
+    if (_activePage &&
+        (_canActOn(profile, revision) || _justSignedOut(revision))) {
       _showMessage(
         appText(
           context,
@@ -861,16 +1123,24 @@ class _AnimeWitcherAccountScreenState
           arabic: 'أُرسل رابط التحقق إلى البريد الجديد. أكده ثم سجل الدخول مرة ثانية.',
         ),
       );
+      _leaveSettingsIfSignedOut(revision);
     }
   }
 
   Future<void> _openPasswordEditor(AnimeWitcherProfile profile) async {
-    final changed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => AnimeWitcherChangePasswordScreen(profile: profile),
+    final revision = _ownerRevision;
+    if (!_activePage || !_canActOn(profile, revision)) return;
+    final route = MaterialPageRoute<bool>(
+      builder: (_) => AnimeWitcherChangePasswordScreen(
+        profile: profile,
+        bindToCurrentAccount: true,
       ),
     );
-    if (changed == true && mounted) {
+    if (await Navigator.of(context).push<bool>(route) != true || !mounted) {
+      return;
+    }
+    await route.completed;
+    if (_activePage && _canActOn(profile, revision)) {
       _showMessage(
         appText(
           context,
@@ -889,6 +1159,7 @@ class _AnimeWitcherAccountScreenState
   bool _canActOn(AnimeWitcherProfile expected, int revision) {
     if (!mounted ||
         _submitting ||
+        _settingsRetired ||
         revision != _ownerRevision ||
         !TickerMode.valuesOf(context).enabled) {
       return false;
@@ -900,6 +1171,22 @@ class _AnimeWitcherAccountScreenState
         .profile;
     return current?.uid == expected.uid &&
         current?.documentId == expected.documentId;
+  }
+
+  bool _justSignedOut(int revision) =>
+      mounted &&
+      _ownerRevision == revision + 1 &&
+      ref
+              .read(animeWitcherAccountControllerProvider)
+              .asData
+              ?.value
+              .isSignedIn ==
+          false;
+
+  void _leaveSettingsIfSignedOut(int revision) {
+    if (_activePage && widget._settingsOnly && _justSignedOut(revision)) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   Future<void> _deleteAccount(AnimeWitcherProfile profile) async {
@@ -926,15 +1213,7 @@ class _AnimeWitcherAccountScreenState
       if (!mounted || !_activePage) return;
       // A successful request normally signs this person out. A replacement
       // account must not inherit success or failure messages from this one.
-      final signedOut =
-          _ownerRevision == revision + 1 &&
-          ref
-                  .read(animeWitcherAccountControllerProvider)
-                  .asData
-                  ?.value
-                  .isSignedIn ==
-              false;
-      if (revision == _ownerRevision || signedOut) {
+      if (revision == _ownerRevision || _justSignedOut(revision)) {
         _showMessage(
           appText(
             context,
@@ -942,6 +1221,7 @@ class _AnimeWitcherAccountScreenState
             arabic: 'تم إرسال طلب حذف الحساب.',
           ),
         );
+        _leaveSettingsIfSignedOut(revision);
       }
     } catch (error) {
       if (_activePage && revision == _ownerRevision) {
@@ -1169,6 +1449,11 @@ class _AnimeWitcherAccountScreenState
           );
         },
       );
+      if (mounted && widget._settingsOnly) {
+        final dialog = _confirmationRoute;
+        if (dialog != null) await dialog.completed;
+        _leaveSettingsIfSignedOut(revision);
+      }
     } finally {
       _confirmationRoute = null;
       _confirming = false;

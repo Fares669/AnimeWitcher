@@ -150,6 +150,34 @@ class FirestoreRestClient {
   Future<FirestoreDocument?> getDocument(String path, String idToken) =>
       _getDocument(path, idToken);
 
+  /// Get only the fields used by the original visitor profile screen. Never
+  /// request the full users document (email, auth UID, push IDs or settings).
+  Future<FirestoreDocument?> getPublicProfileDocument(
+    String path,
+    String? idToken,
+  ) => _getDocument(
+    path,
+    idToken,
+    fieldMask: const [
+      'user_name',
+      'pic_uri',
+      'cover_uri',
+      'bio',
+      'country',
+      'birth_date',
+      'registration_date',
+      'statistics.episodes_views',
+      'statistics.movies_views',
+      'statistics.total_time',
+      'statistics.comments',
+      'statistics.reviews',
+      'settings.show_fav_to_users',
+      'settings.show_comments_to_users',
+      'settings.show_reviews_to_users',
+    ],
+    accepts: (raw) => _map(raw)['name'] == _documentResource(path),
+  );
+
   /// The foreground notification badge only needs one nested profile field.
   Future<FirestoreDocument?> getNotificationCountDocument(
     String profilePath,
@@ -182,7 +210,7 @@ class FirestoreRestClient {
 
   Future<FirestoreDocument?> _getDocument(
     String path,
-    String idToken, {
+    String? idToken, {
     List<String>? fieldMask,
     bool Function(Object?)? accepts,
   }) async {
@@ -192,12 +220,12 @@ class FirestoreRestClient {
         queryParameters: fieldMask == null
             ? null
             : <String, dynamic>{'mask.fieldPaths': fieldMask},
-        options: _options(idToken),
+        options: idToken == null ? _publicOptions() : _options(idToken),
       );
       if (accepts?.call(response.data) == false) return null;
       final document = _decodeDocument(response.data);
-      return document == null
-          ? null
+      return document == null || idToken == null
+          ? document
           : await _hydrateContinueWatchingDocument(document, idToken);
     } on DioException catch (error) {
       if (error.response?.statusCode == 404) return null;
@@ -384,9 +412,62 @@ class FirestoreRestClient {
     fieldMask: const ['type'],
   );
 
+  /// Read only the selected catalog artwork/name fields, not the private
+  /// denormalized data in a visitor's favorite documents.
+  Future<Map<String, Map<String, dynamic>?>> batchGetPublicProfileCatalog(
+    List<String> paths,
+    String? idToken,
+  ) => _batchGetExactDocuments(
+    paths,
+    idToken,
+    fieldMask: const [
+      'name',
+      'english_title',
+      'poster',
+      'poster_uri',
+      'cover_uri',
+      'type',
+      'tags',
+      'year',
+      'details.type',
+      'details.year',
+    ],
+  );
+
+  /// Load public content only after the account service verifies that each
+  /// exact row from the candidate page is already published. Confirm
+  /// publication again in the resulting projection before returning it.
+  Future<Map<String, Map<String, dynamic>?>> batchGetPublicProfileActivity(
+    List<String> paths,
+    String? idToken,
+  ) => _batchGetExactDocuments(
+    paths,
+    idToken,
+    fieldMask: const [
+      'published',
+      'user_id',
+      'date',
+      'comment',
+      'review_text',
+      'likes',
+      'replies',
+      'comments',
+      'spoiler',
+      'replies_closed',
+      'anime_id',
+      'manga_id',
+      'manga_name',
+      'episode_id',
+      'episode_name',
+      'character_id',
+      'character_name',
+      'new_id',
+    ],
+  );
+
   Future<Map<String, Map<String, dynamic>?>> _batchGetExactDocuments(
     List<String> paths,
-    String token, {
+    String? token, {
     CancelToken? cancelToken,
     List<String> fieldMask = const [],
   }) async {
@@ -399,7 +480,8 @@ class FirestoreRestClient {
           if (fieldMask.isNotEmpty) 'mask': {'fieldPaths': fieldMask},
         },
         cancelToken: cancelToken,
-        options: _options(token)..responseType = ResponseType.plain,
+        options: (token == null ? _publicOptions() : _options(token))
+          ..responseType = ResponseType.plain,
       );
       final data = response.data;
       final trimmed = data is String ? data.trim() : '';
@@ -683,6 +765,37 @@ class FirestoreRestClient {
         '$endpoint:runQuery',
         data: {'structuredQuery': query},
         options: _options(idToken),
+      );
+      return _decodeRunQueryDocuments(response.data);
+    } on DioException catch (error) {
+      throw _firestoreException(error);
+    }
+  }
+
+  /// One masked visitor favorites page. Owner/read APIs that need library
+  /// metadata retain their existing, independent paths.
+  Future<List<FirestoreDocument>> queryPublicProfileFavorites(
+    String collectionPath,
+    String? idToken, {
+    FirestoreDocument? startAfter,
+    required int limit,
+  }) async {
+    final (endpoint, query) = _libraryQuery(collectionPath, null);
+    query['select'] = {
+      'fields': [
+        {'fieldPath': 'anime_doc_id'},
+        {'fieldPath': 'date'},
+      ],
+    };
+    query['limit'] = limit.clamp(1, 100);
+    if (startAfter != null) {
+      query['startAt'] = _profileCursor(startAfter, 'date');
+    }
+    try {
+      final response = await _dio.post<dynamic>(
+        '$endpoint:runQuery',
+        data: {'structuredQuery': query},
+        options: idToken == null ? _publicOptions() : _options(idToken),
       );
       return _decodeRunQueryDocuments(response.data);
     } on DioException catch (error) {
@@ -1103,9 +1216,64 @@ class FirestoreRestClient {
     bool descending = true,
     FirestoreDocument? startAfter,
     int limit = 20,
+  }) => _queryUserCollectionGroup(
+    collectionId: collectionId,
+    userId: userId,
+    idToken: idToken,
+    orderField: orderField,
+    descending: descending,
+    startAfter: startAfter,
+    limit: limit,
+  );
+
+  // Reuse the exact collection-group index the original profile uses. The
+  // first query never retrieves pending comment or review text.
+  Future<List<FirestoreDocument>> queryPublicProfileActivityCandidates({
+    required String collectionId,
+    required String userId,
+    required String? idToken,
+    FirestoreDocument? startAfter,
+    required int limit,
+  }) => _queryUserCollectionGroup(
+    collectionId: collectionId,
+    userId: userId,
+    idToken: idToken,
+    orderField: 'date',
+    descending: true,
+    fieldPaths: const ['published', 'user_id', 'date'],
+    startAfter: startAfter,
+    limit: limit,
+  );
+
+  Map<String, dynamic> _profileCursor(
+    FirestoreDocument cursor,
+    String orderField,
+  ) => <String, dynamic>{
+    'values': <Map<String, dynamic>>[
+      FirestoreValueCodec.encode(cursor.fields[orderField]),
+      FirestoreValueCodec.encode(FirestoreReference(cursor.path)),
+    ],
+    'before': false,
+  };
+
+  Future<List<FirestoreDocument>> _queryUserCollectionGroup({
+    required String collectionId,
+    required String userId,
+    required String? idToken,
+    required String orderField,
+    required bool descending,
+    List<String> fieldPaths = const [],
+    FirestoreDocument? startAfter,
+    required int limit,
   }) async {
     final direction = descending ? 'DESCENDING' : 'ASCENDING';
     final structuredQuery = <String, dynamic>{
+      if (fieldPaths.isNotEmpty)
+        'select': <String, dynamic>{
+          'fields': [
+            for (final field in fieldPaths) {'fieldPath': field},
+          ],
+        },
       'from': <Map<String, dynamic>>[
         <String, dynamic>{'collectionId': collectionId, 'allDescendants': true},
       ],
@@ -1126,21 +1294,14 @@ class FirestoreRestClient {
           'direction': direction,
         },
       ],
-      if (startAfter != null)
-        'startAt': <String, dynamic>{
-          'values': <Map<String, dynamic>>[
-            FirestoreValueCodec.encode(startAfter.fields[orderField]),
-            FirestoreValueCodec.encode(FirestoreReference(startAfter.path)),
-          ],
-          'before': false,
-        },
+      if (startAfter != null) 'startAt': _profileCursor(startAfter, orderField),
       'limit': limit.clamp(1, 100),
     };
     try {
       final response = await _dio.post<dynamic>(
         '$_documentsBase:runQuery',
         data: <String, dynamic>{'structuredQuery': structuredQuery},
-        options: _options(idToken),
+        options: idToken == null ? _publicOptions() : _options(idToken),
       );
       return _decodeRunQueryDocuments(response.data);
     } on DioException catch (error) {

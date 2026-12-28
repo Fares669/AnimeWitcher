@@ -1,4 +1,5 @@
 import 'animewitcher_account_config.dart';
+import 'animewitcher_profile_document_id.dart';
 import 'firestore_rest_client.dart';
 
 const animeWitcherNotificationPageSize = 20;
@@ -84,6 +85,7 @@ class AnimeWitcherNotification {
     required this.type,
     required this.clicked,
     required this.actorName,
+    this.actorId,
     this.actorPhotoUrl,
     this.date,
     this.targetPath,
@@ -95,11 +97,16 @@ class AnimeWitcherNotification {
   final String type;
   final bool clicked;
   final String actorName;
+  final String? actorId;
   final bool actorNameIsFallback;
   final String? actorPhotoUrl;
   final DateTime? date;
   final String? targetPath;
   final String? contextName;
+
+  /// Only known social events advertise a profile target. System messages and
+  /// older payloads without an explicit sender should keep their old behavior.
+  String? get actorProfileId => actionText == null ? null : actorId;
 
   String displayActorName({required bool english}) =>
       english && actorNameIsFallback ? 'Someone' : actorName;
@@ -150,6 +157,7 @@ class AnimeWitcherNotification {
         type: type,
         clicked: clicked,
         actorName: actorName,
+        actorId: actorId,
         actorNameIsFallback: actorNameIsFallback,
         actorPhotoUrl: actorPhotoUrl,
         date: date,
@@ -167,12 +175,18 @@ class AnimeWitcherNotification {
     final type = text(fields['type']) ?? '';
     final name = text(actor['name']);
     final photo = text(actor['pic']);
+    // AnimeWitcher NotificationModel reads the actor's ID from this top-level
+    // field, independently of the nested user display metadata.
+    final actorId = fields['user_id'];
     final uri = photo == null ? null : Uri.tryParse(photo);
     return AnimeWitcherNotification(
       path: document.path,
       type: type,
       clicked: fields['clicked'] == true,
       actorName: name ?? 'مستخدم',
+      actorId: actorId is String && isAnimeWitcherProfileDocumentId(actorId)
+          ? actorId
+          : null,
       actorNameIsFallback: name == null,
       actorPhotoUrl:
           uri != null &&

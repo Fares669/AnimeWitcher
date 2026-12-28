@@ -20,6 +20,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/animewitcher_discussion_report_action.dart';
 import 'widgets/animewitcher_own_comment_menu.dart';
 import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_empty_body.dart';
@@ -610,7 +611,7 @@ class _AnimeWitcherCommentsScreenState
                           unawaited(_handleOwnCommentAction(comment, action));
                         },
                       )
-              : null,
+              : AnimeWitcherDiscussionReportAction(comment: comment),
         ),
         const SizedBox(height: 10),
         if (comment.mangaId case final id? when widget.showMangaTag) ...[

@@ -18,6 +18,7 @@ void main() {
       'type': 'review_reply',
       'clicked': true,
       'date': date,
+      'user_id': 'sara-profile',
       'user': {'name': 'سارة', 'pic': 'https://example.com/a.png'},
       'review_doc_ref': 'anime_list/a/reviews/r',
       'anime_name': 'أنمي',
@@ -25,10 +26,40 @@ void main() {
     expect(value.clicked, isTrue);
     expect(value.date, date);
     expect(value.actorName, 'سارة');
+    expect(value.actorProfileId, 'sara-profile');
     expect(value.targetPath, 'anime_list/a/reviews/r');
     expect(value.message, contains('سارة'));
     expect(value.message, contains('أنمي'));
     expect(value.copyWith(clicked: false).clicked, isFalse);
+    expect(value.copyWith(clicked: false).actorProfileId, 'sara-profile');
+  });
+
+  test('profile links require a known social event and a safe actor ID', () {
+    expect(
+      item({'type': 'future_type', 'user_id': 'sender'}).actorProfileId,
+      isNull,
+    );
+    for (final bad in <Object?>[
+      null,
+      42,
+      '',
+      '.',
+      '..',
+      ' actor',
+      'users/profile',
+      'users%2Fprofile',
+      'someone@example.invalid',
+    ]) {
+      expect(
+        item({
+          'type': 'review_like',
+          'user_id': bad,
+          'user': {'id': 'not-the-author', 'name': 'Same name'},
+        }).actorProfileId,
+        isNull,
+        reason: 'Unsafe or missing top-level ID: $bad',
+      );
+    }
   });
 
   test('missing actor and unknown type render safely without repair', () {

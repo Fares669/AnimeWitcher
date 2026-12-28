@@ -4,6 +4,7 @@ import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../../core/utils/avatar_image.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/relative_time.dart';
+import '../../../../shared/widgets/animewitcher_profile_link.dart';
 
 /// Builds the surface shared by public comments, reviews, and replies.
 ///
@@ -43,13 +44,16 @@ Widget buildAnimeWitcherCommentAuthorHeader(
     textDirection: english ? TextDirection.ltr : TextDirection.rtl,
     child: Row(
       children: [
-        CircleAvatar(
-          radius: 20,
-          backgroundColor: colors.surfaceContainerHighest,
-          backgroundImage: avatarImage(context, photo, radius: 20),
-          child: photo.isEmpty
-              ? Icon(Icons.person_rounded, color: colors.onSurfaceVariant)
-              : null,
+        AnimeWitcherProfileLink(
+          profileId: entry.userId,
+          child: CircleAvatar(
+            radius: 20,
+            backgroundColor: colors.surfaceContainerHighest,
+            backgroundImage: avatarImage(context, photo, radius: 20),
+            child: photo.isEmpty
+                ? Icon(Icons.person_rounded, color: colors.onSurfaceVariant)
+                : null,
+          ),
         ),
         const SizedBox(width: 10),
         Expanded(

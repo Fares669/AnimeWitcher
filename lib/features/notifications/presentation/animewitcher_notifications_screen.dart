@@ -13,6 +13,7 @@ import '../../../core/utils/avatar_image.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/relative_time.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
+import '../../../shared/widgets/animewitcher_profile_link.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../comments/presentation/animewitcher_replies_screen.dart';
@@ -1016,34 +1017,38 @@ class _NotificationRowState extends State<_NotificationRow> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Stack(
-                children: [
-                  _avatar,
-                  if (!item.clicked)
-                    PositionedDirectional(
-                      end: 0,
-                      bottom: 0,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: colors.surface,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.circle,
-                            size: 10,
-                            color: colors.onSurface,
-                            semanticLabel: appText(
-                              context,
-                              english: 'Unread',
-                              arabic: 'غير مقروء',
+              AnimeWitcherProfileLink(
+                profileId: item.actorProfileId,
+                enabled: !busy && selected == null,
+                child: Stack(
+                  children: [
+                    _avatar,
+                    if (!item.clicked)
+                      PositionedDirectional(
+                        end: 0,
+                        bottom: 0,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.circle,
+                              size: 10,
+                              color: colors.onSurface,
+                              semanticLabel: appText(
+                                context,
+                                english: 'Unread',
+                                arabic: 'غير مقروء',
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(

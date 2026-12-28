@@ -12,7 +12,7 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/player/data/anime4k.dart';
 import 'package:animewitcher/features/player/data/anime4k_download.dart';
 import 'package:animewitcher/features/player/presentation/widgets/anime4k_player_sheet.dart';
-import 'package:animewitcher/features/settings/presentation/account_screen.dart';
+import 'package:animewitcher/shared/widgets/account_avatar_button.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart'
@@ -223,11 +223,7 @@ class _FirstRunSetupScreenState extends ConsumerState<FirstRunSetupScreen> {
   }
 
   void _openSignIn() {
-    Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const AnimeWitcherAccountScreen(),
-      ),
-    );
+    openAccountScreen(context);
   }
 
   @override

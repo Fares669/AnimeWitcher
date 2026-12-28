@@ -42,7 +42,7 @@ import '../../library/presentation/library_provider.dart';
 import '../../library/presentation/library_auth.dart';
 import '../../../core/storage/library_category.dart';
 import '../../../core/account/account_providers.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 
 import 'details_controller.dart';
 import 'download_launcher.dart';
@@ -620,11 +620,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           duration: const Duration(seconds: 3),
         );
     if (!context.mounted) return false;
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const AnimeWitcherAccountScreen(),
-      ),
-    );
+    await openAccountScreen(context);
     return ref.read(animeWitcherAccountServiceProvider).isSignedIn ||
         (widget.item.provider == WitanimeProvider.id &&
             ref.read(witanimeAccountServiceProvider).isSignedIn) ||

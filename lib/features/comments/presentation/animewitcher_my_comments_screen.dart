@@ -24,6 +24,7 @@ import 'widgets/animewitcher_own_comment_menu.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_context_tag.dart';
 import '../../../core/utils/avatar_image.dart';
+import '../../../shared/widgets/animewitcher_profile_link.dart';
 
 const Key kMyCommentsSortButtonKey = kAnimeWitcherCommentSortControlKey;
 const Key kMyCommentsTitleKey = Key('my-comments-title');
@@ -514,20 +515,23 @@ class _AnimeWitcherMyCommentsScreenState
                           : TextDirection.rtl,
                       child: Row(
                         children: [
-                          CircleAvatar(
-                            radius: 20,
-                            backgroundColor: colors.surfaceContainerHighest,
-                            backgroundImage: avatarImage(
-                              context,
-                              photo,
+                          AnimeWitcherProfileLink(
+                            profileId: comment.userId,
+                            child: CircleAvatar(
                               radius: 20,
+                              backgroundColor: colors.surfaceContainerHighest,
+                              backgroundImage: avatarImage(
+                                context,
+                                photo,
+                                radius: 20,
+                              ),
+                              child: photo.isEmpty
+                                  ? Icon(
+                                      Icons.person_rounded,
+                                      color: colors.onSurfaceVariant,
+                                    )
+                                  : null,
                             ),
-                            child: photo.isEmpty
-                                ? Icon(
-                                    Icons.person_rounded,
-                                    color: colors.onSurfaceVariant,
-                                  )
-                                : null,
                           ),
                           const SizedBox(width: 10),
                           Expanded(

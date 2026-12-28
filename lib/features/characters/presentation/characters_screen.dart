@@ -21,7 +21,7 @@ import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../shared/widgets/underline_segment_tabs.dart';
 import '../../search/presentation/search_text_direction.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 import 'character_card.dart';
 import 'character_details_screen.dart';
 import 'character_page_append.dart';
@@ -525,11 +525,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
           arabic: 'تسجيل الدخول',
         ),
         onRetry: () async {
-          await Navigator.of(context, rootNavigator: true).push(
-            MaterialPageRoute<void>(
-              builder: (_) => const AnimeWitcherAccountScreen(),
-            ),
-          );
+          await openAccountScreen(context);
           if (mounted) await _loadFavorites(reset: true);
         },
       );

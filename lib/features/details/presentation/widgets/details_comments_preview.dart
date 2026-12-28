@@ -21,6 +21,7 @@ import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/layout_constants.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
+import '../../../../shared/widgets/animewitcher_profile_link.dart';
 import '../../../comments/presentation/anime3rb_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../comments/presentation/animewitcher_replies_screen.dart';
@@ -541,23 +542,26 @@ class _CommentRow extends StatelessWidget {
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: colors.surfaceContainerHighest,
-                    backgroundImage: avatarImage(
-                      context,
-                      comment.userPhotoUrl,
+                  AnimeWitcherProfileLink(
+                    profileId: comment.userId,
+                    child: CircleAvatar(
                       radius: 18,
+                      backgroundColor: colors.surfaceContainerHighest,
+                      backgroundImage: avatarImage(
+                        context,
+                        comment.userPhotoUrl,
+                        radius: 18,
+                      ),
+                      child:
+                          (comment.userPhotoUrl == null ||
+                              comment.userPhotoUrl!.isEmpty)
+                          ? Icon(
+                              Icons.person,
+                              size: 18,
+                              color: colors.onSurfaceVariant,
+                            )
+                          : null,
                     ),
-                    child:
-                        (comment.userPhotoUrl == null ||
-                            comment.userPhotoUrl!.isEmpty)
-                        ? Icon(
-                            Icons.person,
-                            size: 18,
-                            color: colors.onSurfaceVariant,
-                          )
-                        : null,
                   ),
                   const SizedBox(width: 12),
                   Expanded(

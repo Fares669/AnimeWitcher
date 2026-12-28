@@ -17,7 +17,7 @@ import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../core/router/app_router.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 import 'character_animes_grid.dart';
 import 'character_portrait_image.dart';
 import 'character_profile_panel.dart';
@@ -165,11 +165,7 @@ class _CharacterDetailsScreenState
     if (!service.isSignedIn) {
       _showSignInRequired();
       if (!mounted) return;
-      await Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const AnimeWitcherAccountScreen(),
-        ),
-      );
+      await openAccountScreen(context);
       if (!mounted) return;
       if (service.isSignedIn) await _toggleFavorite();
       return;

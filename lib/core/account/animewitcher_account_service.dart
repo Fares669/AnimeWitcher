@@ -19,8 +19,10 @@ import 'animewitcher_account_models.dart';
 import 'animewitcher_account_payload.dart';
 import 'animewitcher_character_models.dart';
 import 'animewitcher_comment_models.dart';
+import 'animewitcher_discussion_report.dart';
 import 'animewitcher_episode_rating.dart';
 import 'animewitcher_notification_models.dart';
+import 'animewitcher_profile_document_id.dart';
 import 'animewitcher_sync_conflict.dart';
 import 'animewitcher_sync_ids.dart';
 import 'animewitcher_title_report.dart';
@@ -28,6 +30,8 @@ import 'firebase_auth_rest_client.dart';
 import 'firebase_functions_rest_client.dart';
 import 'firebase_storage_rest_client.dart';
 import 'firestore_rest_client.dart';
+
+part 'animewitcher_public_profile.dart';
 
 /// Opaque, account- and shelf-bound position in a remote library.
 class AnimeWitcherLibraryCursor {
@@ -205,6 +209,274 @@ class AnimeWitcherAccountService {
     }
     return comment.userId == _profile!.documentId ||
         _ownedProfileDocumentIds.contains(comment.userId);
+  }
+
+  /// Match the native profile document ID, including verified legacy aliases.
+  /// A name, email or Firebase Auth UID is not a profile lookup key.
+  bool ownsProfileDocument(String documentId) =>
+      _animeMembershipOwner != null &&
+      isAnimeWitcherProfileDocumentId(documentId) &&
+      (_profile!.documentId == documentId ||
+          _ownedProfileDocumentIds.contains(documentId));
+
+  /// Read the original app's public profile projection without exposing the
+  /// account document or combining records by a guessed identity.
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async {
+    _checkPublicProfileId(documentId);
+    final viewer = _animeMembershipOwner;
+    try {
+      return await _publicProfileRequest(
+        (token, check) => _readPublicProfile(documentId, token, check),
+      );
+    } on AnimeWitcherAccountException {
+      final owner = _profile;
+      // An offline owner may still open their own page from cached profile
+      // fields. Never fall back to a previously seen visitor's details.
+      if (viewer != null &&
+          viewer == _animeMembershipOwner &&
+          owner?.documentId == documentId) {
+        return AnimeWitcherPublicProfile.fromCachedOwner(owner!);
+      }
+      rethrow;
+    }
+  }
+
+  Future<AnimeWitcherPublicFavoritesPage> loadPublicProfileFavorites(
+    String documentId, {
+    FirestoreDocument? cursor,
+  }) async {
+    _checkPublicProfileId(documentId);
+    const pageSize = 12;
+    final collection = 'users/$documentId/fav_anime';
+    bool matchesCollection(FirestoreDocument row) =>
+        _publicProfileCatalogSegment(row.id) &&
+        row.path == '$collection/${row.id}';
+    if (cursor != null && !matchesCollection(cursor)) {
+      throw ArgumentError('Favorites cursor belongs to another profile.');
+    }
+    return _publicProfileSectionRequest((token, check) async {
+      await _requirePublicProfileSection(
+        documentId,
+        token,
+        check,
+        (profile) => profile.showFavorites,
+      );
+      final rows = await _firestore.queryPublicProfileFavorites(
+        collection,
+        token,
+        startAfter: cursor,
+        limit: pageSize,
+      );
+      check();
+      if (rows.any((row) => !matchesCollection(row))) {
+        throw const FormatException('Unexpected public favorites collection');
+      }
+      final ids = <String>{
+        for (final row in rows)
+          if (_publicProfileFavoriteId(row) case final String id) id,
+      };
+      final items = <MultimediaItem>[];
+      if (ids.isNotEmpty) {
+        final catalog = await _firestore.batchGetPublicProfileCatalog(
+          [for (final id in ids) 'anime_list/$id'],
+          token,
+        );
+        check();
+        final hideEcchi = _profile?.privacySettings.hideEcchiAnime == true;
+        for (final id in ids) {
+          final raw = catalog['anime_list/$id'];
+          if (raw == null) continue;
+          final fields = FirestoreValueCodec.decodeFields(raw)
+            ..remove('animewitcher_item');
+          if (hideEcchi && _publicProfileHasEcchiTag(fields['tags'])) continue;
+          final mapped = _animeItemFromCatalogFields(fields, id);
+          if (mapped == null) continue;
+          // Only catalog rows may supply poster metadata. Always link to the
+          // validated anime document, never to a favorite row's copied URL.
+          items.add(
+            mapped.copyWith(
+              url: AnimeWitcherSyncIds.mainUrl(id),
+              posterUrl: _publicProfileImageUrl(mapped.posterUrl) ?? '',
+              bannerUrl: _publicProfileImageUrl(mapped.bannerUrl) ?? '',
+            ),
+          );
+        }
+      }
+      return AnimeWitcherPublicFavoritesPage(
+        items: List.unmodifiable(items),
+        cursor: rows.isEmpty
+            ? cursor
+            : FirestoreDocument(
+                id: rows.last.id,
+                path: rows.last.path,
+                fields: {'date': rows.last.fields['date']},
+              ),
+        hasMore: rows.length == pageSize && rows.last.path != cursor?.path,
+      );
+    });
+  }
+
+  Future<AnimeWitcherPublicActivityPage> loadPublicProfileActivity(
+    String documentId, {
+    required AnimeWitcherSocialKind kind,
+    AnimeWitcherPublicActivityCursor? cursor,
+  }) async {
+    _checkPublicProfileId(documentId);
+    if (cursor != null &&
+        (cursor._target != documentId || cursor._kind != kind)) {
+      throw ArgumentError('Activity cursor belongs to another section.');
+    }
+    final reviews = kind == AnimeWitcherSocialKind.reviews;
+    final pageSize = reviews ? kAnimeWitcherReviewsPageSize : 20;
+    return _publicProfileSectionRequest((token, check) async {
+      final profile = await _requirePublicProfileSection(
+        documentId,
+        token,
+        check,
+        (profile) => reviews ? profile.showReviews : profile.showComments,
+      );
+      final rows = await _firestore.queryPublicProfileActivityCandidates(
+        collectionId: kind.name,
+        userId: documentId,
+        idToken: token,
+        startAfter: cursor?._boundary,
+        limit: pageSize,
+      );
+      check();
+      final publicRows = rows.where(
+        (row) =>
+            row.fields['user_id'] == documentId &&
+            row.fields['published'] == true &&
+            _publicProfileActivityPath(row, kind),
+      );
+      final byPath = {for (final row in publicRows) row.path: row};
+      final items = <AnimeWitcherComment>[];
+      if (byPath.isNotEmpty) {
+        final content = await _firestore.batchGetPublicProfileActivity(
+          byPath.keys.toList(growable: false),
+          token,
+        );
+        check();
+        for (final row in byPath.values) {
+          final raw = content[row.path];
+          if (raw == null) continue;
+          final fields = FirestoreValueCodec.decodeFields(raw);
+          if (fields['published'] != true || fields['user_id'] != documentId) {
+            continue;
+          }
+          final comment = AnimeWitcherComment.fromDocument(
+            FirestoreDocument(
+              id: row.id,
+              path: row.path,
+              // Never let a returned denormalized user map replace the safe
+              // public header's identity (especially a legacy email name).
+              fields: {...fields}..remove('user'),
+            ),
+            fallbackUserName: profile.userName,
+            fallbackUserPhotoUrl: profile.photoUrl,
+          );
+          if (comment.text.isNotEmpty) items.add(comment);
+        }
+      }
+      return AnimeWitcherPublicActivityPage(
+        items: List.unmodifiable(items),
+        cursor: rows.isEmpty
+            ? cursor
+            : AnimeWitcherPublicActivityCursor._(
+                documentId,
+                kind,
+                rows.last,
+              ),
+        hasMore: rows.length == pageSize &&
+            rows.last.path != cursor?._boundary.path,
+      );
+    });
+  }
+
+  void _checkPublicProfileId(String documentId) {
+    if (!isAnimeWitcherProfileDocumentId(documentId)) {
+      throw const AnimeWitcherAccountException(
+        'invalid-profile-id',
+        'This profile link is invalid.',
+      );
+    }
+  }
+
+  Future<T> _publicProfileRequest<T>(
+    Future<T> Function(String? token, void Function() check) read,
+  ) async {
+    final generation = _sessionGeneration;
+    final uid = _session?.uid;
+    final viewerDocumentId = _profile?.documentId;
+    void check() {
+      if (generation != _sessionGeneration ||
+          uid != _session?.uid ||
+          viewerDocumentId != _profile?.documentId) {
+        throw const AnimeWitcherAccountException(
+          'session-changed',
+          'The active account changed.',
+        );
+      }
+    }
+
+    Future<T> guardedRead(String? token) async {
+      check();
+      final result = await read(token, check);
+      check();
+      return result;
+    }
+
+    // The original client also opens a profile from guest comments.
+    // Firestore still decides whether a guest can read each public path.
+    return uid == null ? guardedRead(null) : _authenticated(guardedRead);
+  }
+
+  Future<AnimeWitcherPublicProfile?> _readPublicProfile(
+    String documentId,
+    String? token,
+    void Function() check,
+  ) async {
+    final path = 'users/$documentId';
+    final document = await _firestore.getPublicProfileDocument(path, token);
+    check();
+    if (document == null || document.path != path) return null;
+    return AnimeWitcherPublicProfile._fromFields(
+      documentId,
+      document.fields,
+      owner: ownsProfileDocument(documentId),
+    );
+  }
+
+  Future<AnimeWitcherPublicProfile> _requirePublicProfileSection(
+    String documentId,
+    String? token,
+    void Function() check,
+    bool Function(AnimeWitcherPublicProfile) isVisible,
+  ) async {
+    // Read the live visibility flags before every page. Neither an avatar
+    // payload nor a previously visible profile is authorization for a read.
+    final profile = await _readPublicProfile(documentId, token, check);
+    if (profile == null) {
+      throw const AnimeWitcherAccountException(
+        'profile-unavailable',
+        'This profile is not available.',
+      );
+    }
+    if (!isVisible(profile)) throw _publicProfileSectionPrivate;
+    return profile;
+  }
+
+  Future<T> _publicProfileSectionRequest<T>(
+    Future<T> Function(String? token, void Function() check) read,
+  ) async {
+    try {
+      return await _publicProfileRequest(read);
+    } on AnimeWitcherAccountException catch (error) {
+      if (error.code == 'permission-denied') {
+        throw _publicProfileSectionPrivate;
+      }
+      rethrow;
+    }
   }
 
   /// Restores only the locally cached account state.
@@ -1654,6 +1926,61 @@ class AnimeWitcherAccountService {
       ),
       token,
     );
+  }
+
+  /// Opens a report form bound to the viewer who selected the content.
+  ///
+  /// The original app writes one report per viewer under the discussion
+  /// document. Using the same path on retry avoids creating duplicate reports.
+  Future<void> Function(AnimeWitcherDiscussionReportReason) beginDiscussionReport(
+    AnimeWitcherComment comment,
+  ) {
+    final profile = _profile;
+    final generation = _sessionGeneration;
+    if (profile == null || _session?.uid != profile.uid) {
+      throw const AnimeWitcherAccountException(
+        'not-signed-in',
+        'Sign in to AnimeWitcher to report a discussion.',
+      );
+    }
+    if (!animeWitcherCanReportDiscussion(comment) ||
+        !animeWitcherValidDiscussionReportId(profile.documentId) ||
+        ownsComment(comment)) {
+      throw const AnimeWitcherAccountException(
+        'invalid-report-target',
+        'This discussion cannot be reported.',
+      );
+    }
+
+    void requireCurrentReporter() {
+      if (_sessionGeneration != generation || !_isCurrentProfile(profile)) {
+        throw const AnimeWitcherAccountException(
+          'session-changed',
+          'Your account changed. Close and reopen the report.',
+        );
+      }
+    }
+
+    return (reason) async {
+      requireCurrentReporter();
+      await _authenticated((token) async {
+        requireCurrentReporter();
+        // Ownership aliases may finish loading while the sheet is open.
+        if (ownsComment(comment)) {
+          throw const AnimeWitcherAccountException(
+            'invalid-report-target',
+            'You cannot report your own discussion.',
+          );
+        }
+        await _firestore.setDocument(
+          '${comment.path}/reports/${profile.documentId}',
+          {'report': reason.name},
+          token,
+          merge: false,
+        );
+      });
+      requireCurrentReporter();
+    };
   }
 
   /// Prepares one form submission. No network call is made until the returned

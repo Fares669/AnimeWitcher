@@ -28,7 +28,6 @@ import '../../../core/theme/theme_provider.dart';
 
 import '../../../shared/widgets/live_previews.dart';
 import '../../more/presentation/more_sidebar_shell.dart';
-import 'account_screen.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/app_language_tile.dart';
@@ -219,7 +218,9 @@ class SettingsScreen extends ConsumerWidget {
                                   icon: Icons.account_circle_outlined,
                                   label: _settingsAccountTitle(context),
                                   builder: (_) =>
-                                      const AnimeWitcherAccountScreen(),
+                                      const AnimeWitcherAccountEntry(
+                                        showSettings: true,
+                                      ),
                                 ),
                               for (final section in _visibleSettingsSections(
                                 group.sections,
@@ -427,7 +428,7 @@ class _SettingsLinks extends StatelessWidget {
                   grouped: true,
                   icon: Icons.account_circle_outlined,
                   title: _settingsAccountTitle(context),
-                  onTap: () => openAccountScreen(context),
+                  onTap: () => openAccountScreen(context, showSettings: true),
                 ),
               for (final section in sections) ...[
                 if (includeAccount || section != sections.first) divider,

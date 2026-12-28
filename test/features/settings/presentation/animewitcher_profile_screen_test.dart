@@ -1,0 +1,571 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/features/settings/presentation/account_screen.dart';
+import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
+
+const _canvas = ValueKey('social-profile-capture');
+const _menu = ValueKey('animewitcher-profile-options');
+const _settings = ValueKey('animewitcher-profile-account-settings');
+const _bell = ValueKey('account-notifications-button');
+const _profile = AnimeWitcherProfile(
+  documentId: 'my-public-document',
+  uid: 'my-auth-uid',
+  signInMethod: AnimeWitcherSignInMethod.email,
+  userName: 'كـايتو',
+  email: 'private-reader@example.test',
+  bio: 'أرشيفي الصغير لأعمال المغامرة والخيال.',
+  country: 'فلسطين',
+  birthYear: '2003',
+);
+const _visitor = 'public-reader';
+const _coverUrl = 'https://profile.test/cover.png';
+const _avatarUrl = 'https://profile.test/avatar.png';
+
+class _FixtureAccount extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot(profile: _profile);
+
+  void switchTo(AnimeWitcherProfile profile) {
+    state = AsyncData(AnimeWitcherAccountSnapshot(profile: profile));
+  }
+}
+
+class _FixtureProfiles extends AnimeWitcherAccountService {
+  _FixtureProfiles(this.store)
+    : super(storage: store, secureStorage: SecureTokenStorage(store));
+
+  final MemoryStorageService store;
+  final queries = <String>[];
+  final favoriteQueries = <FirestoreDocument?>[];
+  final activityQueries = <AnimeWitcherSocialKind>[];
+  bool shared = false;
+  bool missing = false;
+  bool fixtureArtwork = false;
+  bool privateOnNextPage = false;
+  Future<AnimeWitcherPublicProfile?>? heldOwn;
+  Future<AnimeWitcherPublicActivityPage> Function()? activityOverride;
+
+  @override
+  bool ownsProfileDocument(String documentId) =>
+      documentId == _profile.documentId;
+
+  @override
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async {
+    queries.add(documentId);
+    if (missing) return null;
+    final own = documentId == _profile.documentId;
+    final held = heldOwn;
+    if (own && held != null) return held;
+    return AnimeWitcherPublicProfile(
+      documentId: documentId,
+      userName: own ? _profile.userName : 'نـيزوكو',
+      bio: own
+          ? _profile.bio
+          : 'أحب الأنميات اللي تخليني أفكر فيها بعد ما تخلص.\nوالخيال دائمًا له مكان في قائمتي.',
+      country: own ? 'فلسطين' : 'العراق',
+      birthYear: own ? '2003' : '2008',
+      joinedAt: DateTime(2025, 8, 9),
+      watchTime: Duration(days: own ? 7 : 70, hours: 3),
+      watchedEpisodes: own ? 424 : 4188,
+      watchedMovies: own ? 1 : 5,
+      commentCount: own ? 42 : 264,
+      reviewCount: own ? 6 : 12,
+      showFavorites: own || shared,
+      showComments: own || shared,
+      showReviews: own || shared,
+      coverUrl: fixtureArtwork ? _coverUrl : null,
+      photoUrl: fixtureArtwork ? _avatarUrl : null,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherPublicFavoritesPage> loadPublicProfileFavorites(
+    String documentId, {
+    FirestoreDocument? cursor,
+  }) async {
+    favoriteQueries.add(cursor);
+    if (privateOnNextPage) {
+      if (cursor != null) {
+        throw const AnimeWitcherAccountException(
+          'profile-section-private',
+          'No longer shared',
+        );
+      }
+      return AnimeWitcherPublicFavoritesPage(
+        items: [
+          MultimediaItem(
+            title: 'عمل مشترك',
+            url: 'https://animewitcher.com/watch/fixture-title',
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+            provider: animeWitcherNativeProviderId,
+          ),
+        ],
+        cursor: FirestoreDocument(
+          id: 'fixture-title',
+          path: 'users/$documentId/fav_anime/fixture-title',
+          fields: const {},
+        ),
+        hasMore: true,
+      );
+    }
+    return const AnimeWitcherPublicFavoritesPage(
+      items: [],
+      cursor: null,
+      hasMore: false,
+    );
+  }
+
+  @override
+  Future<AnimeWitcherPublicActivityPage> loadPublicProfileActivity(
+    String documentId, {
+    required AnimeWitcherSocialKind kind,
+    AnimeWitcherPublicActivityCursor? cursor,
+  }) async {
+    activityQueries.add(kind);
+    if (activityOverride case final read?) return read();
+    return AnimeWitcherPublicActivityPage(
+      items: [
+        AnimeWitcherComment(
+          id: 'public-post',
+          path: 'anime_list/fictional-show/${kind.name}/public-post',
+          text: 'الكتابة ممتازة، وأحببت كيف تطورت الشخصيات من البداية.',
+          userId: documentId,
+          userName: 'نـيزوكو',
+          likes: 11,
+          replies: 2,
+          spoiler: kind == AnimeWitcherSocialKind.comments,
+          date: DateTime(2026, 11, 19),
+        ),
+        const AnimeWitcherComment(
+          id: 'pending-post',
+          path: 'anime_list/fictional-show/comments/pending-post',
+          text: 'pending-private-body',
+          userId: _visitor,
+          userName: 'Pending',
+          likes: 0,
+          replies: 0,
+          spoiler: false,
+          published: false,
+        ),
+      ],
+      cursor: null,
+      hasMore: false,
+    );
+  }
+}
+
+Future<void> _mount(
+  WidgetTester tester,
+  _FixtureProfiles service, {
+  String? profileId,
+  _FixtureAccount? account,
+  Size size = const Size(430, 932),
+  double scale = 1,
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  tester.view.padding = const FakeViewPadding(top: 25, bottom: 16);
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    ProviderScope(
+      key: UniqueKey(),
+      overrides: [
+        storageServiceProvider.overrideWithValue(service.store),
+        animeWitcherAccountControllerProvider.overrideWith(
+          () => account ?? _FixtureAccount(),
+        ),
+        animeWitcherAccountServiceProvider.overrideWithValue(service),
+        accountNotificationCountProvider.overrideWith((_) async => 3),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.createDarkTheme(null).copyWith(platform: TargetPlatform.iOS),
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          child: RepaintBoundary(key: _canvas, child: child!),
+        ),
+        home: AnimeWitcherProfileScreen(profileId: profileId),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+void main() {
+  final capturePath = Platform.environment['AW_SOCIAL_CAPTURE_DIR'];
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    final font = FontLoader(AppTheme.appFontFamily);
+    for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+      font.addFont(rootBundle.load('assets/fonts/readex_pro/ReadexPro-$weight.ttf'));
+    }
+    await font.load();
+  });
+
+  testWidgets('own cached header stays visible and ellipsis opens private settings', (tester) async {
+    final pending = Completer<AnimeWitcherPublicProfile?>();
+    final service = _FixtureProfiles(MemoryStorageService())..heldOwn = pending.future;
+    await _mount(tester, service, profileId: _profile.documentId);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.text(_profile.userName!), findsOneWidget);
+    expect(find.text(_profile.email!), findsNothing);
+    expect(tester.getCenter(find.byKey(_menu)).dx, greaterThan(tester.getCenter(find.byKey(_bell)).dx));
+    pending.complete(AnimeWitcherPublicProfile.fromCachedOwner(_profile));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(_menu));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(_settings));
+    await tester.pumpAndSettle();
+    expect(find.byType(AnimeWitcherAccountSettingsScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('hidden visitor sections do not fetch, show counts, or open lists', (tester) async {
+    final service = _FixtureProfiles(MemoryStorageService());
+    await _mount(tester, service, profileId: _visitor);
+    await tester.pumpAndSettle();
+
+    expect(find.text('نـيزوكو'), findsOneWidget);
+    expect(find.byKey(_menu), findsNothing);
+    expect(find.byKey(_bell), findsNothing);
+    expect(find.text('264'), findsNothing);
+    expect(find.text('خاصة بصاحب الحساب'), findsWidgets);
+    final comments = find.byKey(const ValueKey('profile-comments'));
+    await tester.ensureVisible(comments);
+    expect(tester.widget<ListTile>(comments).onTap, isNull);
+    expect(service.favoriteQueries, isEmpty);
+    expect(service.activityQueries, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shared visitor comments are read-only, filter pending posts and gate spoilers', (tester) async {
+    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    await _mount(tester, service, profileId: _visitor);
+    await tester.pumpAndSettle();
+
+    final comments = find.byKey(const ValueKey('profile-comments'));
+    await tester.ensureVisible(comments);
+    await tester.tap(comments);
+    await tester.pumpAndSettle();
+    expect(service.activityQueries, [AnimeWitcherSocialKind.comments]);
+    expect(find.textContaining('تطورت الشخصيات'), findsNothing);
+    expect(find.text('pending-private-body'), findsNothing);
+    await tester.tap(find.text('إظهار الحرق'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('تطورت الشخصيات'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a denied next page removes prior favorites instead of retaining them', (tester) async {
+    final service = _FixtureProfiles(MemoryStorageService())
+      ..shared = true
+      ..privateOnNextPage = true;
+    await _mount(tester, service, profileId: _visitor);
+    await tester.pumpAndSettle();
+    expect(find.text('عمل مشترك'), findsOneWidget);
+    final more = find.text('عرض المزيد');
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(service.favoriteQueries, hasLength(2));
+    expect(find.text('عمل مشترك'), findsNothing);
+    expect(find.text('خاصة بصاحب الحساب'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching the viewer discards a held activity response', (tester) async {
+    final held = Completer<AnimeWitcherPublicActivityPage>();
+    final service = _FixtureProfiles(MemoryStorageService())
+      ..shared = true
+      ..activityOverride = () => held.future;
+    final account = _FixtureAccount();
+    await _mount(tester, service, profileId: _visitor, account: account);
+    await tester.pumpAndSettle();
+    final reviews = find.byKey(const ValueKey('profile-reviews'));
+    await tester.ensureVisible(reviews);
+    await tester.tap(reviews);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(service.activityQueries, [AnimeWitcherSocialKind.reviews]);
+
+    service.activityOverride = () async => const AnimeWitcherPublicActivityPage(
+      items: [],
+      cursor: null,
+      hasMore: false,
+    );
+    account.switchTo(_profile.copyWith(uid: 'other-auth', documentId: 'other-profile'));
+    await tester.pumpAndSettle();
+    held.complete(
+      const AnimeWitcherPublicActivityPage(
+        items: [
+          AnimeWitcherComment(
+            id: 'stale',
+            path: 'anime_list/show/reviews/stale',
+            text: 'must-not-leak',
+            userId: _visitor,
+            userName: 'Visitor',
+            likes: 0,
+            replies: 0,
+            spoiler: false,
+          ),
+        ],
+        cursor: null,
+        hasMore: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(service.activityQueries, hasLength(2));
+    expect(find.text('must-not-leak'), findsNothing);
+    expect(find.text('لا توجد مراجعات منشورة'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('requests retry on demand and the profile fits enlarged Arabic', (tester) async {
+    final service = _FixtureProfiles(MemoryStorageService())..missing = true;
+    await _mount(
+      tester, service, profileId: _visitor, size: const Size(320, 830), scale: 2,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('الملف الشخصي غير متاح'), findsOneWidget);
+    service.missing = false;
+    await tester.tap(find.text('حاول مجددًا'));
+    await tester.pumpAndSettle();
+    expect(find.text('نـيزوكو'), findsOneWidget);
+    expect(service.queries, [_visitor, _visitor]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('capture actual Arabic Flutter social profile screens', (tester) async {
+    final directory = Directory(capturePath!)..createSync(recursive: true);
+    final art = (await tester.runAsync(() async => <String, Uint8List>{
+      '/cover.png': await _fixtureCover(),
+      '/avatar.png': await _fixtureAvatar(),
+    }))!;
+    final previousImages = debugNetworkImageHttpClientProvider;
+    debugNetworkImageHttpClientProvider = () => _FixtureImages(art);
+    addTearDown(() {
+      debugNetworkImageHttpClientProvider = previousImages;
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+    });
+
+    final visitor = _FixtureProfiles(MemoryStorageService())..fixtureArtwork = true;
+    await _mount(tester, visitor, profileId: _visitor);
+    await _settleImages(tester);
+    expect(find.text('نـيزوكو'), findsOneWidget);
+    expect(find.text('4188'), findsOneWidget);
+    await _capture(tester, directory, '03-public-profile-private-lists.png');
+
+    final own = _FixtureProfiles(MemoryStorageService())..fixtureArtwork = true;
+    await _mount(tester, own);
+    await _settleImages(tester);
+    expect(find.text('كـايتو'), findsOneWidget);
+    await _capture(tester, directory, '01-my-profile.png');
+    await tester.tap(find.byKey(_menu));
+    await tester.pumpAndSettle();
+    await _capture(tester, directory, '02-my-profile-menu.png');
+
+    final shared = _FixtureProfiles(MemoryStorageService())
+      ..fixtureArtwork = true
+      ..shared = true;
+    await _mount(tester, shared, profileId: _visitor);
+    await _settleImages(tester);
+    final reviews = find.byKey(const ValueKey('profile-reviews'));
+    await tester.ensureVisible(reviews);
+    await tester.tap(reviews);
+    await tester.pumpAndSettle();
+    await _capture(tester, directory, '04-public-profile-reviews.png');
+    expect(tester.takeException(), isNull);
+  }, skip: capturePath == null);
+}
+
+Future<void> _settleImages(WidgetTester tester) async {
+  await tester.pumpAndSettle();
+  // Codec callbacks happen outside the widget tester's fake clock.
+  for (var i = 0; i < 30; i++) {
+    if (imageCache.pendingImageCount == 0) break;
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
+  expect(imageCache.pendingImageCount, 0);
+}
+
+Future<void> _capture(WidgetTester tester, Directory directory, String name) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(_canvas));
+  await tester.runAsync(() async {
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File('${directory.path}/$name').writeAsBytes(
+        png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      );
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
+class _FixtureImages extends Fake implements HttpClient {
+  _FixtureImages(this.bytes);
+
+  final Map<String, Uint8List> bytes;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async => _ImageRequest(
+    url.host == 'profile.test' ? bytes[url.path] : null,
+  );
+}
+
+class _ImageRequest extends Fake implements HttpClientRequest {
+  _ImageRequest(this.bytes);
+  final Uint8List? bytes;
+
+  @override
+  Future<HttpClientResponse> close() async => _ImageResponse(bytes);
+}
+
+class _ImageResponse extends Stream<List<int>> implements HttpClientResponse {
+  _ImageResponse(this.bytes);
+
+  final Uint8List? bytes;
+
+  @override
+  int get statusCode => bytes == null ? HttpStatus.notFound : HttpStatus.ok;
+
+  @override
+  int get contentLength => bytes?.length ?? 0;
+
+  @override
+  HttpClientResponseCompressionState get compressionState =>
+      HttpClientResponseCompressionState.notCompressed;
+
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Stream<List<int>>.value(bytes ?? const []).listen(
+    onData, onError: onError, onDone: onDone, cancelOnError: cancelOnError,
+  );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// Original synthetic art for the fixture, not a production user's photos.
+Future<Uint8List> _fixtureCover() => _drawImage(1100, 440, (canvas, rect) {
+  canvas.drawRect(
+    rect,
+    Paint()..shader = const LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: [Color(0xff121a35), Color(0xff2d4265), Color(0xff697999)],
+    ).createShader(rect),
+  );
+  canvas.drawCircle(const Offset(300, 129), 50, Paint()..color = const Color(0xffe8cec2));
+  for (var i = 0; i < 50; i++) {
+    canvas.drawCircle(
+      Offset((i * 107 % 1100).toDouble(), (i * 71 % 216).toDouble()),
+      i.isEven ? 1.5 : 1,
+      Paint()..color = const Color(0xffe7e8ff).withValues(alpha: 0.50),
+    );
+  }
+  final bands = [
+    (const Color(0xff4a6285), [259.0, 184.0, 228.0, 113.0, 251.0, 183.0, 258.0, 154.0, 214.0, 163.0, 241.0]),
+    (const Color(0xff263c59), [284.0, 240.0, 290.0, 258.0, 310.0, 222.0, 285.0, 193.0, 256.0, 227.0, 256.0]),
+    (const Color(0xff182a41), [324.0, 296.0, 340.0, 288.0, 345.0, 299.0, 320.0, 290.0, 317.0, 261.0, 277.0]),
+    (const Color(0xff121f33), [400.0, 359.0, 351.0, 375.0, 356.0, 332.0, 361.0, 330.0, 363.0, 312.0, 355.0]),
+  ];
+  for (final (color, skyline) in bands) {
+    final path = Path()..moveTo(0, skyline.first);
+    for (var i = 1; i < skyline.length; i++) {
+      path.lineTo(i * 110.0, skyline[i]);
+    }
+    path
+      ..lineTo(rect.right, rect.bottom)
+      ..lineTo(0, rect.bottom)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+});
+
+Future<Uint8List> _fixtureAvatar() => _drawImage(192, 192, (canvas, rect) {
+  canvas.drawRect(
+    rect,
+    Paint()..shader = const LinearGradient(
+      colors: [Color(0xff3f5b78), Color(0xff243952)],
+    ).createShader(rect),
+  );
+  canvas.drawCircle(const Offset(94, 86), 62, Paint()..color = const Color(0xff8ca5b4));
+  final cloak = Path()
+    ..moveTo(14, 192)
+    ..quadraticBezierTo(22, 142, 64, 131)
+    ..quadraticBezierTo(77, 129, 76, 114)
+    ..quadraticBezierTo(59, 100, 56, 79)
+    ..quadraticBezierTo(56, 37, 95, 37)
+    ..quadraticBezierTo(134, 36, 142, 78)
+    ..quadraticBezierTo(137, 92, 124, 111)
+    ..lineTo(115, 130)
+    ..quadraticBezierTo(166, 138, 178, 192)
+    ..close();
+  canvas.drawPath(cloak, Paint()..color = const Color(0xff152236));
+  final face = Path()
+    ..moveTo(76, 80)
+    ..quadraticBezierTo(94, 82, 118, 64)
+    ..quadraticBezierTo(123, 89, 119, 98)
+    ..quadraticBezierTo(110, 118, 98, 122)
+    ..quadraticBezierTo(81, 111, 76, 80)
+    ..close();
+  canvas.drawPath(face, Paint()..color = const Color(0xffe1bdaa));
+  canvas.drawLine(
+    const Offset(101, 89),
+    const Offset(114, 87),
+    Paint()
+      ..color = const Color(0xff1f354a)
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round,
+  );
+});
+
+Future<Uint8List> _drawImage(int width, int height, void Function(Canvas, Rect) paint) async {
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+  paint(canvas, Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()));
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(width, height);
+  try {
+    final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+    return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+  } finally {
+    image.dispose();
+    picture.dispose();
+  }
+}

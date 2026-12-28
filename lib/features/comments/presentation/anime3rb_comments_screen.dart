@@ -24,7 +24,7 @@ import 'widgets/comment_composer_layout.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../home/presentation/widgets/home_section_header.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 import '../../settings/presentation/widgets/anime3rb_auth_webview_screen.dart';
 
 class Anime3rbCommentsScreen extends ConsumerStatefulWidget {
@@ -185,11 +185,7 @@ class _Anime3rbCommentsScreenState
       unawaited(_loadInitial());
       return;
     }
-    await Navigator.of(context, rootNavigator: true).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const AnimeWitcherAccountScreen(),
-      ),
-    );
+    await openAccountScreen(context);
     if (mounted) unawaited(_loadInitial());
   }
 
