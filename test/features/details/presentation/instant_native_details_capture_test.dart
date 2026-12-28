@@ -1000,7 +1000,8 @@ void main() {
       final title = tester.widget<Text>(find.byKey(_previewTitle));
       final synopsis = tester.widget<Text>(find.byKey(_previewSynopsis));
       expect(title.maxLines, 1);
-      expect(synopsis.maxLines, lessThanOrEqualTo(3));
+      expect(synopsis.maxLines, 5);
+      expect(synopsis.style?.fontSize, 12);
       expect(find.byKey(const ValueKey('quick-preview-genres')), findsWidgets);
       for (final removed in ['9.21', '9.12', '2009', 'مكتمل', 'مسلسل']) {
         expect(
