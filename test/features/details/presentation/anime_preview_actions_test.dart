@@ -321,9 +321,8 @@ void main() {
     final fixture = await _open(t);
     await t.tap(_chooseList);
     await t.pumpAndSettle();
-    fixture.account
-      ..owner = 'replacement'
-      ..generation++;
+    fixture.account.owner = 'replacement';
+    fixture.account.generation++;
     fixture.container.read(accountDataRevisionProvider.notifier).bump();
     await t.pumpAndSettle();
     expect(find.text('تغيّر الحساب. أغلق النافذة واختر من جديد.'), findsOneWidget);
@@ -389,9 +388,8 @@ void main() {
       membership: _initial,
       isCurrent: () => account.animeLibrarySessionIdentity == owner,
     );
-    account
-      ..owner = 'replacement'
-      ..generation++;
+    account.owner = 'replacement';
+    account.generation++;
     storage.gate.complete();
     await edit;
     expect(account.cloudWrites, 0);
