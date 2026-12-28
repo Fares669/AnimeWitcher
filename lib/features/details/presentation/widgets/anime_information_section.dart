@@ -9,8 +9,8 @@ import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/utils/digit_normalization.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
-import '../../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../home/presentation/view_all_screen.dart';
+import 'details_text_skeleton.dart';
 
 final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
@@ -347,42 +347,24 @@ class _AnimeInfoValueSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final textSize = theme.textTheme.bodyMedium?.fontSize ?? 14;
-    final lineHeight = MediaQuery.textScalerOf(context).scale(textSize) * 1.25;
-    final isStudio = field == 'studio';
-    final isTitle = field == 'english-title';
+    final fontSize = Theme.of(context).textTheme.bodyMedium?.fontSize ?? 14;
     final width = switch (field) {
-      'source' => 64.0,
-      'duration' => 80.0,
-      'start' || 'end' => 94.0,
-      'studio' => 88.0,
-      _ => 144.0,
+      'source' => 52.0,
+      'duration' => 66.0,
+      'start' => 76.0,
+      'end' => 70.0,
+      'studio' => 58.0,
+      _ => 112.0,
     };
-
-    Widget bar(double width) => SizedBox(
-      height: isStudio ? lineHeight + 7 : lineHeight,
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: ShimmerPlaceholder.rectangular(
-          width: width,
-          height: isStudio ? lineHeight + 4 : lineHeight * 0.68,
-          borderRadius: isStudio ? 999 : 4,
-        ),
-      ),
-    );
 
     return Semantics(
       key: ValueKey('anime-info-loading-$field'),
       label: appText(context, english: 'Loading', arabic: 'جارٍ التحميل'),
       excludeSemantics: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          bar(width),
-          if (isTitle) bar(102),
-        ],
+      child: DetailsTextSkeleton(
+        maxWidth: width,
+        widthFactors: field == 'english-title' ? const [1, 0.64] : const [1],
+        fontSize: fontSize,
       ),
     );
   }

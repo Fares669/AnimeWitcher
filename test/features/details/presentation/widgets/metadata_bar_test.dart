@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,7 +61,27 @@ void main() {
         ),
       ),
     );
-    expect(find.byKey(const ValueKey('details-metadata-loading')), findsOneWidget);
+    final lines = [
+      for (final key in [
+        'details-metadata-loading',
+        'details-metadata-type-loading',
+        'details-metadata-rating-loading',
+      ])
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(ShimmerPlaceholder),
+        ),
+    ];
+    for (final line in lines) {
+      expect(line, findsOneWidget);
+      expect(tester.getRect(line).height, lessThan(9));
+    }
+    for (var i = 1; i < lines.length; i++) {
+      final previous = tester.getRect(lines[i - 1]);
+      final next = tester.getRect(lines[i]);
+      expect(next.width, lessThan(previous.width));
+      expect(next.top, greaterThan(previous.bottom));
+    }
     expect(find.text('فيلم'), findsNothing);
     expect(find.text('مستمر'), findsNothing);
   });

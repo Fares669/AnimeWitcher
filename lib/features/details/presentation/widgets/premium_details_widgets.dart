@@ -5,7 +5,6 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
     show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/utils/digit_normalization.dart';
-import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/search/presentation/search_filter_display_label.dart';
@@ -13,6 +12,7 @@ import 'package:animewitcher/features/search/presentation/search_filter_display_
 import '../details_ratings.dart';
 import 'countdown_unit_visibility.dart';
 import 'details_ratings_row.dart';
+import 'details_text_skeleton.dart';
 
 String _detailsText(
   BuildContext context, {
@@ -249,50 +249,36 @@ class MetadataBar extends ConsumerWidget {
     ];
 
     final ratings = AnimeDetailsRatings.fromItem(item);
-    if (firstRow.isEmpty && secondRow.isEmpty && !ratings.hasSummary && isLoading) {
-      return Wrap(
-        key: const ValueKey('details-metadata-loading'),
-        spacing: 8,
-        runSpacing: 8,
-        children: List.generate(
-          4,
-          (_) => ShimmerPlaceholder.rectangular(
-            width: 72,
-            height: 20,
-            borderRadius: 4,
-          ),
-        ),
-      );
-    }
+    Widget loadingLine(String key, double width) => DetailsTextSkeleton(
+      key: ValueKey(key),
+      maxWidth: width,
+      widthFactors: const [1],
+      fontSize: style?.fontSize ?? 14,
+      lineHeight: 1.2,
+    );
 
-    // Visibility and the rendered badges share one fresh projection.
+    // Keep known values in their real rows. Each unresolved row uses a thin
+    // line at the same text rhythm instead of equal-sized rectangular tiles.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (firstRow.isNotEmpty) _buildMetadataRow(firstRow, separatorStyle),
-        if (firstRow.isEmpty && isLoading)
-          ShimmerPlaceholder.rectangular(
-            key: const ValueKey('details-metadata-loading'),
-            width: 100,
-            height: 16,
-            borderRadius: 4,
-          ),
-        if (secondRow.isNotEmpty) ...[
+        if (firstRow.isNotEmpty)
+          _buildMetadataRow(firstRow, separatorStyle)
+        else if (isLoading)
+          loadingLine('details-metadata-loading', 82),
+        if (secondRow.isNotEmpty || isLoading) ...[
           const SizedBox(height: 2),
-          _buildMetadataRow(secondRow, separatorStyle),
+          if (secondRow.isNotEmpty)
+            _buildMetadataRow(secondRow, separatorStyle)
+          else
+            loadingLine('details-metadata-type-loading', 67),
         ],
-        if (secondRow.isEmpty && isLoading) ...[
-          const SizedBox(height: 4),
-          ShimmerPlaceholder.rectangular(
-            key: const ValueKey('details-metadata-type-loading'),
-            width: 88,
-            height: 16,
-            borderRadius: 4,
-          ),
-        ],
-        if (ratings.hasSummary) ...[
+        if (ratings.hasSummary || isLoading) ...[
           const SizedBox(height: 2),
-          DetailsRatingsSummary(ratings: ratings),
+          if (ratings.hasSummary)
+            DetailsRatingsSummary(ratings: ratings)
+          else
+            loadingLine('details-metadata-rating-loading', 49),
         ],
       ],
     );

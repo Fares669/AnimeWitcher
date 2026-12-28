@@ -37,6 +37,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:dio/dio.dart';
 import 'package:file/file.dart' as fs;
 import 'package:flutter/foundation.dart';
@@ -414,6 +415,32 @@ Future<void> _capture(
   });
 }
 
+Future<Color> _framePixel(WidgetTester tester, Offset global) async {
+  final frame = find.byKey(_frame);
+  final sample = global - tester.getTopLeft(frame);
+  final boundary = tester.renderObject<RenderRepaintBoundary>(frame);
+  return (await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final bytes = (await image.toByteData())!;
+      final index = (sample.dy.floor() * image.width + sample.dx.floor()) * 4;
+      return Color.fromARGB(
+        bytes.getUint8(index + 3),
+        bytes.getUint8(index),
+        bytes.getUint8(index + 1),
+        bytes.getUint8(index + 2),
+      );
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
+Finder _loadingBars(Finder group) => find.descendant(
+  of: group,
+  matching: find.byType(ShimmerPlaceholder),
+);
+
 Future<Finder> _showInfoCard(WidgetTester tester) async {
   final card = find.byType(AnimeInformationSection);
   final detailsScroll = find
@@ -774,6 +801,124 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets(
+    'Arabic Details keeps small rounded placeholders themed through a full sweep',
+    (tester) async {
+      final fixture = await _openShelf(
+        tester,
+        warm: false,
+        bannerFile: bannerFile,
+      );
+      await tester.tap(find.byKey(_cardKey));
+      await _frames(tester);
+      final story = find.byKey(const ValueKey('details-story-loading'));
+      final bars = _loadingBars(story);
+      expect(bars, findsNWidgets(4));
+      final rects = [for (var i = 0; i < 4; i++) tester.getRect(bars.at(i))];
+      final storyRect = tester.getRect(story);
+      expect(rects.map((bar) => bar.width).toSet(), hasLength(4));
+      expect(rects.last.width, lessThan(rects.first.width * 0.75));
+      for (var i = 0; i < 4; i++) {
+        final bar = tester.widget<ShimmerPlaceholder>(bars.at(i));
+        final shape = bar.shapeBorder as RoundedRectangleBorder;
+        expect(
+          shape.borderRadius.resolve(TextDirection.rtl).topRight.x,
+          closeTo(rects[i].height / 2, 0.01),
+        );
+        expect(rects[i].right, closeTo(storyRect.right, 0.01));
+        expect(rects[i].height, lessThan(10));
+      }
+
+      // The catalogue already knows the show type. Retain it between the
+      // shorter pending season/status and ratings lines.
+      final header = _loadingBars(
+        find.byKey(const ValueKey('details-metadata-loading')),
+      );
+      final rating = _loadingBars(
+        find.byKey(const ValueKey('details-metadata-rating-loading')),
+      );
+      final type = find.text('مسلسل');
+      expect(header, findsOneWidget);
+      expect(type, findsOneWidget);
+      expect(rating, findsOneWidget);
+      expect(tester.getRect(header).height, lessThan(9));
+      expect(
+        tester.getRect(rating).width,
+        lessThan(tester.getRect(header).width),
+      );
+      expect(tester.getCenter(header).dy, lessThan(tester.getCenter(type).dy));
+      expect(tester.getCenter(type).dy, lessThan(tester.getCenter(rating).dy));
+
+      final colors = Theme.of(tester.element(story)).colorScheme;
+      final base = colors.surfaceContainerHighest;
+      final highlight = Color.alphaBlend(
+        colors.primary.withValues(alpha: 0.16),
+        base,
+      );
+      final observed = <Color>{};
+      for (var i = 0; i < 9; i++) {
+        // Span a full 1.5s cycle, including unmasked/unswept frames where the
+        // old raw white group was visible.
+        await tester.pump(const Duration(milliseconds: 190));
+        final color = await _framePixel(tester, rects.first.center);
+        observed.add(color);
+        expect(color.r, inInclusiveRange(base.r - 0.01, highlight.r + 0.01));
+        expect(color.g, inInclusiveRange(base.g - 0.01, highlight.g + 0.01));
+        expect(color.b, inInclusiveRange(base.b - 0.01, highlight.b + 0.01));
+      }
+      expect(
+        observed.length,
+        greaterThan(1),
+        reason: 'The themed sweep still moves',
+      );
+      expect(fixture.source.full.isCompleted, isFalse);
+      await _capture(tester, capturePath, 'anime-details-rounded-skeleton-loading');
+
+      final info = await _showInfoCard(tester);
+      Rect infoLine(String field, [int index = 0]) => tester.getRect(
+        _loadingBars(find.byKey(ValueKey('anime-info-loading-$field'))).at(index),
+      );
+      expect(tester.widget<AnimeInformationSection>(info).isLoading, isTrue);
+      expect(infoLine('source').width, lessThan(infoLine('duration').width));
+      expect(infoLine('start').width, greaterThan(infoLine('end').width));
+      expect(infoLine('studio').height, lessThan(9));
+      expect(
+        infoLine('english-title', 1).width,
+        lessThan(infoLine('english-title').width),
+      );
+      expect(
+        infoLine('english-title').right,
+        closeTo(infoLine('english-title', 1).right, 0.01),
+      );
+      await _capture(tester, capturePath, 'anime-details-rounded-info-loading');
+
+      // Accessibility disables the sweep completely, but the underlying
+      // shapes are the same themed color, not an unpainted white mask.
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await tester.pump();
+      await tester.ensureVisible(story);
+      await _frames(tester, 5);
+      final sample = tester.getRect(bars.first).center;
+      expect(await _framePixel(tester, sample), base);
+      expect(
+        find.descendant(of: story, matching: find.byType(ShimmerSweep)),
+        findsNothing,
+      );
+      expect(fixture.unexpectedRequests, isEmpty);
+
+      fixture.source.full.complete(_completeInfo());
+      await _frames(tester);
+      expect(find.text(_story), findsWidgets);
+      expect(story, findsNothing);
+      expect(header, findsNothing);
+      expect(rating, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('warm native card shows story, score and banner before full response', (
     tester,
