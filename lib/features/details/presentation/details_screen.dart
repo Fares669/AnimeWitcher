@@ -17,6 +17,7 @@ import '../../../core/account/anime3rb_comment_models.dart';
 import '../../../core/account/animewitcher_account_service.dart';
 import '../../../core/account/witanime_account_service.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
+import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import '../../../core/storage/anime3rb_library_service.dart';
 import '../../../core/storage/witanime_library_service.dart';
@@ -56,7 +57,6 @@ import "widgets/witanime_report_dialog.dart";
 import "widgets/animewitcher_report_dialog.dart";
 import "../../../core/account/animewitcher_title_report.dart";
 import "adult_content_warning.dart";
-import "../../../shared/widgets/loading_indicator.dart";
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
@@ -106,26 +106,6 @@ class _SliverStageGate extends StatelessWidget {
               : const SizedBox.shrink(),
         );
       },
-    );
-  }
-}
-
-// Initial item, membership and rating updates can all precede the first
-// details response. Keep the shell stable, not the route's subscriptions.
-// Theme and safe-area changes still reach the loading UI through context.
-class _DetailsLoadingScaffold extends StatelessWidget {
-  const _DetailsLoadingScaffold();
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      appBar: buildDesktopArtworkBackBar(context),
-      body: Center(
-        child: AppLoadingIndicator(
-          color: Theme.of(context).colorScheme.primary,
-        ),
-      ),
     );
   }
 }
@@ -268,6 +248,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   bool _heroRatingDialogOpen = false;
   bool _loadedUserRatingSignedIn = false;
   String? _loadedUserRatingAnimeId;
+  late MultimediaItem _openingItem;
 
   static const String _removeLibraryAction = '__remove_from_library__';
   @override
@@ -643,6 +624,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   @override
   void initState() {
     super.initState();
+    _openingItem = _openingDetailsItem(widget.item);
     scheduleLibraryRead(
       startPageRead: (item) => ref
           .read(detailsControllerProvider(detailsControllerKey(item)).notifier)
@@ -663,7 +645,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       final controller = ref.read(
         detailsControllerProvider(detailsControllerKey(widget.item)).notifier,
       );
-      await controller.loadDetails(widget.item, autoPlay: widget.autoPlay);
+      await controller.loadDetails(_openingItem, autoPlay: widget.autoPlay);
       final target = widget.resumeEpisodeUrl;
       if (!mounted || widget.autoPlay || target == null) return;
       setState(() {
@@ -675,12 +657,28 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     });
   }
 
+  /// Only read memory here; a card tap is never gated on metadata I/O.
+  MultimediaItem _openingDetailsItem(MultimediaItem item) {
+    if (item.provider == 'Local' || item.provider == 'Remote') return item;
+    try {
+      final provider = ref.read(itemSourceProvider(item.provider));
+      if (provider is AnimeWitcherNativeProvider) {
+        return provider.cachedDetailsSeed(item) ?? item;
+      }
+    } catch (_) {
+      // Even when source resolution fails, existing card metadata remains
+      // usable and the normal details request owns the inline retry.
+    }
+    return item;
+  }
+
   @override
   void didUpdateWidget(covariant DetailsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.url != widget.item.url ||
         oldWidget.item.provider != widget.item.provider ||
         oldWidget.item.contentType != widget.item.contentType) {
+      _openingItem = _openingDetailsItem(widget.item);
       _episodeSearch.value = '';
       _episodeBrowse.reset();
       scheduleLibraryRead();
@@ -1009,38 +1007,34 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       detailsControllerKey(widget.item),
     );
     ref.watch(
-      provider.select((s) => _DetailsPageItem(s, fallback: widget.item)),
+      provider.select((s) => _DetailsPageItem(s, fallback: _openingItem)),
     );
     // Only the notification is filtered. A rebuild from the theme, account,
     // or any new metadata must still read the canonical item.
     final pageItem = ref.read(provider);
     final detailsAsync = pageItem.details;
+    final refreshFailed = ref.watch(
+      provider.select((state) => state.detailsRefreshFailed),
+    );
     final details = detailsAsync.value;
     final episodesAsync = (_episodesVisible || isLarge)
         ? ref.watch(provider.select((s) => s.episodes))
         : pageItem.episodes;
     final currentItem = pageItem.item;
-    final initialPageReady = ref.watch(provider.select((s) => s.isShellReady));
     // Movies and one-episode anime share the exact same mobile layout, so
     // iPhone/iPad-small pages must not rebuild just because isMovie resolves.
     // Desktop still uses the flag for hero-specific playback presentation.
     final isMovie = isLarge
-        ? ref.watch(provider.select((s) => s.isMovie))
+        ? (pageItem.item == null
+              ? _openingItem.contentType == MultimediaContentType.movie
+              : ref.watch(provider.select((s) => s.isMovie)))
         : false;
     final item = _routeItemMerge.resolve(
-      fallback: widget.item,
-      incoming: currentItem ?? details ?? widget.item,
+      fallback: _openingItem,
+      incoming: currentItem ?? details ?? _openingItem,
       episodes: episodesAsync.asData?.value,
     );
     _ensureUserRatingLoaded(item);
-    if (!initialPageReady) {
-      _syncPersistentGlassHeader(
-        context: context,
-        foregroundColor: Theme.of(context).colorScheme.onSurface,
-        fallbackColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-      );
-      return const _DetailsLoadingScaffold();
-    }
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -1064,6 +1058,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         baseItem: widget.item,
         details: item,
         detailsState: detailsAsync,
+        deferBackdrop: true,
         isMovie: isMovie,
         itemUrl: detailsControllerKey(widget.item),
         onRefresh: _refreshDetails,
@@ -1079,9 +1074,13 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
           foregroundColor: textColor,
           fallbackColor: isDark ? Colors.black45 : Colors.white54,
         ),
-        story: detailsAsync.hasError
-            ? null
-            : _buildHeroStory(context, item, detailsAsync.asData?.value),
+        story: _buildHeroStory(
+          context,
+          item,
+          detailsAsync.asData?.value,
+          loading: detailsAsync.isLoading,
+          unavailable: detailsAsync.hasError,
+        ),
         nextAiring: NextAiringChip.forSchedule(item.nextAiring),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1090,6 +1089,27 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               const AdultContentWarningBanner(),
               isLarge ? const SizedBox(height: 20) : const SizedBox(height: 16),
             ],
+            if (refreshFailed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  children: [
+                    Text(
+                      appText(
+                        context,
+                        english: 'Could not refresh. Showing saved details.',
+                        arabic: 'تعذر تحديث البيانات. تُعرض التفاصيل المحفوظة.',
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => unawaited(_refreshDetails()),
+                      child: Text(appText(context, english: 'Retry', arabic: 'إعادة المحاولة')),
+                    ),
+                  ],
+                ),
+              ),
             if (isLarge)
               ..._buildDesktopDetailsContent(
                 context,
@@ -1127,7 +1147,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
             child: _buildDetailsErrorPanel(context),
           ),
         )
-      else ...[
+      else if (!detailsAsync.isLoading) ...[
         _SliverStageGate(
           stage: _belowFoldStage,
           minStage: 1,
@@ -1586,6 +1606,7 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         if (detailsState.hasError) {
           return _buildDetailsErrorPanel(context);
         }
+        if (detailsState.isLoading) return const SizedBox.shrink();
         if (stage == 0) {
           return const SizedBox(height: 640);
         }
@@ -1709,8 +1730,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
   Widget _buildHeroStory(
     BuildContext context,
     MultimediaItem item,
-    MultimediaItem? resolved,
-  ) {
+    MultimediaItem? resolved, {
+    bool loading = false,
+    bool unavailable = false,
+  }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final genres = _normalizedGenres(item);
@@ -1718,7 +1741,12 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        DetailsHeroSynopsis(original: item.description, resolved: resolved),
+        if (!unavailable || item.description?.trim().isNotEmpty == true)
+          DetailsHeroSynopsis(
+            original: item.description,
+            resolved: resolved,
+            isLoading: loading,
+          ),
         if (genres.isNotEmpty) ...[
           const SizedBox(height: 16),
           Wrap(

@@ -17,6 +17,7 @@ import '../../../core/storage/library_category.dart';
 import '../../../core/storage/library_repository.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../core/storage/witanime_library_service.dart';
+import '../domain/custom_library_list.dart';
 import './library_auth.dart';
 import './library_media_kind.dart';
 import './library_page_identity_index.dart';
@@ -1143,6 +1144,17 @@ class Library extends _$Library {
       return;
     }
     _requireSignedIn(allowWitanimeOnly: _usesWitanimeSync(providerId: item.provider, manga: manga) && !isWitanimeSyncedCategory(selected));
+    await _addNativeItem(item, selected, membership: membership);
+  }
+
+  Future<void> _addNativeItem(
+    MultimediaItem item,
+    LibraryCategory selected, {
+    LibraryMembership? membership,
+    bool Function()? isCurrent,
+  }) async {
+    if (isCurrent?.call() == false) return;
+    final manga = item.contentType == MultimediaContentType.manga;
     final kind = manga ? LibraryMediaKind.manga : LibraryMediaKind.anime;
     var tracked =
         _trackedCategoryForMutation(item.url, kind) ?? membership?.category;
@@ -1175,13 +1187,63 @@ class Library extends _$Library {
           item,
           category: selected,
           membership: membership,
+          isCurrent: isCurrent,
           onLocalChanged: () {
             syncLocal();
             refresh();
           },
         );
+    if (isCurrent?.call() == false) return;
     syncLocal();
     refresh();
+  }
+
+  /// Uses the same native shelf mutations as Details, but binds a quick
+  /// preview's confirmed, single-field change to the owner that chose it.
+  /// This path does not apply to third-party or manga titles.
+  Future<void> editNativeAnimePreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return;
+    if (customListAnimeId(item) == null) {
+      throw ArgumentError.value(item.url, 'item', 'Not a native anime.');
+    }
+    final categoryChanged = next.category != previous.category;
+    final favoriteChanged = next.favorite != previous.favorite;
+    if (categoryChanged && favoriteChanged) {
+      throw ArgumentError('Change one library field at a time.');
+    }
+    if (!categoryChanged && !favoriteChanged) return;
+    _requireSignedIn();
+    if (favoriteChanged) {
+      await _setNativeFavorite(
+        item,
+        next.favorite,
+        membership: previous,
+        isCurrent: isCurrent,
+      );
+    } else if (next.category == null) {
+      await _clearNativeCategory(
+        item.url,
+        manga: false,
+        previousCategory: previous.category,
+        isCurrent: isCurrent,
+      );
+    } else {
+      final category = next.category!;
+      if (!LibraryCategory.assignmentValuesFor(item).contains(category)) {
+        throw ArgumentError('List is unavailable for this anime.');
+      }
+      await _addNativeItem(
+        item,
+        category,
+        membership: previous,
+        isCurrent: isCurrent,
+      );
+    }
   }
 
   /// Remove just the selected shelf membership, using that shelf's authority

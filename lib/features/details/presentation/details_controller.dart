@@ -121,6 +121,7 @@ class DetailsState {
   final DubStatus selectedDubStatus;
   final Set<String> selectedEpisodeKeys;
   final bool basicDetailsResolved;
+  final bool detailsRefreshFailed;
   final bool nextAiringResolved;
   final EmptyDetailsSection? beforeEmptySections;
 
@@ -156,6 +157,7 @@ class DetailsState {
     this.selectedDubStatus = DubStatus.none,
     this.selectedEpisodeKeys = const <String>{},
     this.basicDetailsResolved = false,
+    this.detailsRefreshFailed = false,
     this.nextAiringResolved = false,
     this.beforeEmptySections,
   });
@@ -180,6 +182,7 @@ class DetailsState {
     DubStatus? selectedDubStatus,
     Set<String>? selectedEpisodeKeys,
     bool? basicDetailsResolved,
+    bool? detailsRefreshFailed,
     bool? nextAiringResolved,
     EmptyDetailsSection? beforeEmptySections,
   }) {
@@ -203,6 +206,7 @@ class DetailsState {
       selectedDubStatus: selectedDubStatus ?? this.selectedDubStatus,
       selectedEpisodeKeys: selectedEpisodeKeys ?? this.selectedEpisodeKeys,
       basicDetailsResolved: basicDetailsResolved ?? this.basicDetailsResolved,
+      detailsRefreshFailed: detailsRefreshFailed ?? this.detailsRefreshFailed,
       nextAiringResolved: nextAiringResolved ?? this.nextAiringResolved,
       // Any new snapshot clears this exception by default, including metadata
       // changes that MultimediaItem.== would ignore.
@@ -212,9 +216,8 @@ class DetailsState {
     );
   }
 
-  /// The details shell (including downloaded playback) must not wait for
-  /// [nextAiringResolved]. That fetch is optional countdown UI and can hang
-  /// while the device is offline.
+  /// Historical full-metadata readiness signal. Details itself now renders
+  /// immediately and must not use this as a navigation or hero paint gate.
   bool get isShellReady => basicDetailsResolved;
 }
 
@@ -456,6 +459,7 @@ class DetailsController extends _$DetailsController {
       related: const AsyncLoading(),
       recommendations: const AsyncLoading(),
       basicDetailsResolved: false,
+      detailsRefreshFailed: false,
       nextAiringResolved: false,
       item: item,
       isMovie:
@@ -511,6 +515,19 @@ class DetailsController extends _$DetailsController {
       }
 
       unawaited(_loadBasicDetails(provider, item, generation));
+      if (provider is AnimeWitcherNativeProvider) {
+        // If the user opened the card mid-prefetch, accept the already
+        // running metadata read opportunistically. It never starts another
+        // request and cannot hold up or overwrite authoritative details.
+        try {
+          final pendingSeed = provider.pendingDetailsSeed(item);
+          if (pendingSeed != null) {
+            unawaited(_applyPendingSeed(pendingSeed, item, generation));
+          }
+        } catch (_) {
+          // The authoritative request is already running independently.
+        }
+      }
       // The collapsed Episodes section owns the first catalog request for
       // series and movies alike. Explicit autoplay is already playback intent,
       // so it remains the only eager path.
@@ -542,6 +559,46 @@ class DetailsController extends _$DetailsController {
     }
   }
 
+  Future<void> _applyPendingSeed(
+    Future<MultimediaItem?> pendingSeed,
+    MultimediaItem initialItem,
+    int generation,
+  ) async {
+    try {
+      final seed = await pendingSeed;
+      if (seed == null ||
+          !ref.mounted ||
+          generation != _loadGeneration ||
+          state.basicDetailsResolved ||
+          !state.details.isLoading ||
+          seed.url != initialItem.url ||
+          seed.provider != initialItem.provider) {
+        return;
+      }
+      final current = state.item ?? initialItem;
+      final merged = mergeDetailsItem(
+        fallback: current,
+        incoming: seed,
+        episodes: state.episodes.asData?.value ?? current.episodes,
+      ).copyWith(
+        cast: current.cast,
+        trailers: current.trailers,
+        related: current.related,
+        recommendations: current.recommendations,
+        nextAiring: current.nextAiring,
+      );
+      state = state.copyWith(
+        item: merged,
+        isMovie:
+            merged.contentType == MultimediaContentType.movie ||
+            merged.contentType == MultimediaContentType.livestream,
+      );
+    } catch (_) {
+      // Prefetch failure belongs to neither page error nor playback. The full
+      // details request independently completes or exposes its own retry.
+    }
+  }
+
   /// Reloads details, episodes, and already-visible sections from the server.
   /// Keeps the current page on screen so pull-to-refresh matches Home / lists.
   Future<void> refreshDetails() async {
@@ -553,6 +610,9 @@ class DetailsController extends _$DetailsController {
         _lastEpisodesProvider ?? ref.read(itemSourceProvider(item.provider));
     if (provider == null) return;
 
+    if (state.detailsRefreshFailed) {
+      state = state.copyWith(detailsRefreshFailed: false);
+    }
     provider.prepareForNetworkRetry();
     provider.invalidateDetailCaches(item.url);
 
@@ -666,6 +726,7 @@ class DetailsController extends _$DetailsController {
       state = state.copyWith(
         details: AsyncData(rendered),
         basicDetailsResolved: true,
+        detailsRefreshFailed: false,
         item: rendered,
         cast: independent ? null : AsyncData(rendered.cast ?? const <Actor>[]),
         trailers: independent
@@ -699,6 +760,12 @@ class DetailsController extends _$DetailsController {
       }
     } catch (error, stackTrace) {
       if (!ref.mounted || generation != _loadGeneration) return;
+      // A pull-to-refresh failure is not a replacement for the details the
+      // user can already read. Keep the snapshot and offer a retry in place.
+      if (state.details.hasValue && state.basicDetailsResolved) {
+        state = state.copyWith(detailsRefreshFailed: true);
+        return;
+      }
       state = state.copyWith(
         details: AsyncError<MultimediaItem?>(error, stackTrace),
         basicDetailsResolved: true,
@@ -770,6 +837,7 @@ class DetailsController extends _$DetailsController {
       _applyEpisodes(provider, url, contextItem, fetchedEpisodes, generation);
     } catch (error, stackTrace) {
       if (!ref.mounted || generation != _loadGeneration) return;
+      if (state.episodes.asData?.value.isNotEmpty == true) return;
       state = state.copyWith(
         episodes: AsyncError<List<Episode>>(error, stackTrace),
         seasonMap: const {},
@@ -914,6 +982,7 @@ class DetailsController extends _$DetailsController {
     } catch (error, stackTrace) {
       if (!ref.mounted || generation != _loadGeneration) return;
       _castLoadStarted = false;
+      if (state.cast.hasValue) return;
       state = state.copyWith(cast: AsyncError<List<Actor>>(error, stackTrace));
     }
   }
@@ -940,6 +1009,7 @@ class DetailsController extends _$DetailsController {
       );
     } catch (error, stackTrace) {
       if (!ref.mounted || generation != _loadGeneration) return;
+      if (state.trailers.hasValue) return;
       state = state.copyWith(
         trailers: AsyncError<List<Trailer>>(error, stackTrace),
       );
@@ -989,6 +1059,7 @@ class DetailsController extends _$DetailsController {
     } catch (error, stackTrace) {
       if (!_isCurrentCatalogLoad(generation, filterGeneration)) return;
       _relatedLoadStarted = false;
+      if (state.related.hasValue) return;
       state = state.copyWith(
         related: AsyncError<List<MultimediaItem>>(error, stackTrace),
         relatedHasMore: false,
@@ -1055,6 +1126,7 @@ class DetailsController extends _$DetailsController {
     } catch (error, stackTrace) {
       if (!_isCurrentCatalogLoad(generation, filterGeneration)) return;
       _recommendationsLoadStarted = false;
+      if (state.recommendations.hasValue) return;
       state = state.copyWith(
         recommendations: AsyncError<List<MultimediaItem>>(error, stackTrace),
         similarHasMore: false,

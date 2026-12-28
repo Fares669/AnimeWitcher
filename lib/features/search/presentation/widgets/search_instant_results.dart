@@ -12,6 +12,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
+import '../../../../shared/widgets/native_details_warmup.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../search_text_direction.dart';
 import 'search_preview_metadata.dart';
@@ -683,23 +684,26 @@ class _Poster extends StatelessWidget {
     final imageUrl = item.posterUrl;
     final malId = item.artworkLookupMalId;
     final lookupTitle = item.artworkLookupTitle;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: SizedBox(
-        width: width,
-        height: width * 1.45,
-        child: FallbackPosterImage(
-          // The top slot stays mounted across tabs. Its pending lookup must
-          // not paint into a poster now showing different artwork inputs.
-          key: ValueKey((imageUrl, malId, lookupTitle)),
-          imageUrl: imageUrl,
-          malId: malId,
-          title: lookupTitle,
-          memCacheWidth: (width * 2.5).round(),
-          quietNativeDisk: true,
-          coverDecodeSize: _previewCoverSize(context, width),
-          placeholder: (_) => PosterPlate(seed: item.title),
-          errorWidget: (_) => PosterPlate(seed: item.title),
+    return NativeDetailsWarmup(
+      item: item,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: SizedBox(
+          width: width,
+          height: width * 1.45,
+          child: FallbackPosterImage(
+            // The top slot stays mounted across tabs. Its pending lookup must
+            // not paint into a poster now showing different artwork inputs.
+            key: ValueKey((imageUrl, malId, lookupTitle)),
+            imageUrl: imageUrl,
+            malId: malId,
+            title: lookupTitle,
+            memCacheWidth: (width * 2.5).round(),
+            quietNativeDisk: true,
+            coverDecodeSize: _previewCoverSize(context, width),
+            placeholder: (_) => PosterPlate(seed: item.title),
+            errorWidget: (_) => PosterPlate(seed: item.title),
+          ),
         ),
       ),
     );

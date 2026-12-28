@@ -16,6 +16,7 @@ import '../../../../core/utils/window_controls_inset.dart';
 import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 import 'premium_details_widgets.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
@@ -48,6 +49,7 @@ class DetailsDesktopHero extends ConsumerWidget {
     this.manga = false,
     this.showPoster = false,
     this.compact = false,
+    this.deferBackdrop = false,
     // Kept for backwards compatibility with callers that still pass it,
     // but it's no longer used now that [DetailsActionButtons] is removed
     // from the desktop layout.
@@ -115,6 +117,9 @@ class DetailsDesktopHero extends ConsumerWidget {
   /// name, the actions and the story, then everything else — at a phone's
   /// size, with narrow margins and a smaller poster and title.
   final bool compact;
+  /// The banner URL can already be known; mount its image loader only after
+  /// the first Details frame. Never make the route wait for image decoding.
+  final bool deferBackdrop;
 
   double get _side => compact ? 16 : 60;
 
@@ -265,7 +270,7 @@ class DetailsDesktopHero extends ConsumerWidget {
 
         // Library state, selection and synopsis changes can rebuild the hero
         // without changing either layout's artwork.
-        final stableBackdrop = HookBuilder(
+        final backdropImage = HookBuilder(
           builder: (_) => useMemoized(backdropArtwork, [
             backdrop,
             artworkMalId,
@@ -277,6 +282,12 @@ class DetailsDesktopHero extends ConsumerWidget {
             artworkErrorPoster,
           ]),
         );
+        final stableBackdrop = deferBackdrop
+            ? _AfterFirstDetailsFrame(
+                placeholderColor: artworkPlaceholder,
+                child: backdropImage,
+              )
+            : backdropImage;
 
         Positioned positionScrim(LinearGradient gradient) => Positioned(
           left: 0,
@@ -389,7 +400,15 @@ class DetailsDesktopHero extends ConsumerWidget {
                               GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onLongPress: () => _copyAnimeTitle(context),
-                                child: logoUrl == null
+                                child: detailsState.isLoading &&
+                                        (displayItem.title.trim().isEmpty ||
+                                            displayItem.title == displayItem.url)
+                                    ? ShimmerPlaceholder.rectangular(
+                                        width: 144,
+                                        height: 28,
+                                        borderRadius: 5,
+                                      )
+                                    : logoUrl == null
                                     ? _buildTitle(context, textColor)
                                     : _stableLogo(logoUrl, textColor),
                               ),
@@ -400,7 +419,8 @@ class DetailsDesktopHero extends ConsumerWidget {
                               // and it keeps both layouts saying it one way.
                               MetadataBar(
                                 item: displayItem,
-                                isLoading: detailsState is AsyncLoading,
+                                isLoading: detailsState.isLoading,
+                                provisional: !detailsState.hasValue,
                               ),
                             ],
                           ),
@@ -656,4 +676,39 @@ class DetailsDesktopHero extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Keep the existing artwork geometry on frame one without initializing
+/// any banner loader, decoder or fallback lookup until the route is mounted.
+class _AfterFirstDetailsFrame extends StatefulWidget {
+  const _AfterFirstDetailsFrame({
+    required this.placeholderColor,
+    required this.child,
+  });
+
+  final Color placeholderColor;
+  final Widget child;
+
+  @override
+  State<_AfterFirstDetailsFrame> createState() => _AfterFirstDetailsFrameState();
+}
+
+class _AfterFirstDetailsFrameState extends State<_AfterFirstDetailsFrame> {
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _ready = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _ready
+      ? widget.child
+      : ColoredBox(
+          key: const ValueKey('details-banner-deferred'),
+          color: widget.placeholderColor,
+        );
 }

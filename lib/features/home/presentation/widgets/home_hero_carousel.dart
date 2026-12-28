@@ -21,6 +21,7 @@ import '../../../../core/utils/layout_constants.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/cards_wrapper.dart';
+import '../../../../shared/widgets/native_details_warmup.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -758,7 +759,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       theme: theme,
     );
 
-    return CardsWrapper(
+    final slide = CardsWrapper(
       key: slideKey,
       scaleFactor: 1.0,
       onTap: () {
@@ -772,6 +773,18 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       child: parallax
           ? RepaintBoundary(child: Builder(builder: buildSlide))
           : buildSlide(context),
+    );
+    // The current hero and the immediately adjacent selection are useful
+    // warm candidates; don't prefetch the whole carousel as it loads.
+    final movies = widget.movies;
+    return NativeDetailsWarmup(
+      item: movie,
+      group: (movies, index),
+      nearbyItems: () => [
+        if (index == _currentSlide && movies.length > 1)
+          movies[(index + 1) % movies.length],
+      ],
+      child: slide,
     );
   }
 

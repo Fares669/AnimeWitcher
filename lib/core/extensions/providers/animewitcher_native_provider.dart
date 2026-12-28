@@ -32,6 +32,7 @@ import 'witanime_playback.dart';
 import 'witanime_transport.dart';
 
 part 'animewitcher_native_cast.dart';
+part 'animewitcher_native_detail_seed.dart';
 
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
   const AnimeWitcherSeasonConfig({
@@ -1944,6 +1945,33 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
     putHitSync('awScore', hitRating['rate']);
 
+    // First-view metadata already present on a catalogue hit is real
+    // evidence: make it available immediately even if its story/cover still
+    // needs a masked preview read. The authoritative detail fetch is unchanged.
+    putHitSync('awType', source['type'] ?? hitDetails['type']);
+    putHitSync(
+      'awState',
+      hitDetails['state'] ??
+          hitDetails['status'] ??
+          source['state'] ??
+          source['status'],
+    );
+    putHitSync('awSeason', hitDetails['season']);
+    putHitSync(
+      'awSeasonName',
+      hitDetails['season_name'] ?? hitDetails['seasonName'],
+    );
+    putHitSync('awYear', hitDetails['year'] ?? source['year']);
+    putHitSync('awEpisodes', hitDetails['eps_num'] ?? hitDetails['episodes']);
+    putHitSync('awSource', hitDetails['source'] ?? source['source']);
+    putHitSync('awDuration', source['duration'] ?? hitDetails['duration']);
+    final age = _text(
+      hitDetails['age'] ??
+          hitDetails['age_rating'] ??
+          hitDetails['content_rating'],
+    );
+    putHitSync('awAge', age);
+
     final hitMalId = _malId(source, hitDetails);
     if (hitMalId > 0) {
       hitSync['malId'] = '$hitMalId';
@@ -1976,7 +2004,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final poster = _readHitMap(source['poster']);
     final fullPoster = _highestQualityPosterFromHit(source, poster: poster);
     final status = _statusFromHit(source, hitDetails);
-    return MultimediaItem(
+    final item = MultimediaItem(
       title: title.isEmpty ? 'AnimeWitcher' : title,
       url: url ?? _makeAnimeUrl(source),
       syncData: hitSync.isEmpty ? null : hitSync,
@@ -1994,6 +2022,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           : MultimediaContentType.anime,
       provider: packageName,
       year: _yearFromHit(source, hitDetails),
+      contentRating: age.isEmpty ? null : age,
       status: status,
       tags: tags ?? _stringList(source['tags']),
       source: 'AnimeWitcher Native',
@@ -2010,6 +2039,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           : null,
       isDubbed: _isDubbedHit(source, hitDetails),
     );
+    if (!recent) _detailsSeedCache.rememberCatalogHit(this, item, source);
+    return item;
   }
 
   static const List<String> _largePosterKeys = <String>[
@@ -4769,6 +4800,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final key = _parseAnimeUrl(url).animeId.trim();
     if (key.isEmpty) return;
     _preparedCatalogReads.remove(key);
+    _detailsSeedCache.invalidate(key);
     _detailSourceCache.remove(key);
     _detailSourceExpiresAt.remove(key);
     _detailSourceRequests.remove(key);
@@ -4823,10 +4855,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return null;
   }
 
+  final _detailsSeedCache = _NativeDetailsSeedCache();
+
+  /// Metadata-only preview; synchronous and never starts a network read.
+  MultimediaItem? cachedDetailsSeed(MultimediaItem item) =>
+      _detailsSeedCache.lookup(this, item);
+
+  /// Join an existing preview read, without starting new speculative IO.
+  /// A just-opened detail route can race this against its full source.
+  Future<MultimediaItem?>? pendingDetailsSeed(MultimediaItem item) =>
+      _detailsSeedCache.pending(this, item);
+
+  /// Loads only the first viewport, sharing visible-card prefetch reads.
+  /// The returned item is a seed, not a replacement for full details.
+  Future<MultimediaItem?> loadDetailsSeed(MultimediaItem item) async {
+    await prefetchDetailsSeeds([item]);
+    return cachedDetailsSeed(item);
+  }
+
+  /// Batches public native title summaries. No image bytes, account reads,
+  /// episodes or secondary details sections are fetched on this path.
+  Future<void> prefetchDetailsSeeds(Iterable<MultimediaItem> items) =>
+      _detailsSeedCache.prefetch(this, items);
+
   @override
   Future<MultimediaItem> getDetails(String url) async {
     final route = _parseAnimeUrl(url);
     final source = await _detailSource(url);
+    return _itemFromDetailsSource(url, route, source);
+  }
+
+  MultimediaItem _itemFromDetailsSource(
+    String url,
+    _AnimeRoute route,
+    Map<String, dynamic> source,
+  ) {
     final details = _map(source['details']);
     final title = _text(
       source['name'] ?? source['english_title'] ?? route.animeId,

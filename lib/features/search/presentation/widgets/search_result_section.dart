@@ -8,6 +8,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/shared/widgets/desktop_scroll_wrapper.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/native_details_warmup.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 
@@ -136,7 +137,6 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     FocusNode? entryFocus,
   }) {
     return MultimediaCard.fromItem(
-      key: ValueKey(item.url),
       item: item,
       heroTag: heroTagWithUrl('search_${widget.providerId}', item, rIndex),
       compact: compact,
@@ -144,6 +144,36 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
       onTap: () {
         item.openCatalogDetails(context);
       },
+    );
+  }
+
+  Widget _warmResultCard(
+    MultimediaItem item,
+    int index, {
+    bool compact = false,
+    FocusNode? entryFocus,
+  }) {
+    final results = widget.results;
+    final count = _itemCount;
+    // Only the search chunk intersecting the viewport is eligible, never
+    // every accumulated result. At most 30 already-loaded cards per chunk.
+    final start =
+        index ~/ NativeDetailsWarmupCoordinator.batchSize *
+        NativeDetailsWarmupCoordinator.batchSize;
+    final end = (start + NativeDetailsWarmupCoordinator.batchSize)
+        .clamp(start, count)
+        .toInt();
+    return NativeDetailsWarmup(
+      key: ValueKey(item.url),
+      item: item,
+      group: (results, start, end),
+      nearbyItems: () => results.getRange(start, end),
+      child: _resultCard(
+        item,
+        index,
+        compact: compact,
+        entryFocus: entryFocus,
+      ),
     );
   }
 
@@ -210,7 +240,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               if (rIndex >= itemCount) {
                 return const RepaintBoundary(child: AnimePosterShimmer());
               }
-              return _resultCard(
+              return _warmResultCard(
                 results[rIndex],
                 rIndex,
                 compact: isLarge,
@@ -257,7 +287,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               return Padding(
                 key: _SearchRailResultKey(item.url),
                 padding: const EdgeInsets.only(right: spacing),
-                child: _resultCard(
+                child: _warmResultCard(
                   item,
                   rIndex,
                   entryFocus: rIndex == entryIndex ? entryNode : null,

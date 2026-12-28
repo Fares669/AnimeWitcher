@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
-    if: github.repository == 'Fares669/AnimeWitcher' && !contains(github.event.head_commit.message, '[character-cast]')
+    if: github.repository == 'Fares669/AnimeWitcher' && !contains(github.event.head_commit.message, '[character-cast]') && !contains(github.event.head_commit.message, '[instant-details]')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -110,3 +110,50 @@ jobs:
             test/features/details/presentation/widgets/details_character_rails_round3_test.dart \
             test/features/details/presentation/widgets/details_character_preview_limit_test.dart \
             test/features/search/presentation/search_character_preview_isolation_test.dart
+
+  instant-details:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[instant-details]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Analyze
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+      - name: Capture actual instant details and long press
+        env:
+          AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
+        run: |
+          mkdir -p "$AW_INSTANT_CAPTURE_DIR"
+          mapfile -t captures < <(grep -rl --include='*_test.dart' 'AW_INSTANT_CAPTURE_DIR' test | sort)
+          if (( ${#captures[@]} == 0 )); then echo 'No screenshot tests found'; exit 1; fi
+          printf '%s\n' "${captures[@]}"
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instant-details-screens
+          path: ${{ runner.temp }}/instant-preview/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Run feature and related details, search, Home and CardFlight regressions
+        run: |
+          git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
+          mapfile -t tests < <({
+            git diff --name-only --diff-filter=ACM f34ec66468b52208ec07601c2a886a1670bc372f HEAD -- test | grep '_test.dart$'
+            find test/features/details/presentation test/features/search/presentation test/features/home/presentation test/core/router test/shared/widgets -name '*_test.dart'
+          } | sort -u)
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}"

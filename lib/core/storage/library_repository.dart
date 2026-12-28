@@ -28,7 +28,9 @@ class LibraryRepository {
     LibraryCategory? category,
     LibraryMembership? membership,
     VoidCallback? onLocalChanged,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return;
     final target = category ?? getSelectedCategory();
     if (target == LibraryCategory.favorite) {
       await setFavorite(
@@ -36,6 +38,7 @@ class LibraryRepository {
         true,
         membership: membership,
         onLocalChanged: onLocalChanged,
+        isCurrent: isCurrent,
       );
       return;
     }
@@ -63,6 +66,9 @@ class LibraryRepository {
       category: target.storageKey,
       favorite: membership?.favorite,
     );
+    // A preview opened by one owner must not upload its local change using a
+    // replacement account after the storage write yields.
+    if (isCurrent?.call() == false) return;
     _saveNative(item, (
       category: target,
       favorite: _storageService.isLibraryItemFavorite(item.url),

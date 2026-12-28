@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/utils/digit_normalization.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -21,7 +23,13 @@ String _detailsText(
 class MetadataBar extends ConsumerWidget {
   final MultimediaItem item;
   final bool isLoading;
-  const MetadataBar({super.key, required this.item, this.isLoading = false});
+  final bool provisional;
+  const MetadataBar({
+    super.key,
+    required this.item,
+    this.isLoading = false,
+    this.provisional = false,
+  });
 
   String? _clean(dynamic raw) {
     if (raw == null) return null;
@@ -124,7 +132,7 @@ class MetadataBar extends ConsumerWidget {
   }
 
   String _typeLabel(BuildContext context, Map<String, String> data) {
-    final raw = _clean(data['awType']);
+    final raw = _clean(data['awType']) ?? _clean(item.catalogType);
     if (raw != null) return searchFilterDisplayLabel(context, 'types', raw);
 
     if (item.contentType == MultimediaContentType.manga) {
@@ -186,9 +194,29 @@ class MetadataBar extends ConsumerWidget {
       fontWeight: FontWeight.w600,
     );
 
-    final statusEntry = Text(_statusLabel(context, data), style: style);
+    // MultimediaItem's default status and content type are not evidence
+    // about a cold or sparse card. Keep known values, never show a guessed
+    // "ongoing" or "movie" while the authoritative details are pending.
+    final unconfirmed = provisional || isLoading;
+    final native = item.provider == animeWitcherNativeProviderId ||
+        item.provider == 'AnimeWitcher' ||
+        ((item.provider?.trim().isEmpty ?? true) &&
+            item.url.contains('animewitcher.com/'));
+    final statusEntry = !unconfirmed ||
+            _clean(data['awState']) != null ||
+            item.status != ShowStatus.ongoing
+        ? Text(_statusLabel(context, data), style: style)
+        : null;
     final seasonEntry = season == null ? null : Text(season, style: style);
-    final typeEntry = Text(_typeLabel(context, data), style: style);
+    final typeEntry = !unconfirmed ||
+            _clean(data['awType']) != null ||
+            _clean(item.catalogType) != null ||
+            (!native &&
+                item.title != item.url &&
+                item.contentType != MultimediaContentType.movie &&
+                item.contentType != MultimediaContentType.other)
+        ? Text(_typeLabel(context, data), style: style)
+        : null;
     final ageEntry = ageRating == null ? null : Text(ageRating, style: style);
     final episodeEntry = episodeCount == null
         ? null
@@ -209,18 +237,21 @@ class MetadataBar extends ConsumerWidget {
           );
 
     final firstRow = <Widget>[
-      ...[if (seasonEntry != null) seasonEntry, statusEntry],
+      if (seasonEntry != null) seasonEntry,
+      if (statusEntry != null) statusEntry,
     ];
     final secondRow = <Widget>[
       ...[
         if (ageEntry != null) ageEntry,
         if (episodeEntry != null) episodeEntry,
-        typeEntry,
+        if (typeEntry != null) typeEntry,
       ],
     ];
 
-    if (firstRow.isEmpty && secondRow.isEmpty && isLoading) {
+    final ratings = AnimeDetailsRatings.fromItem(item);
+    if (firstRow.isEmpty && secondRow.isEmpty && !ratings.hasSummary && isLoading) {
       return Wrap(
+        key: const ValueKey('details-metadata-loading'),
         spacing: 8,
         runSpacing: 8,
         children: List.generate(
@@ -235,14 +266,29 @@ class MetadataBar extends ConsumerWidget {
     }
 
     // Visibility and the rendered badges share one fresh projection.
-    final ratings = AnimeDetailsRatings.fromItem(item);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildMetadataRow(firstRow, separatorStyle),
+        if (firstRow.isNotEmpty) _buildMetadataRow(firstRow, separatorStyle),
+        if (firstRow.isEmpty && isLoading)
+          ShimmerPlaceholder.rectangular(
+            key: const ValueKey('details-metadata-loading'),
+            width: 100,
+            height: 16,
+            borderRadius: 4,
+          ),
         if (secondRow.isNotEmpty) ...[
           const SizedBox(height: 2),
           _buildMetadataRow(secondRow, separatorStyle),
+        ],
+        if (secondRow.isEmpty && isLoading) ...[
+          const SizedBox(height: 4),
+          ShimmerPlaceholder.rectangular(
+            key: const ValueKey('details-metadata-type-loading'),
+            width: 88,
+            height: 16,
+            borderRadius: 4,
+          ),
         ],
         if (ratings.hasSummary) ...[
           const SizedBox(height: 2),

@@ -8,6 +8,7 @@ class CardsWrapper extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onSecondaryTap;
 
   /// An optional focused-card action on Context Menu or Shift+F10.
   final VoidCallback? onKeyboardContextAction;
@@ -29,6 +30,7 @@ class CardsWrapper extends StatefulWidget {
     required this.child,
     required this.onTap,
     this.onLongPress,
+    this.onSecondaryTap,
     this.onKeyboardContextAction,
     this.scaleFactor = 1.03,
     this.openWithCardFlight = true,
@@ -293,6 +295,7 @@ class _CardsWrapperState extends State<CardsWrapper>
         child: GestureDetector(
           onTap: _activate,
           onLongPress: widget.onLongPress,
+          onSecondaryTap: widget.onSecondaryTap,
           child: widget.retainChildOnScale
               ? _CardFace(
                   animation: _scaleAnimation,

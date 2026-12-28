@@ -13,6 +13,58 @@ import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
 
 void main() {
+  testWidgets('pending metadata shows known values without default claims', (
+    tester,
+  ) async {
+    final item = MultimediaItem(
+      title: 'Opening card',
+      url: 'https://animewitcher.com/anime/opening-card',
+      posterUrl: '',
+      year: 2026,
+      syncData: const {'awScore': '8.5'},
+      // Defaults movie/ongoing are deliberately not evidence on this card.
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: MetadataBar(item: item, isLoading: true, provisional: true),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('2026'), findsOneWidget);
+    expect(find.text('8.5'), findsOneWidget);
+    expect(find.text('Movie'), findsNothing);
+    expect(find.text('Ongoing'), findsNothing);
+    expect(find.text('Airing'), findsNothing);
+  });
+
+  testWidgets('a cold metadata row uses only an inline skeleton', (
+    tester,
+  ) async {
+    final item = MultimediaItem(
+      title: 'https://animewitcher.com/anime/cold',
+      url: 'https://animewitcher.com/anime/cold',
+      posterUrl: '',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: MetadataBar(item: item, isLoading: true, provisional: true),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('details-metadata-loading')), findsOneWidget);
+    expect(find.text('فيلم'), findsNothing);
+    expect(find.text('مستمر'), findsNothing);
+  });
+
   testWidgets('header metadata shows the compact poster-side rating', (
     tester,
   ) async {

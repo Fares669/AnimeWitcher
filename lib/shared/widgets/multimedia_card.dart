@@ -9,6 +9,9 @@ import 'poster_plate.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../core/domain/entity/multimedia_item.dart';
+import '../../core/router/app_router.dart';
+import '../../features/details/presentation/widgets/anime_quick_preview.dart';
+import 'native_details_warmup.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
@@ -347,6 +350,9 @@ class MultimediaCard extends StatelessWidget {
   final int? year;
 
   final Object? _flightIdentity;
+  // The ready catalogue item retains native identity/synopsis/banner metadata
+  // for a quick preview; constructing the card never requests its artwork.
+  final MultimediaItem? _previewItem;
   final CardFlightSourceRegistry? flightSourceRegistry;
   final CatalogCardAiring? _airingTiming;
   final DateTime Function() _airingClock;
@@ -399,6 +405,7 @@ class MultimediaCard extends StatelessWidget {
        _publishedAt = null,
        _isProviderCard = false,
        _flightIdentity = null,
+       _previewItem = null,
        flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
@@ -421,7 +428,8 @@ class MultimediaCard extends StatelessWidget {
     this.highlightWatching = false,
     this.isCurrentWork = false,
     this.flightSourceRegistry,
-  }) : _flightIdentity = flightSourceRegistry == null
+  }) : _previewItem = item,
+       _flightIdentity = flightSourceRegistry == null
            ? (item.provider, item.url)
            : multimediaCardFlightIdentity(item),
        imageUrl = AppImageFallbacks.poster(item.posterUrl),
@@ -586,17 +594,35 @@ class MultimediaCard extends StatelessWidget {
         captionIsAiring: captionIsAiring,
       ),
     );
+    final item = _previewItem;
+    Widget warm(Widget child) => item == null
+        ? child
+        : NativeDetailsWarmup(item: item, child: child);
+
     if (isCurrentWork) {
-      return Semantics(
+      return warm(Semantics(
         selected: true,
         label: semanticLabel,
         child: ExcludeSemantics(child: RepaintBoundary(child: card)),
-      );
+      ));
     }
+
+    // Existing selection/long-press menus own their gestures. Only an
+    // ordinary native anime card gets the catalogue's default quick preview.
+    final preview = item != null &&
+            selection == null &&
+            onLongPress == null &&
+            canOpenAnimeQuickPreview(item)
+        ? item
+        : null;
+    final defaultPreview = preview != null;
+    final effectiveLongPress = preview == null
+        ? onLongPress
+        : () => unawaited(_openQuickPreview(context, preview));
 
     // A card can move while open. Detach the captured box if another title
     // recycles its slot, but retain focus when only the index changes.
-    return Semantics(
+    return warm(Semantics(
       key: ValueKey(('poster', _flightIdentity ?? heroTag)),
       button: true,
       label: semanticLabel,
@@ -611,14 +637,15 @@ class MultimediaCard extends StatelessWidget {
       onTap: selection == null
           ? () => CardFlight.run(context, onTap, identity: heroTag)
           : onTap,
-      onLongPress: onLongPress,
+      onLongPress: effectiveLongPress,
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: CardsWrapper(
             onTap: onTap,
-            onLongPress: onLongPress,
-            onKeyboardContextAction: enableKeyboardSelection
-                ? onLongPress
+            onLongPress: effectiveLongPress,
+            onSecondaryTap: defaultPreview ? effectiveLongPress : null,
+            onKeyboardContextAction: defaultPreview || enableKeyboardSelection
+                ? effectiveLongPress
                 : null,
             openWithCardFlight: selection == null,
             focusNode: focusNode,
@@ -632,7 +659,38 @@ class MultimediaCard extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
+  }
+
+  Future<void> _openQuickPreview(
+    BuildContext context,
+    MultimediaItem item,
+  ) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final open = await showAnimeQuickPreview(context, item);
+    if (!open || !navigator.mounted) return;
+
+    if (context.mounted) {
+      final widget = context.widget;
+      final card = widget is MultimediaCard
+          ? widget
+          : context.findAncestorWidgetOfExactType<MultimediaCard>();
+      final current = card?._previewItem;
+      if (card != null &&
+          current != null &&
+          multimediaCardFlightIdentity(current) ==
+              multimediaCardFlightIdentity(item) &&
+          card.selection == null) {
+        // Use the exact existing card action (and the normal opening flight)
+        // once the preview has left the navigation stack.
+        CardFlight.run(context, card.onTap, identity: card.heroTag);
+        return;
+      }
+    }
+    // A list update can recycle/remove the source while its modal is open.
+    // The selected action still belongs to the originally previewed work,
+    // never to whichever tile may have reused that index.
+    await item.openCatalogDetails(navigator.context);
   }
 
   Widget _buildPoster(

@@ -8,6 +8,7 @@ import '../../../../core/utils/anilist_synopsis.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../shared/widgets/expandable_text.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 
 final _englishSynopsisProvider = FutureProvider.autoDispose
     .family<String?, AniListSynopsisLookup>((ref, lookup) {
@@ -24,10 +25,12 @@ class DetailsHeroSynopsis extends ConsumerStatefulWidget {
     super.key,
     required this.original,
     required this.resolved,
+    this.isLoading = false,
   });
 
   final String? original;
   final MultimediaItem? resolved;
+  final bool isLoading;
 
   @override
   ConsumerState<DetailsHeroSynopsis> createState() =>
@@ -59,6 +62,29 @@ class _DetailsHeroSynopsisState extends ConsumerState<DetailsHeroSynopsis> {
         : ref.watch(_englishSynopsisProvider(started)).asData?.value;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+
+    if (widget.isLoading &&
+        english == null &&
+        (widget.original?.trim().isEmpty ?? true)) {
+      return ShimmerPlaceholder.group(
+        key: const ValueKey('details-story-loading'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var line = 0; line < 3; line++) ...[
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FractionallySizedBox(
+                  widthFactor: line == 2 ? 0.68 : 1,
+                  child: const SizedBox(height: 13, child: ColoredBox(color: Colors.white)),
+                ),
+              ),
+              if (line < 2) const SizedBox(height: 9),
+            ],
+          ],
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
