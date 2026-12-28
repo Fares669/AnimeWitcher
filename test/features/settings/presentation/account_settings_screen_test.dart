@@ -88,6 +88,7 @@ Future<_FixtureController> _openSettings(
   ({String documentId, String uid})? owner,
   Size viewport = const Size(390, 844),
   TextScaler scaler = TextScaler.noScaling,
+  bool oceanForCapture = false,
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -103,7 +104,9 @@ Future<_FixtureController> _openSettings(
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        theme: AppTheme.createDarkTheme(null),
+        theme: oceanForCapture
+            ? AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+            : AppTheme.createDarkTheme(null),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: scaler),
           child: RepaintBoundary(key: _frame, child: child!),
@@ -164,8 +167,9 @@ Future<void> _capture(WidgetTester tester, String? path, String name) async {
 
 void main() {
   final capturePath = Platform.environment['AW_SOCIAL_CAPTURE_DIR'];
+  final captureEnabled = capturePath != null && capturePath.isNotEmpty;
   final configured = AnimeWitcherAccountConfig.firebaseConfigured;
-  if (capturePath != null && capturePath.isNotEmpty) {
+  if (captureEnabled) {
     TestWidgetsFlutterBinding.ensureInitialized();
     setUpAll(() async {
       final font = FontLoader(AppTheme.appFontFamily);
@@ -184,7 +188,7 @@ void main() {
   testWidgets('private settings do not contain public profile sections', (
     tester,
   ) async {
-    await _openSettings(tester);
+    await _openSettings(tester, oceanForCapture: captureEnabled);
     expect(find.byType(AnimeWitcherAccountSettingsScreen), findsOneWidget);
     expect(find.text('إعدادات الحساب'), findsOneWidget);
     expect(find.text('قارئ الأنمي'), findsOneWidget);
@@ -202,12 +206,24 @@ void main() {
     expect(_tile('تغيير كلمة المرور'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await _capture(tester, capturePath, 'account-settings');
+    if (captureEnabled) {
+      final deleteTile = _tile(_delete);
+      await tester.scrollUntilVisible(
+        deleteTile,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await Scrollable.ensureVisible(tester.element(deleteTile), alignment: 0.5);
+      await tester.pumpAndSettle();
+      expect(deleteTile.hitTestable(), findsOneWidget);
+      await _capture(tester, capturePath, 'account-settings-danger');
+    }
   });
 
   testWidgets('settings only save the verified account visibility switches', (
     tester,
   ) async {
-    final account = await _openSettings(tester);
+    final account = await _openSettings(tester, oceanForCapture: captureEnabled);
     await _openTile(tester, _privacy);
     expect(find.byType(AnimeWitcherPrivacySettingsScreen), findsOneWidget);
     await _capture(tester, capturePath, 'account-privacy');

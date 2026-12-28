@@ -16,6 +16,7 @@ import 'package:animewitcher/features/settings/presentation/account_screen.dart'
 import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -189,6 +190,9 @@ Future<void> _mount(
   tester.view.devicePixelRatio = 1;
   tester.view.padding = const FakeViewPadding(top: 25, bottom: 16);
   addTearDown(tester.view.reset);
+  final theme = Platform.environment['AW_SOCIAL_CAPTURE_DIR'] == null
+      ? AppTheme.createDarkTheme(null)
+      : AppTheme.createPaletteTheme(AppTheme.oceanPalette);
   await tester.pumpWidget(
     ProviderScope(
       key: UniqueKey(),
@@ -201,7 +205,7 @@ Future<void> _mount(
         accountNotificationCountProvider.overrideWith((_) async => 3),
       ],
       child: MaterialApp(
-        theme: AppTheme.createDarkTheme(null).copyWith(platform: TargetPlatform.iOS),
+        theme: theme.copyWith(platform: TargetPlatform.iOS),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -225,6 +229,11 @@ void main() {
       font.addFont(rootBundle.load('assets/fonts/readex_pro/ReadexPro-$weight.ttf'));
     }
     await font.load();
+    if (capturePath != null) {
+      final icons = FontLoader('MaterialIcons');
+      icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
+      await icons.load();
+    }
   });
 
   testWidgets('own cached header stays visible and ellipsis opens private settings', (tester) async {
@@ -258,6 +267,7 @@ void main() {
     expect(find.text('خاصة بصاحب الحساب'), findsWidgets);
     final comments = find.byKey(const ValueKey('profile-comments'));
     await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
     expect(tester.widget<ListTile>(comments).onTap, isNull);
     expect(service.favoriteQueries, isEmpty);
     expect(service.activityQueries, isEmpty);
@@ -271,6 +281,8 @@ void main() {
 
     final comments = find.byKey(const ValueKey('profile-comments'));
     await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
+    expect(comments.hitTestable(), findsOneWidget);
     await tester.tap(comments);
     await tester.pumpAndSettle();
     expect(service.activityQueries, [AnimeWitcherSocialKind.comments]);
@@ -288,14 +300,33 @@ void main() {
       ..privateOnNextPage = true;
     await _mount(tester, service, profileId: _visitor);
     await tester.pumpAndSettle();
-    expect(find.text('عمل مشترك'), findsOneWidget);
+    final favoriteCard = find.byWidgetPredicate(
+      (widget) => widget is MultimediaCard && widget.title == 'عمل مشترك',
+    );
+    expect(favoriteCard, findsOneWidget);
     final more = find.text('عرض المزيد');
     await tester.ensureVisible(more);
+    await tester.pumpAndSettle();
+    expect(more.hitTestable(), findsOneWidget);
     await tester.tap(more);
     await tester.pumpAndSettle();
     expect(service.favoriteQueries, hasLength(2));
+    final lockedFavorites = find.ancestor(
+      of: find.text('المفضلة'),
+      matching: find.byType(ListTile),
+    );
+    expect(lockedFavorites, findsOneWidget);
+    await tester.ensureVisible(lockedFavorites);
+    await tester.pumpAndSettle();
+    expect(favoriteCard, findsNothing);
     expect(find.text('عمل مشترك'), findsNothing);
-    expect(find.text('خاصة بصاحب الحساب'), findsWidgets);
+    expect(
+      find.descendant(
+        of: lockedFavorites,
+        matching: find.text('خاصة بصاحب الحساب'),
+      ),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -309,6 +340,8 @@ void main() {
     await tester.pumpAndSettle();
     final reviews = find.byKey(const ValueKey('profile-reviews'));
     await tester.ensureVisible(reviews);
+    await tester.pumpAndSettle();
+    expect(reviews.hitTestable(), findsOneWidget);
     await tester.tap(reviews);
     await tester.pump(const Duration(milliseconds: 350));
     expect(service.activityQueries, [AnimeWitcherSocialKind.reviews]);
@@ -396,8 +429,16 @@ void main() {
       ..shared = true;
     await _mount(tester, shared, profileId: _visitor);
     await _settleImages(tester);
+    final comments = find.byKey(const ValueKey('profile-comments'));
     final reviews = find.byKey(const ValueKey('profile-reviews'));
+    await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
+    expect(comments.hitTestable(), findsOneWidget);
+    expect(reviews.hitTestable(), findsOneWidget);
+    await _capture(tester, directory, '05-public-profile-activity.png');
     await tester.ensureVisible(reviews);
+    await tester.pumpAndSettle();
+    expect(reviews.hitTestable(), findsOneWidget);
     await tester.tap(reviews);
     await tester.pumpAndSettle();
     await _capture(tester, directory, '04-public-profile-reviews.png');

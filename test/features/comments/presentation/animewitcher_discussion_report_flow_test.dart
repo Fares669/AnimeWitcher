@@ -155,6 +155,7 @@ Future<_Reports> _page(
   bool reviews = false,
   bool replies = false,
   bool signedIn = true,
+  bool oceanCapture = false,
 }) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(390, 844);
@@ -172,7 +173,9 @@ Future<_Reports> _page(
         notificationServiceProvider.overrideWithValue(service.notifications),
       ],
       child: MaterialApp(
-        theme: AppTheme.createDarkTheme(null)
+        theme: (oceanCapture
+                ? AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                : AppTheme.createDarkTheme(null))
             .copyWith(platform: TargetPlatform.iOS),
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -296,7 +299,7 @@ void main() {
     'capture the live Arabic review-report sheet with fixture data',
     (t) async {
       await useDiscoveryFonts(t);
-      final service = await _page(t, reviews: true);
+      final service = await _page(t, reviews: true, oceanCapture: true);
       await _open(t, _reviewFlag);
       await t.tap(find.text(_offense));
       await t.pumpAndSettle();
