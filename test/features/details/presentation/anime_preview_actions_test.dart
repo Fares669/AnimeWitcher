@@ -163,8 +163,10 @@ Future<_Fixture> _open(
   ShowStatus status = ShowStatus.completed,
   LibraryMembership? membership = _initial,
   bool captureArtwork = false,
+  Size viewport = const Size(430, 932),
+  double textScale = 1,
 }) async {
-  t.view.physicalSize = const Size(430, 932);
+  t.view.physicalSize = viewport;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
   final card = _anime(status: status);
@@ -206,7 +208,15 @@ Future<_Fixture> _open(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-        builder: (_, child) => RepaintBoundary(key: _frame, child: child!),
+        builder: (context, child) => RepaintBoundary(
+          key: _frame,
+          child: MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: TextScaler.linear(textScale),
+            ),
+            child: child!,
+          ),
+        ),
         home: Builder(
           builder: (context) => Scaffold(
             body: Center(
@@ -379,23 +389,55 @@ void main() {
     expect(t.getSize(_favorite).width, kDetailsHeroActionHeight);
     expect(t.getSize(_favorite).height, kDetailsHeroActionHeight);
     expect(_inlineLists, findsNothing);
+    final summary = find.byKey(const ValueKey('quick-preview-summary'));
+    final summarySize = t.getSize(summary);
+    final collapsedPill = t.getRect(_chooseList);
+    expect(collapsedPill.width, lessThan(summarySize.width * .75));
+    expect(
+      collapsedPill.left - t.getRect(_favorite).right,
+      inInclusiveRange(4, 12.01),
+    );
     await t.tap(_chooseList);
     await t.pumpAndSettle();
     expect(_inlineLists, findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);
-    expect(find.byKey(const ValueKey('quick-preview-summary')), findsOneWidget);
+    expect(summary, findsOneWidget);
+    expect(t.getSize(summary), summarySize);
+    expect(t.getSize(_chooseList).width, closeTo(collapsedPill.width, .1));
+    final panel = t.getRect(_inlineLists);
+    expect(panel.width, inInclusiveRange(216, 245.01));
+    expect(panel.right, closeTo(t.getRect(_chooseList).right, .1));
+    expect(panel.right, closeTo(t.getRect(summary).right, .1));
     expect(t.getTopLeft(_inlineLists).dy, greaterThanOrEqualTo(t.getBottomLeft(_chooseList).dy));
     final current = find.descendant(
       of: _inlineLists,
       matching: find.widgetWithText(ListTile, 'أشاهده حاليًا'),
     );
     expect(t.widget<ListTile>(current).selected, isTrue);
+    expect(t.getSize(current).height, greaterThanOrEqualTo(44));
     await t.ensureVisible(_chooseList);
     await t.tap(_chooseList);
     await t.pumpAndSettle();
     expect(_inlineLists, findsNothing);
     expect(fixture.library.edits, isEmpty);
     expect(fixture.customReads, isEmpty);
+  });
+
+  testWidgets('compact preview lists fit a narrow screen at larger text scale', (t) async {
+    final fixture = await _open(
+      t,
+      viewport: const Size(320, 844),
+      textScale: 1.8,
+    );
+    await t.ensureVisible(_chooseList);
+    await t.tap(_chooseList);
+    await t.pumpAndSettle();
+    expect(_inlineLists, findsOneWidget);
+    final summary = find.byKey(const ValueKey('quick-preview-summary'));
+    expect(t.getSize(_inlineLists).width, lessThanOrEqualTo(t.getSize(summary).width));
+    expect(t.getRect(_inlineLists).right, closeTo(t.getRect(summary).right, .1));
+    expect(t.takeException(), isNull);
+    expect(fixture.library.edits, isEmpty);
   });
 
   testWidgets('unlisted preview uses the same labeled bookmark and circular heart', (t) async {

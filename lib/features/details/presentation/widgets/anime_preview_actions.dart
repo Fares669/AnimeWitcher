@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -295,23 +297,22 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
       english: 'Add to list',
       arabic: 'أضف لقائمة',
     );
+    final listLabel = category == null
+        ? addToList
+        : _menu.labelFor(context, category);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         DetailsHeroActionRow(
-          readablePrimaryLabels: [
-            addToList,
-            for (final category in LibraryCategory.primaryValues)
-              _menu.labelFor(context, category),
-          ],
+          // Unlike the multi-action Details toolbar, this dedicated preview
+          // need not reserve the width of every possible list label.
+          readablePrimaryLabels: [listLabel],
           children: [
             DetailsHeroPill(
               key: const ValueKey('anime-preview-choose-list'),
               readableLabel: true,
-              label: category == null
-                  ? addToList
-                  : _menu.labelFor(context, category),
+              label: listLabel,
               icon: category == null
                   ? Icons.bookmark_border_rounded
                   : _menu.iconFor(category),
@@ -413,6 +414,34 @@ class _InlinePreviewLists extends ConsumerWidget {
   ) onPick;
   static const _menu = DetailsLibraryMenuPresentation.anime;
 
+  double _panelWidth(BuildContext context, double available) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final titleStyle = Theme.of(context).textTheme.bodyMedium;
+    final labels = [
+      for (final category in LibraryCategory.assignmentValuesFor(item))
+        _menu.labelFor(context, category),
+      if (membership.category != null)
+        appText(context, english: 'Remove from list', arabic: 'إزالة من القائمة'),
+    ];
+    var longest = 0.0;
+    for (final label in labels) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: titleStyle),
+        textDirection: Directionality.of(context),
+        locale: Localizations.maybeLocaleOf(context),
+        textScaler: scaler,
+      )..layout();
+      longest = math.max(longest, painter.width);
+      painter.dispose();
+    }
+    // Reserve both icons, two 8px gaps and the 12px side insets. Keep the
+    // simple menu narrow at normal text sizes; larger labels can wrap or
+    // grow with accessibility scaling, never past the available viewport.
+    final desired = math.max(216.0, longest.ceilToDouble() + 88.0);
+    final scale = math.max(1.0, scaler.scale(14) / 14);
+    return math.min(available, math.min(desired, 245.0 * scale));
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(accountDataRevisionProvider);
@@ -423,19 +452,16 @@ class _InlinePreviewLists extends ConsumerWidget {
     );
     final active = currentOwner();
     final colors = Theme.of(context).colorScheme;
-    return Padding(
-      key: const ValueKey('anime-preview-inline-lists'),
-      padding: const EdgeInsets.only(top: 8),
-      child: Material(
-        color: colors.surfaceContainerHigh,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(
-            color: colors.outlineVariant.withValues(alpha: 0.4),
-          ),
+    final panel = Material(
+      color: colors.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: colors.outlineVariant.withValues(alpha: 0.4),
         ),
-        clipBehavior: Clip.antiAlias,
-        child: active
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: active
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -444,9 +470,10 @@ class _InlinePreviewLists extends ConsumerWidget {
                     ListTile(
                       dense: true,
                       minTileHeight: 44,
-                      visualDensity: VisualDensity.compact,
+                      visualDensity: VisualDensity.standard,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                       horizontalTitleGap: 8,
+                      minLeadingWidth: 24,
                       leading: Icon(_menu.iconFor(category)),
                       title: Text(_menu.labelFor(context, category)),
                       trailing: membership.category == category
@@ -465,9 +492,10 @@ class _InlinePreviewLists extends ConsumerWidget {
                     ListTile(
                       dense: true,
                       minTileHeight: 44,
-                      visualDensity: VisualDensity.compact,
+                      visualDensity: VisualDensity.standard,
                       contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                       horizontalTitleGap: 8,
+                      minLeadingWidth: 24,
                       leading: Icon(Icons.remove_circle_outline, color: colors.error),
                       title: Text(
                         appText(context, english: 'Remove from list', arabic: 'إزالة من القائمة'),
@@ -491,6 +519,18 @@ class _InlinePreviewLists extends ConsumerWidget {
                   arabic: 'تغيّر الحساب. أطوِ القائمة وافتحها مجددًا.',
                 )),
               ),
+    );
+    return Align(
+      alignment: AlignmentDirectional.topStart,
+      child: LayoutBuilder(
+        builder: (context, constraints) => SizedBox(
+          key: const ValueKey('anime-preview-inline-lists'),
+          width: _panelWidth(context, constraints.maxWidth),
+          child: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: panel,
+          ),
+        ),
       ),
     );
   }

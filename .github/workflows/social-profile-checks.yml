@@ -127,7 +127,7 @@ jobs:
       - name: Prepare dependencies and generated sources
         run: |
           sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core ffmpeg
           flutter pub get
           flutter gen-l10n
           dart run build_runner build
@@ -136,12 +136,23 @@ jobs:
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
+          AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
         run: |
-          mkdir -p "$AW_INSTANT_CAPTURE_DIR"
+          mkdir -p "$AW_INSTANT_CAPTURE_DIR" "$AW_INSTANT_VIDEO_DIR"
           mapfile -t captures < <(grep -rl --include='*_test.dart' 'AW_INSTANT_CAPTURE_DIR' test | sort)
           if (( ${#captures[@]} == 0 )); then echo 'No screenshot tests found'; exit 1; fi
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
+      - name: Compose actual captured interaction video
+        env:
+          AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
+          AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
+        run: |
+          set -euo pipefail
+          ffmpeg -hide_banner -loglevel error -framerate 30 -i "$AW_INSTANT_VIDEO_DIR/frame_%04d.png" -an -vf 'scale=trunc(iw/2)*2:trunc(ih/2)*2' -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p -movflags +faststart "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4"
+          ffprobe -v error -show_entries stream=codec_name,width,height,nb_frames -show_entries format=duration "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4"
+          ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
+          if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

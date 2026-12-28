@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -201,6 +202,76 @@ final class _GuestController extends AnimeWitcherAccountController {
       const AnimeWitcherAccountSnapshot();
 }
 
+// The optional recording uses an entirely synthetic signed-in owner so the
+// real compact controls can demonstrate list/favorite edits without touching
+// Firebase, the signed-in user's account, or persistent storage.
+final class _VideoAccount extends _GuestAccount {
+  _VideoAccount(super.storage, super.dio);
+
+  LibraryMembership membership = const (category: null, favorite: false);
+  final edits = <LibraryMembership>[];
+
+  @override
+  bool get isSignedIn => true;
+  @override
+  String get accountUid => 'instant-video-fixture-user';
+  @override
+  Object get animeLibrarySessionIdentity => 'instant-video-fixture-session';
+  @override
+  AnimeWitcherAccountSnapshot get snapshot =>
+      const AnimeWitcherAccountSnapshot(
+        profile: AnimeWitcherProfile(
+          documentId: 'instant-video-fixture-profile',
+          uid: 'instant-video-fixture-user',
+          userName: 'قارئ الأنمي',
+          signInMethod: AnimeWitcherSignInMethod.email,
+        ),
+      );
+
+  @override
+  LibraryMembership? peekAnimeLibraryMembership(String url) => membership;
+
+  @override
+  AnimeLibraryRead startAnimeLibraryRead(String url) {
+    final current = membership;
+    return (
+      category: Future.value((category: current.category)),
+      membership: Future.value(current),
+    );
+  }
+
+  @override
+  AnimePageRead? startAnimePageRead(String url) => null;
+
+  @override
+  Future<int?> loadAnimeUserRating(String animeId) async => null;
+}
+
+final class _VideoController extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      ref.read(animeWitcherAccountServiceProvider).snapshot;
+}
+
+final class _VideoLibrary extends _EmptyLibrary {
+  _VideoLibrary(this.account);
+  final _VideoAccount account;
+
+  @override
+  Future<void> editNativeAnimePreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    expect(isCurrent(), isTrue);
+    expect(item.url, _url);
+    expect(previous, account.membership);
+    account.membership = next;
+    account.edits.add(next);
+  }
+}
+
 final class _Manager extends ExtensionManager {
   _Manager(this.source);
   final AnimeWitcherProvider source;
@@ -346,10 +417,135 @@ Future<Finder> _showInfoCard(WidgetTester tester) async {
   return card;
 }
 
+/// Record each Flutter raster at a fixed engine timestep. Only genuine
+/// gesture/route frames enter the video; no tweened screenshots or mock UI.
+final class _VideoFrames {
+  _VideoFrames(this.tester, String path)
+    : directory = Directory(path)..createSync(recursive: true);
+
+  static const frameTime = Duration(microseconds: 33333);
+  static const pixelRatio = 1.5;
+  final WidgetTester tester;
+  final Directory directory;
+  final phases = <Map<String, Object>>[];
+  int frame = 0;
+
+  Duration get timestamp => frameTime * (frame + 1);
+
+  void mark(String label) => phases.add({'frame': frame, 'label': label});
+
+  Future<void> record(int count) async {
+    for (var index = 0; index < count; index++) {
+      await tester.pump(frameTime);
+      final boundary = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(_frame),
+      );
+      final filename = 'frame_${frame.toString().padLeft(4, '0')}.png';
+      final file = File('${directory.path}/$filename');
+      await tester.runAsync(() async {
+        final image = await boundary.toImage(pixelRatio: pixelRatio);
+        try {
+          final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+          await file.writeAsBytes(
+            png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+      frame++;
+    }
+  }
+
+  Future<void> awaitArtwork(String url) async {
+    final image = _decodedArtwork(url);
+    for (var attempt = 0; attempt < 60 && image.evaluate().isEmpty; attempt++) {
+      await record(1);
+    }
+    expect(image, findsWidgets, reason: 'Record real decoded banner art');
+    await record(10);
+  }
+
+  Future<void> longPress(Finder target) async {
+    final gesture = await tester.createGesture();
+    await gesture.down(tester.getCenter(target), timeStamp: timestamp);
+    // Eighteen frames contain the actual 500 ms long-press recognizer and
+    // the first few opening frames, while the synthetic finger is still down.
+    await record(18);
+    expect(CardFlight.isAnimating.value, isTrue);
+    expect(find.byKey(_previewMorph), findsOneWidget);
+    await gesture.up(timeStamp: timestamp);
+    await record(24);
+    final route = ModalRoute.of(tester.element(find.byKey(_preview)))!;
+    expect(CardFlight.isFlightRoute(route), isTrue);
+    expect(route.animation!.isCompleted, isTrue);
+  }
+
+  Future<void> revealInfo() async {
+    final target = find.byType(AnimeInformationSection);
+    // Use a real finger drag. Render each move and the resulting inertial
+    // settle. If the screen size needs it, animate an additional reveal
+    // through the existing scrollable rather than inserting a raster cut.
+    final gesture = await tester.createGesture();
+    await gesture.down(
+      Offset(_viewport.width / 2, _viewport.height * .76),
+      timeStamp: timestamp,
+    );
+    for (var i = 0; i < 10; i++) {
+      await gesture.moveBy(const Offset(0, -24), timeStamp: timestamp);
+      await record(1);
+    }
+    await gesture.up(timeStamp: timestamp);
+    await record(16);
+    if (target.evaluate().isEmpty) {
+      final second = await tester.createGesture();
+      await second.down(
+        Offset(_viewport.width / 2, _viewport.height * .76),
+        timeStamp: timestamp,
+      );
+      for (var i = 0; i < 6; i++) {
+        await second.moveBy(const Offset(0, -28), timeStamp: timestamp);
+        await record(1);
+      }
+      await second.up(timeStamp: timestamp);
+      await record(14);
+    }
+    expect(target, findsOneWidget);
+    final rect = tester.getRect(target);
+    if (rect.top < 0 || rect.bottom > _viewport.height) {
+      final reveal = Scrollable.ensureVisible(
+        tester.element(target),
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+      await record(15);
+      await reveal;
+    }
+    final bounds = tester.getRect(target);
+    expect(bounds.top, greaterThanOrEqualTo(0));
+    expect(bounds.bottom, lessThanOrEqualTo(_viewport.height + 1));
+  }
+
+  Future<void> finish() async {
+    await File('${directory.path}/phases.json').writeAsString(
+      const JsonEncoder.withIndent('  ').convert({
+        'fps': 30,
+        'frames': frame,
+        'seconds': frame / 30,
+        'logicalViewport': [_viewport.width, _viewport.height],
+        'capturePixelRatio': pixelRatio,
+        'phases': phases,
+      }),
+    );
+  }
+}
+
 typedef _Harness = ({
   ProviderContainer container,
   _HeldNative source,
   List<String> unexpectedRequests,
+  _VideoAccount? videoAccount,
 });
 
 Future<_Harness> _openShelf(
@@ -357,6 +553,7 @@ Future<_Harness> _openShelf(
   required bool warm,
   required String bannerFile,
   bool pendingWarmup = false,
+  bool signedInVideo = false,
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1;
@@ -401,20 +598,25 @@ Future<_Harness> _openShelf(
     warm: warm,
     pendingWarmup: pendingWarmup,
   );
-  final account = _GuestAccount(storage, dio);
+  final videoAccount = signedInVideo ? _VideoAccount(storage, dio) : null;
+  final account = videoAccount ?? _GuestAccount(storage, dio);
   final card = _card();
   final container = ProviderContainer(
     overrides: [
       storageServiceProvider.overrideWithValue(storage),
       dioClientProvider.overrideWithValue(dio),
       animeWitcherAccountServiceProvider.overrideWithValue(account),
-      animeWitcherAccountControllerProvider.overrideWith(_GuestController.new),
+      animeWitcherAccountControllerProvider.overrideWith(
+        signedInVideo ? _VideoController.new : _GuestController.new,
+      ),
       activeProviderProvider.overrideWithValue(source),
       extensionManagerProvider.overrideWith(() => _Manager(source)),
       downloadsProvider.overrideWith(_EmptyDownloads.new),
       watchHistoryProvider.overrideWith(_EmptyHistory.new),
       continueWatchingProvider.overrideWith(_EmptyContinue.new),
-      libraryProvider.overrideWith(_EmptyLibrary.new),
+      libraryProvider.overrideWith(
+        videoAccount == null ? _EmptyLibrary.new : () => _VideoLibrary(videoAccount),
+      ),
       logicalDownloadStoreV2Provider.overrideWithValue(
         InMemoryLogicalDownloadStoreV2(),
       ),
@@ -475,12 +677,15 @@ Future<_Harness> _openShelf(
     container: container,
     source: source,
     unexpectedRequests: unexpectedRequests,
+    videoAccount: videoAccount,
   );
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final capturePath = Platform.environment['AW_INSTANT_CAPTURE_DIR'];
+  final videoPath = Platform.environment['AW_INSTANT_VIDEO_DIR'];
+  final videoEnabled = videoPath != null && videoPath.isNotEmpty;
   late Directory artDirectory;
   late PathProviderPlatform originalPaths;
   late String bannerFile;
@@ -502,7 +707,7 @@ void main() {
     }
     final cached = await posterCacheManager.getFileFromCache(_banner);
     bannerFile = cached!.file.path.split(Platform.pathSeparator).last;
-    if (capturePath != null && capturePath.isNotEmpty) {
+    if ((capturePath != null && capturePath.isNotEmpty) || videoEnabled) {
       final fonts = FontLoader(AppTheme.appFontFamily);
       for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
         fonts.addFont(
@@ -762,4 +967,161 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'record actual compact preview, inline list and favorite, both CardFlight journeys and Details hydration',
+    (tester) async {
+      final fixture = await _openShelf(
+        tester,
+        warm: true,
+        bannerFile: bannerFile,
+        signedInVideo: true,
+      );
+      final account = fixture.videoAccount!;
+      final source = fixture.source;
+      final recorder = _VideoFrames(tester, videoPath!);
+      final card = find.byKey(_cardKey);
+      final summary = find.byKey(_previewSummary);
+      final chooseList = find.byKey(const ValueKey('anime-preview-choose-list'));
+      final favorite = find.byKey(const ValueKey('anime-preview-favorite'));
+      final lists = find.byKey(const ValueKey('anime-preview-inline-lists'));
+
+      recorder.mark('initial_shelf');
+      final origin = tester.getRect(card);
+      expect(_artwork(_banner), findsNothing);
+      expect(source.fullCalls, 0);
+      await recorder.record(24);
+
+      recorder.mark('long_press_expand');
+      await recorder.longPress(card);
+      await recorder.awaitArtwork(_banner);
+      expect(find.byType(DetailsScreen), findsNothing);
+      expect(source.fullCalls, 0);
+      final title = tester.widget<Text>(find.byKey(_previewTitle));
+      final synopsis = tester.widget<Text>(find.byKey(_previewSynopsis));
+      expect(title.maxLines, 1);
+      expect(synopsis.maxLines, lessThanOrEqualTo(3));
+      expect(find.byKey(const ValueKey('quick-preview-genres')), findsWidgets);
+      for (final removed in ['9.21', '9.12', '2009', 'مكتمل', 'مسلسل']) {
+        expect(
+          find.descendant(of: summary, matching: find.text(removed)),
+          findsNothing,
+        );
+      }
+      expect(chooseList.hitTestable(), findsOneWidget);
+      expect(favorite.hitTestable(), findsOneWidget);
+      recorder.mark('compact_preview');
+      await recorder.record(24);
+
+      recorder.mark('expand_standard_lists');
+      final pillWidth = tester.getRect(chooseList).width;
+      await tester.tap(chooseList);
+      await recorder.record(16);
+      expect(lists, findsOneWidget);
+      expect(tester.getRect(chooseList).width, closeTo(pillWidth, 1));
+      await recorder.record(26);
+
+      recorder.mark('select_watched');
+      final watched = find.descendant(
+        of: lists,
+        matching: find.text('تمت مشاهدته'),
+      );
+      expect(watched.hitTestable(), findsOneWidget);
+      await tester.tap(watched);
+      await recorder.record(24);
+      expect(account.membership.category, LibraryCategory.completed);
+      expect(account.membership.favorite, isFalse);
+      expect(account.edits, hasLength(1));
+      // The inline panel intentionally stays open so the checked state is
+      // visible; the same compact pill collapses it again.
+      expect(lists, findsOneWidget);
+      recorder.mark('collapse_standard_lists');
+      await tester.tap(chooseList);
+      await recorder.record(16);
+      expect(lists, findsNothing);
+
+      recorder.mark('toggle_favorite');
+      await tester.tap(favorite);
+      await recorder.record(24);
+      expect(account.membership.favorite, isTrue);
+      expect(account.membership.category, LibraryCategory.completed);
+      expect(account.edits, hasLength(2));
+      expect(fixture.unexpectedRequests, isEmpty);
+
+      recorder.mark('dismiss_preview_to_card');
+      final panel = tester.getRect(find.byKey(_preview));
+      final backdrop = Offset(panel.left / 2, panel.center.dy);
+      expect(panel.contains(backdrop), isFalse);
+      await tester.tapAt(backdrop);
+      await recorder.record(4);
+      expect(CardFlight.isAnimating.value, isTrue);
+      final morph = tester.getRect(find.byKey(_previewMorph));
+      expect(morph.width, greaterThan(origin.width));
+      expect(morph.width, lessThan(panel.width));
+      await recorder.record(32);
+      expect(find.byKey(_preview), findsNothing);
+      expect(card.hitTestable(), findsOneWidget);
+      expect(source.fullCalls, 0);
+
+      recorder.mark('long_press_again');
+      await recorder.longPress(card);
+      await recorder.awaitArtwork(_banner);
+      expect(
+        find.descendant(of: chooseList, matching: find.text('تمت مشاهدته')),
+        findsWidgets,
+      );
+      await recorder.record(20);
+
+      recorder.mark('tap_story_direct_details');
+      await tester.tap(find.byKey(_previewSynopsis));
+      await recorder.record(4);
+      final detail = find.byType(DetailsScreen, skipOffstage: false);
+      expect(detail, findsOneWidget);
+      expect(CardFlight.isFlightRoute(ModalRoute.of(tester.element(detail))), isTrue);
+      expect(CardFlight.isAnimating.value, isTrue);
+      await recorder.record(24);
+      expect(source.fullCalls, 1);
+      expect(source.full.isCompleted, isFalse);
+      expect(find.text('9.21'), findsWidgets);
+      expect(find.text('9.12'), findsWidgets);
+      expect(find.text(_story), findsWidgets);
+      await recorder.awaitArtwork(_banner);
+      recorder.mark('seeded_details');
+      await recorder.record(24);
+
+      recorder.mark('scroll_to_pending_metadata');
+      await recorder.revealInfo();
+      final info = find.byType(AnimeInformationSection);
+      expect(tester.widget<AnimeInformationSection>(info).isLoading, isTrue);
+      expect(find.byKey(const ValueKey('anime-info-loading-source')), findsOneWidget);
+      expect(find.descendant(of: info, matching: find.text('24 دقيقة')), findsOneWidget);
+      recorder.mark('metadata_skeleton');
+      await recorder.record(30);
+
+      recorder.mark('authoritative_metadata_arrives');
+      source.full.complete(_completeInfo());
+      await recorder.record(24);
+      expect(tester.widget<AnimeInformationSection>(info).isLoading, isFalse);
+      expect(find.byKey(const ValueKey('anime-info-loading-source')), findsNothing);
+      expect(find.descendant(of: info, matching: find.text('Bones')), findsOneWidget);
+      await recorder.record(24);
+
+      recorder.mark('back_flight_to_original_card');
+      await tester.binding.handlePopRoute();
+      await recorder.record(4);
+      expect(CardFlight.isAnimating.value, isTrue);
+      await recorder.record(24);
+      expect(find.byType(DetailsScreen), findsNothing);
+      expect(find.byKey(_preview), findsNothing);
+      expect(card.hitTestable(), findsOneWidget);
+      expect(CardFlight.isAnimating.value, isFalse);
+      recorder.mark('returned_shelf');
+      await recorder.record(18);
+      expect(tester.takeException(), isNull);
+      expect(account.edits, hasLength(2));
+      await recorder.finish();
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    skip: !videoEnabled,
+  );
 }
