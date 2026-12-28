@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/animewitcher_account_models.dart';
+import '../../../../core/account/animewitcher_account_service.dart';
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../../core/account/animewitcher_discussion_report.dart';
 import '../../../../core/services/notification_service.dart';
@@ -15,14 +18,27 @@ class AnimeWitcherDiscussionReportAction extends ConsumerStatefulWidget {
   const AnimeWitcherDiscussionReportAction({
     super.key,
     required this.comment,
+    this.useOverflowMenu = false,
   });
 
   final AnimeWitcherComment comment;
+
+  /// Preserves the familiar history-card ellipsis without exposing private
+  /// edit/delete actions on another person's profile.
+  final bool useOverflowMenu;
 
   @override
   ConsumerState<AnimeWitcherDiscussionReportAction> createState() =>
       _AnimeWitcherDiscussionReportActionState();
 }
+
+typedef _ReportMenuSelection = ({
+  String path,
+  String author,
+  AnimeWitcherAccountService service,
+  Object? session,
+  bool signedIn,
+});
 
 class _AnimeWitcherDiscussionReportActionState
     extends ConsumerState<AnimeWitcherDiscussionReportAction> {
@@ -84,6 +100,52 @@ class _AnimeWitcherDiscussionReportActionState
     final service = ref.watch(animeWitcherAccountServiceProvider);
     if (service.isSignedIn && service.ownsComment(comment)) {
       return const SizedBox.shrink();
+    }
+    if (widget.useOverflowMenu) {
+      return PopupMenuButton<_ReportMenuSelection>(
+        tooltip: appText(
+          context,
+          english: 'More actions',
+          arabic: 'المزيد من الخيارات',
+        ),
+        enabled: !_opening,
+        itemBuilder: (menuContext) => [
+          PopupMenuItem<_ReportMenuSelection>(
+            // Retain the target and session at menu-open time. The widget's
+            // onSelected may otherwise be replaced while the menu is visible.
+            value: (
+              path: comment.path,
+              author: comment.userId,
+              service: service,
+              session: service.animeLibrarySessionIdentity,
+              signedIn: service.isSignedIn,
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.flag_outlined, size: 20),
+                const SizedBox(width: 10),
+                Expanded(child: Text(_reportTitle(menuContext, comment))),
+              ],
+            ),
+          ),
+        ],
+        onSelected: (choice) {
+          if (!mounted ||
+              choice.path != widget.comment.path ||
+              choice.author != widget.comment.userId ||
+              !animeWitcherCanReportDiscussion(widget.comment)) {
+            return;
+          }
+          final active = ref.read(animeWitcherAccountServiceProvider);
+          if (!identical(active, choice.service) ||
+              active.animeLibrarySessionIdentity != choice.session ||
+              active.isSignedIn != choice.signedIn ||
+              active.ownsComment(widget.comment)) {
+            return;
+          }
+          unawaited(_open());
+        },
+      );
     }
     return IconButton(
       tooltip: _reportTitle(context, comment),

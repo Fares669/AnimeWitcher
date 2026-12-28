@@ -135,7 +135,7 @@ Future<_FixtureController> _openSettings(
   return account;
 }
 
-Future<void> _openTile(WidgetTester tester, String label) async {
+Future<Finder> _revealTile(WidgetTester tester, String label) async {
   final tile = _tile(label);
   await tester.scrollUntilVisible(
     tile,
@@ -144,6 +144,11 @@ Future<void> _openTile(WidgetTester tester, String label) async {
   );
   await Scrollable.ensureVisible(tester.element(tile), alignment: 0.5);
   await tester.pumpAndSettle();
+  return tile;
+}
+
+Future<void> _openTile(WidgetTester tester, String label) async {
+  final tile = await _revealTile(tester, label);
   await tester.tap(tile);
   await tester.pumpAndSettle();
 }
@@ -312,7 +317,24 @@ void main() {
       scaler: const TextScaler.linear(2),
     );
     expect(find.text('إعدادات الحساب'), findsOneWidget);
-    expect(_tile(_privacy).hitTestable(), findsOneWidget);
+    // Large text can legitimately push Privacy below the fold, particularly
+    // with the stock test font. Verify that real scrolling reveals it and
+    // that its full label and action remain usable.
+    final tile = await _revealTile(tester, _privacy);
+    expect(tile.hitTestable(), findsOneWidget);
+    final label = find.descendant(of: tile, matching: find.text(_privacy));
+    expect(label, findsOneWidget);
+    expect(
+      tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+      isFalse,
+    );
+    expect(tester.getRect(label).left, greaterThanOrEqualTo(0));
+    expect(tester.getRect(label).right, lessThanOrEqualTo(320));
+    if (configured) {
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      expect(find.byType(AnimeWitcherPrivacySettingsScreen), findsOneWidget);
+    }
     expect(tester.takeException(), isNull);
   });
 }

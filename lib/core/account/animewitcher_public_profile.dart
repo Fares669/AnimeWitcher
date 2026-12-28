@@ -116,11 +116,13 @@ class AnimeWitcherPublicActivityCursor {
   const AnimeWitcherPublicActivityCursor._(
     this._target,
     this._kind,
+    this._sort,
     this._boundary,
   );
 
   final String _target;
   final AnimeWitcherSocialKind _kind;
+  final AnimeWitcherCommentSort _sort;
   final FirestoreDocument _boundary;
 }
 

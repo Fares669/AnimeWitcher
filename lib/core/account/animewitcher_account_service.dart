@@ -319,12 +319,15 @@ class AnimeWitcherAccountService {
   Future<AnimeWitcherPublicActivityPage> loadPublicProfileActivity(
     String documentId, {
     required AnimeWitcherSocialKind kind,
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
     AnimeWitcherPublicActivityCursor? cursor,
   }) async {
     _checkPublicProfileId(documentId);
     if (cursor != null &&
-        (cursor._target != documentId || cursor._kind != kind)) {
-      throw ArgumentError('Activity cursor belongs to another section.');
+        (cursor._target != documentId ||
+            cursor._kind != kind ||
+            cursor._sort != sort)) {
+      throw ArgumentError('Activity cursor belongs to another query.');
     }
     final reviews = kind == AnimeWitcherSocialKind.reviews;
     final pageSize = reviews ? kAnimeWitcherReviewsPageSize : 20;
@@ -339,6 +342,8 @@ class AnimeWitcherAccountService {
         collectionId: kind.name,
         userId: documentId,
         idToken: token,
+        orderField: sort.orderField,
+        descending: sort.descending,
         startAfter: cursor?._boundary,
         limit: pageSize,
       );
@@ -385,6 +390,7 @@ class AnimeWitcherAccountService {
             : AnimeWitcherPublicActivityCursor._(
                 documentId,
                 kind,
+                sort,
                 rows.last,
               ),
         hasMore: rows.length == pageSize &&

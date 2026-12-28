@@ -14,6 +14,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_replies_screen.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_discussion_report_action.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -31,6 +32,7 @@ const _replyFlag = 'الإبلاغ عن رد';
 const _submit = 'إرسال البلاغ';
 const _cancel = 'إلغاء';
 const _offense = 'إساءة';
+const _more = 'المزيد من الخيارات';
 
 const _comment = AnimeWitcherComment(
   id: 'first',
@@ -156,6 +158,7 @@ Future<_Reports> _page(
   bool replies = false,
   bool signedIn = true,
   bool oceanCapture = false,
+  ValueNotifier<AnimeWitcherComment>? overflowPost,
 }) async {
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = const Size(390, 844);
@@ -183,7 +186,29 @@ Future<_Reports> _page(
         debugShowCheckedModeBanner: false,
         builder: (context, child) =>
             RepaintBoundary(key: _canvas, child: child!),
-        home: replies
+        home: overflowPost != null
+            ? Scaffold(
+                body: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ValueListenableBuilder<AnimeWitcherComment>(
+                        valueListenable: overflowPost,
+                        builder: (_, comment, _) =>
+                            AnimeWitcherDiscussionReportAction(
+                              comment: comment,
+                              useOverflowMenu: true,
+                            ),
+                      ),
+                      const AnimeWitcherDiscussionReportAction(
+                        comment: _ownReview,
+                        useOverflowMenu: true,
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            : replies
             ? const AnimeWitcherRepliesScreen(parentComment: _comment)
             : AnimeWitcherCommentsScreen(
                 target: AnimeWitcherCommentTarget(
@@ -292,6 +317,50 @@ void main() {
     await t.pumpAndSettle();
     expect(service.sent, isEmpty);
     service.notifications.clearToasts();
+  });
+
+  testWidgets('history overflow offers report only, then opens reason sheet', (
+    t,
+  ) async {
+    final post = ValueNotifier(_review);
+    addTearDown(post.dispose);
+    final service = await _page(t, overflowPost: post);
+    // Another user's history shares the owner-card icon but not its actions.
+    expect(find.byTooltip(_more), findsOneWidget);
+    await _open(t, _more);
+    expect(find.text(_reviewFlag), findsOneWidget);
+    expect(find.text('تعديل'), findsNothing);
+    expect(find.text('حذف'), findsNothing);
+    expect(find.text('منع الردود'), findsNothing);
+    expect(service.opened, isEmpty);
+    await t.tap(find.text(_reviewFlag));
+    await t.pumpAndSettle();
+    expect(service.opened, [_review.path]);
+    expect(find.text('حرق الأحداث'), findsOneWidget);
+    await t.tap(find.text(_cancel));
+    await t.pumpAndSettle();
+    expect(service.sent, isEmpty);
+  });
+
+  testWidgets('history overflow cannot act on a recycled row', (t) async {
+    final post = ValueNotifier(_review);
+    addTearDown(post.dispose);
+    final service = await _page(t, overflowPost: post);
+    await _open(t, _more);
+    post.value = _comment;
+    await t.pumpAndSettle();
+    // The old item still appears in the popup, but cannot act on the new row.
+    await t.tap(find.text(_reviewFlag));
+    await t.pumpAndSettle();
+    expect(service.opened, isEmpty);
+    expect(service.sent, isEmpty);
+    await _open(t, _more);
+    await t.tap(find.text(_commentFlag));
+    await t.pumpAndSettle();
+    expect(service.opened, [_comment.path]);
+    await t.tap(find.text(_cancel));
+    await t.pumpAndSettle();
+    expect(service.sent, isEmpty);
   });
 
   final captureDirectory = Platform.environment['AW_SOCIAL_CAPTURE_DIR'];

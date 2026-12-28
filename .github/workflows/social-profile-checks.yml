@@ -53,3 +53,28 @@ jobs:
             test/features/notifications test/features/more/presentation \
             test/shared/widgets/account_avatar_button_test.dart test/core/router \
             test/features/details/presentation/details_reviews_round3_test.dart
+  schedule-baseline:
+    # This diagnostic runs only for an expressly marked social-profile commit;
+    # it checks the identical pre-feature revision, not a changed schedule test.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[verify-schedule-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 213fc19cf6d36a7e188e3426203e43dd3bb5e299
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare baseline
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Reproduce schedule failure on unchanged base
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/more/presentation/native_schedule_revision_work_test.dart

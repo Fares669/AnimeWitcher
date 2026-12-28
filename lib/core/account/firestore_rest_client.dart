@@ -1232,18 +1232,27 @@ class FirestoreRestClient {
     required String collectionId,
     required String userId,
     required String? idToken,
+    String orderField = 'date',
+    bool descending = true,
     FirestoreDocument? startAfter,
     required int limit,
-  }) => _queryUserCollectionGroup(
-    collectionId: collectionId,
-    userId: userId,
-    idToken: idToken,
-    orderField: 'date',
-    descending: true,
-    fieldPaths: const ['published', 'user_id', 'date'],
-    startAfter: startAfter,
-    limit: limit,
-  );
+  }) {
+    // Only the three sort choices implemented by the original app. The
+    // sort boundary stays in the metadata projection, not the post body.
+    if (orderField != 'date' && !(orderField == 'likes' && descending)) {
+      throw ArgumentError.value(orderField, 'orderField');
+    }
+    return _queryUserCollectionGroup(
+      collectionId: collectionId,
+      userId: userId,
+      idToken: idToken,
+      orderField: orderField,
+      descending: descending,
+      fieldPaths: ['published', 'user_id', orderField],
+      startAfter: startAfter,
+      limit: limit,
+    );
+  }
 
   Map<String, dynamic> _profileCursor(
     FirestoreDocument cursor,

@@ -405,6 +405,9 @@ class _ProfileActivity extends StatelessWidget {
                 const SizedBox(width: 6),
                 Icon(
                   rtl ? Icons.chevron_left_rounded : Icons.chevron_right_rounded,
+                  // Material chevrons mirror themselves in RTL. We have
+                  // already chosen the physical direction, so do not flip it.
+                  textDirection: TextDirection.ltr,
                   color: colors.onSurfaceVariant,
                 ),
               ],
@@ -443,63 +446,114 @@ String _activityTitle(
     appText(context, english: 'Comments', arabic: 'التعليقات'),
 };
 
-class _PublicActivityScreen extends ConsumerWidget {
+class _PublicActivityScreen extends ConsumerStatefulWidget {
   const _PublicActivityScreen({required this.profileId, required this.kind});
 
   final String profileId;
   final AnimeWitcherSocialKind kind;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_PublicActivityScreen> createState() =>
+      _PublicActivityScreenState();
+}
+
+class _PublicActivityScreenState extends ConsumerState<_PublicActivityScreen> {
+  AnimeWitcherCommentSort _sort = AnimeWitcherCommentSort.newest;
+
+  void _changeSort(String selected) {
+    final next = AnimeWitcherCommentSort.fromNameOr(selected, _sort);
+    if (next == _sort) return;
+    // The page subtree is keyed by sort, so its cursor and any in-flight
+    // response are retired before the new ordering starts.
+    setState(() => _sort = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final viewer = ref.watch(
       animeWitcherAccountControllerProvider.select((value) {
         final profile = value.asData?.value.profile;
         return (profile?.uid, profile?.documentId, value.isLoading);
       }),
     );
+    final profileId = widget.profileId;
+    final kind = widget.kind;
+    final sort = _sort;
+    final isReviews = kind == AnimeWitcherSocialKind.reviews;
     return Scaffold(
-      appBar: AppPageAppBar.adaptive(
-        context,
+      extendBodyBehindAppBar: true,
+      appBar: AppPageAppBar(
         title: _activityTitle(context, kind),
+        onBack: () => Navigator.of(context).maybePop(),
+        actions: appleUsesPersistentLiquidGlassHeader
+            ? const <Widget>[]
+            : AnimeWitcherCommentSortControl.appBarActions(
+                tooltip: isReviews
+                    ? appText(context, english: 'Sort reviews', arabic: 'ترتيب المراجعات')
+                    : appText(context, english: 'Sort comments', arabic: 'ترتيب التعليقات'),
+                selectedValue: sort.name,
+                items: AnimeWitcherCommentSortControl.menuItems(
+                  english: appUsesEnglish(context),
+                ),
+                onSelected: _changeSort,
+              ),
       ),
       body: viewer.$3
           ? const Center(child: CircularProgressIndicator())
-          : SafeArea(
-              top: false,
-              bottom: false,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 780),
-                  child: _ProfilePages<AnimeWitcherComment, AnimeWitcherPublicActivityCursor>(
-                    key: ValueKey((profileId, kind, viewer)),
-                    fetch: (cursor) async {
-                      final page = await ref.read(animeWitcherAccountServiceProvider)
-                          .loadPublicProfileActivity(profileId, kind: kind, cursor: cursor);
-                      return (
-                        items: page.items.where((item) => item.published).toList(growable: false),
-                        cursor: page.cursor,
-                        hasMore: page.hasMore,
-                      );
-                    },
-                    identity: (item) => item.path,
-                    builder: (context, page) => MouseDragRefreshIndicator(
+          : Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: _ProfilePages<AnimeWitcherComment, AnimeWitcherPublicActivityCursor>(
+                  key: ValueKey((profileId, kind, viewer, sort)),
+                  fetch: (cursor) async {
+                    final page = await ref.read(animeWitcherAccountServiceProvider)
+                        .loadPublicProfileActivity(
+                          profileId,
+                          kind: kind,
+                          sort: sort,
+                          cursor: cursor,
+                        );
+                    return (
+                      items: page.items.where((item) => item.published).toList(growable: false),
+                      cursor: page.cursor,
+                      hasMore: page.hasMore,
+                    );
+                  },
+                  identity: (item) => item.path,
+                  builder: (context, page) {
+                    final topInset = appPageHeaderContentTopInset(context);
+                    if (page.loading && page.items.isEmpty) {
+                      return CommentListSkeleton(topInset: topInset, mine: true);
+                    }
+                    return MouseDragRefreshIndicator(
                       onRefresh: page.refresh,
-                      child: ListView.builder(
+                      child: ListView.separated(
                         physics: const AlwaysScrollableScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(
-                          16, 12, 16, 20 + MediaQuery.paddingOf(context).bottom,
-                        ),
+                        padding: EdgeInsets.fromLTRB(12, topInset + 12, 12, 28),
                         itemCount: page.items.length + 1,
+                        separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
                           if (index < page.items.length) {
                             final comment = page.items[index];
-                            return Padding(
+                            return AnimeWitcherAccountActivityCard(
                               key: ValueKey(comment.path),
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: _ProfilePost(comment: comment),
+                              comment: comment,
+                              isReviews: isReviews,
+                              hideSpoilers: true,
+                              menu: AnimeWitcherDiscussionReportAction(
+                                comment: comment,
+                                useOverflowMenu: true,
+                              ),
+                              // This feed was opened from the same author's
+                              // profile. Avatar tap returns there directly.
+                              onViewProfile: comment.userId == profileId
+                                  ? () => Navigator.of(context).maybePop()
+                                  : null,
                             );
                           }
-                          if (page.loading) return const _ProfileProgress();
+                          if (page.loading) {
+                            return const CommentListSkeleton.footer(mine: true);
+                          }
                           if (page.isPrivate) {
                             return _ProfileMessage(
                               icon: Icons.lock_outline_rounded,
@@ -531,7 +585,7 @@ class _PublicActivityScreen extends ConsumerWidget {
                           if (page.items.isEmpty) {
                             return _ProfileMessage(
                               icon: Icons.forum_outlined,
-                              title: kind == AnimeWitcherSocialKind.reviews
+                              title: isReviews
                                   ? appText(
                                       context,
                                       english: 'No published reviews',
@@ -547,109 +601,11 @@ class _PublicActivityScreen extends ConsumerWidget {
                           return const SizedBox.shrink();
                         },
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
-    );
-  }
-}
-
-class _ProfilePost extends StatefulWidget {
-  const _ProfilePost({required this.comment});
-
-  final AnimeWitcherComment comment;
-
-  @override
-  State<_ProfilePost> createState() => _ProfilePostState();
-}
-
-class _ProfilePostState extends State<_ProfilePost> {
-  bool revealed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final comment = widget.comment;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final animeId = comment.animeId?.trim() ?? '';
-    final mangaId = comment.mangaId?.trim() ?? '';
-    final time = formatRelativeTime(comment.date, english: appUsesEnglish(context));
-
-    return _ProfileSurface(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    time,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                AnimeWitcherDiscussionReportAction(comment: comment),
-              ],
-            ),
-            if (comment.spoiler && !revealed)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.visibility_outlined),
-                  onPressed: () => setState(() => revealed = true),
-                  label: Text(
-                    appText(context, english: 'Reveal spoiler', arabic: 'إظهار الحرق'),
-                  ),
-                ),
-              )
-            else
-              SelectableText(comment.text),
-            const SizedBox(height: 4),
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: 8,
-              children: [
-                if (mangaId.isNotEmpty)
-                  MangaCommentTag(id: mangaId, name: comment.mangaName)
-                else if (animeId.isNotEmpty)
-                  CommentContextTag(
-                    Icons.movie_outlined,
-                    animeId,
-                    onTap: () => unawaited(
-                      MultimediaItem(
-                        title: animeId,
-                        url: AnimeWitcherSyncIds.mainUrl(animeId),
-                        posterUrl: '',
-                        contentType: MultimediaContentType.anime,
-                        provider: animeWitcherNativeProviderId,
-                      ).openCatalogDetails(context),
-                    ),
-                  ),
-                TextButton.icon(
-                  icon: const Icon(Icons.chat_bubble_outline_rounded, size: 17),
-                  onPressed: () => unawaited(
-                    AnimeWitcherRepliesScreen.open(context, comment),
-                  ),
-                  label: Text(
-                    comment.replies > 0
-                        ? appText(
-                            context,
-                            english: 'Replies (${comment.replies})',
-                            arabic: 'الردود (${comment.replies})',
-                          )
-                        : appText(context, english: 'Replies', arabic: 'الردود'),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

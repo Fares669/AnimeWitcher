@@ -370,10 +370,32 @@ void main() {
   ) async {
     await _open(t, size: _wide);
     expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
-    await t.tap(find.text('المظهر واللغة').hitTestable());
+    final sidebarList = find.descendant(
+      of: find.byType(MoreSidebarShell),
+      matching: find.byType(ListView),
+    ).first;
+    final sidebarScroll = find.descendant(
+      of: sidebarList,
+      matching: find.byType(Scrollable),
+    ).first;
+    final appearance = find.descendant(
+      of: sidebarList,
+      matching: find.text('المظهر واللغة'),
+    );
+    await t.scrollUntilVisible(
+      appearance,
+      180,
+      scrollable: sidebarScroll,
+    );
+    await t.pumpAndSettle();
+    expect(appearance.hitTestable(), findsOneWidget);
+    await t.tap(appearance.hitTestable());
     await t.pumpAndSettle();
     expect(find.byType(AnimeWitcherProfileScreen), findsNothing);
-    await t.tap(find.byType(MoreSidebarHeader));
+    t.state<ScrollableState>(sidebarScroll).position.jumpTo(0);
+    await t.pumpAndSettle();
+    expect(find.byType(MoreSidebarHeader).hitTestable(), findsOneWidget);
+    await t.tap(find.byType(MoreSidebarHeader).hitTestable());
     await t.pumpAndSettle();
     expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
     expect(find.byType(AnimeWitcherAccountSettingsScreen), findsNothing);

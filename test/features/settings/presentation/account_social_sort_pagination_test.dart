@@ -12,9 +12,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/features/comments/presentation/animewitcher_my_comments_screen.dart';
 import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
-import 'package:animewitcher/features/settings/presentation/account_screen.dart';
-import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
-import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
+import 'package:animewitcher/features/more/presentation/more_screen.dart';
+import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 import 'package:flutter/material.dart';
@@ -61,6 +60,13 @@ class _Account extends AnimeWitcherAccountService {
 
   @override
   bool get isSignedIn => true;
+
+  @override
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async =>
+      AnimeWitcherPublicProfile(
+        documentId: documentId,
+        userName: _account.profile!.userName,
+      );
 
   @override
   Future<AnimeWitcherCommentPage> loadMyComments({
@@ -322,7 +328,7 @@ Future<void> _paint(WidgetTester t) async {
   await t.pump();
 }
 
-Future<void> _openFromSettings(
+Future<void> _openFromProfile(
   WidgetTester t,
   _Account service,
   MemoryStorageService store,
@@ -362,28 +368,23 @@ Future<void> _openFromSettings(
               .copyWith(textScaler: const TextScaler.linear(2)),
           child: child!,
         ),
-        home: const SettingsScreen(),
+        home: const MoreScreen(),
       ),
     ),
   );
   await t.pumpAndSettle();
 
-  final account = find.byKey(const ValueKey('settings-witcher-account'));
-  if (account.evaluate().isEmpty) {
-    await t.scrollUntilVisible(
-      account,
-      240,
-      scrollable: find.byType(Scrollable),
-    );
-  }
-  await Scrollable.ensureVisible(t.element(account), alignment: 0.5);
-  await t.pumpAndSettle();
+  // More's account identity opens the same entry used by the app's sidebar.
+  // Settings now intentionally opens a separate private management page.
+  final account = find.text(_account.profile!.userName!);
+  expect(account.hitTestable(), findsOneWidget);
   await t.tap(account.hitTestable());
   await t.pumpAndSettle();
-  expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+  final profile = find.byType(AnimeWitcherProfileScreen);
+  expect(profile, findsOneWidget);
   expect(find.byType(AccountNotificationsButton), findsOneWidget);
 
-  final tile = find.widgetWithText(SettingsTile, switch ((
+  final title = switch ((
     locale.languageCode == 'en',
     reviews,
   )) {
@@ -391,10 +392,25 @@ Future<void> _openFromSettings(
     (true, false) => 'My comments',
     (false, true) => 'مراجعاتي',
     (false, false) => 'تعليقاتي',
-  });
+  };
+  final tile = find.byKey(
+    ValueKey(reviews ? 'profile-reviews' : 'profile-comments'),
+  );
+  if (tile.evaluate().isEmpty || tile.hitTestable().evaluate().isEmpty) {
+    await t.scrollUntilVisible(
+      tile,
+      225,
+      scrollable: find.descendant(
+        of: profile,
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+  }
   await Scrollable.ensureVisible(t.element(tile), alignment: 0.5);
   await t.pumpAndSettle();
-  expect(t.widget<SettingsTile>(tile).onTap, isNotNull);
+  expect(find.text(title).hitTestable(), findsOneWidget);
+  expect(t.widget<ListTile>(tile).onTap, isNotNull);
+  expect(tile.hitTestable(), findsOneWidget);
   await t.tap(tile.hitTestable());
   await t.pumpAndSettle();
   expect(t.widget<AnimeWitcherMyCommentsScreen>(_mine).isReviews, reviews);
@@ -472,7 +488,7 @@ void main() {
           ? (target, null, null, true)
           : (target, changed, true, null);
       try {
-        await _openFromSettings(
+        await _openFromProfile(
           t,
           service,
           store,
@@ -622,7 +638,7 @@ void main() {
         const sortRead = (false, _oldest, null, 20);
         const target = 'anime_list/fixture/comments/row-0';
         try {
-          await _openFromSettings(
+          await _openFromProfile(
             t,
             service,
             store,
@@ -745,7 +761,7 @@ void main() {
         const redundant = 'تعديل مكرر غير مقصود';
 
         try {
-          await _openFromSettings(
+          await _openFromProfile(
             t,
             service,
             store,
@@ -923,7 +939,7 @@ void main() {
       (t) async {
         final store = MemoryStorageService();
         final service = _Account(store);
-        await _openFromSettings(
+        await _openFromProfile(
           t,
           service,
           store,

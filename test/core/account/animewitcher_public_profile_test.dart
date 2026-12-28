@@ -393,6 +393,87 @@ void main() {
     expect(requests.map((r) => r.method), ['GET', 'POST', 'GET']);
   });
 
+  test('visitor sort choices preserve private projections and cursor order', () async {
+    respond = (request) {
+      if (request.method == 'GET') {
+        return _doc('users/visitor', {
+          'settings': {'show_reviews_to_users': true},
+        });
+      }
+      final query = request.data['structuredQuery'] as Map;
+      if (query.containsKey('startAt')) return <dynamic>[];
+      return [
+        for (var index = 0; index < 10; index++)
+          {
+            'document': _doc('anime_list/show/reviews/r$index', {
+              'published': false,
+              'user_id': 'visitor',
+              'date': _date,
+              'likes': 100 - index,
+            }),
+          },
+      ];
+    };
+    for (final sort in AnimeWitcherCommentSort.values) {
+      final page = await service.loadPublicProfileActivity(
+        'visitor',
+        kind: AnimeWitcherSocialKind.reviews,
+        sort: sort,
+      );
+      final query = requests.last.data['structuredQuery'] as Map;
+      final direction = sort.descending ? 'DESCENDING' : 'ASCENDING';
+      expect(query['select']['fields'], [
+        {'fieldPath': 'published'},
+        {'fieldPath': 'user_id'},
+        {'fieldPath': sort.orderField},
+      ]);
+      expect(query['orderBy'], [
+        {
+          'field': {'fieldPath': sort.orderField},
+          'direction': direction,
+        },
+        {
+          'field': {'fieldPath': '__name__'},
+          'direction': direction,
+        },
+      ]);
+      expect(page.items, isEmpty);
+      expect(page.hasMore, isTrue);
+
+      final otherSort = sort == AnimeWitcherCommentSort.oldest
+          ? AnimeWitcherCommentSort.newest
+          : AnimeWitcherCommentSort.oldest;
+      final count = requests.length;
+      await expectLater(
+        service.loadPublicProfileActivity(
+          'visitor',
+          kind: AnimeWitcherSocialKind.reviews,
+          sort: otherSort,
+          cursor: page.cursor,
+        ),
+        throwsArgumentError,
+      );
+      expect(requests.length, count);
+
+      final next = await service.loadPublicProfileActivity(
+        'visitor',
+        kind: AnimeWitcherSocialKind.reviews,
+        sort: sort,
+        cursor: page.cursor,
+      );
+      final nextQuery = requests.last.data['structuredQuery'] as Map;
+      expect(nextQuery['startAt'], {
+        'values': [
+          FirestoreValueCodec.encode(sort.orderField == 'likes' ? 91 : _date),
+          {'referenceValue': '${_root}anime_list/show/reviews/r9'},
+        ],
+        'before': false,
+      });
+      expect(next.hasMore, isFalse);
+    }
+    expect(requests.where((r) => r.path.endsWith(':batchGet')), isEmpty);
+  });
+
   test('owner can see all sections but stale requests cannot cross sign-out', () async {
     await restoreOwner();
     expect(service.ownsProfileDocument('owner'), isTrue);

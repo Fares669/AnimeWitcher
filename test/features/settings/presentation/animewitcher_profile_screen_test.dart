@@ -12,6 +12,9 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/avatar_image.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_account_activity_card.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_comment_sort_control.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -61,6 +64,7 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
   final queries = <String>[];
   final favoriteQueries = <FirestoreDocument?>[];
   final activityQueries = <AnimeWitcherSocialKind>[];
+  final activitySorts = <AnimeWitcherCommentSort>[];
   bool shared = false;
   bool missing = false;
   bool fixtureArtwork = false;
@@ -143,35 +147,83 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
   Future<AnimeWitcherPublicActivityPage> loadPublicProfileActivity(
     String documentId, {
     required AnimeWitcherSocialKind kind,
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
     AnimeWitcherPublicActivityCursor? cursor,
   }) async {
     activityQueries.add(kind);
+    activitySorts.add(sort);
     if (activityOverride case final read?) return read();
+    final isReviews = kind == AnimeWitcherSocialKind.reviews;
+    final items = [
+      AnimeWitcherComment(
+        id: 'public-post',
+        path: 'anime_list/Sousou no Frieren/${kind.name}/public-post',
+        text: 'الكتابة ممتازة، وأحببت كيف تطورت الشخصيات من البداية.',
+        userId: documentId,
+        userName: 'نـيزوكو',
+        userPhotoUrl: fixtureArtwork ? _avatarUrl : null,
+        animeId: 'Sousou no Frieren',
+        likes: 11,
+        replies: 2,
+        spoiler: !isReviews,
+        date: DateTime(2026, 11, 19),
+      ),
+      AnimeWitcherComment(
+        id: 'public-post-2',
+        path: 'anime_list/Vinland Saga/${kind.name}/public-post-2',
+        text: isReviews
+            ? 'عمل يستحق وقتك. أعجبني التوازن بين الصراع والشخصيات.'
+            : 'من أجمل أعمال هذا الموسم بالنسبة لي ❤️',
+        userId: documentId,
+        userName: 'نـيزوكو',
+        userPhotoUrl: fixtureArtwork ? _avatarUrl : null,
+        animeId: 'Vinland Saga',
+        likes: 5,
+        replies: 1,
+        spoiler: false,
+        repliesClosed: !isReviews,
+        date: DateTime(2026, 10, 21),
+      ),
+      AnimeWitcherComment(
+        id: 'public-post-3',
+        path: isReviews
+            ? 'anime_list/Violet Evergarden/reviews/public-post-3'
+            : 'manga_list/fixture-manga/comments/public-post-3',
+        text: isReviews
+            ? 'الإخراج جميل، والتفاصيل الصغيرة صنعت تجربة مميزة.'
+            : 'الرسم والتفاصيل رائعة، متحمسة للفصل القادم.',
+        userId: documentId,
+        userName: 'نـيزوكو',
+        userPhotoUrl: fixtureArtwork ? _avatarUrl : null,
+        animeId: isReviews ? 'Violet Evergarden' : null,
+        mangaId: isReviews ? null : 'fixture-manga',
+        mangaName: isReviews ? null : 'One Piece',
+        likes: 4,
+        replies: 0,
+        spoiler: false,
+        date: DateTime(2026, 9, 2),
+      ),
+      const AnimeWitcherComment(
+        id: 'pending-post',
+        path: 'anime_list/fictional-show/comments/pending-post',
+        text: 'pending-private-body',
+        userId: _visitor,
+        userName: 'Pending',
+        likes: 0,
+        replies: 0,
+        spoiler: false,
+        published: false,
+      ),
+    ];
+    if (sort == AnimeWitcherCommentSort.oldest) {
+      return AnimeWitcherPublicActivityPage(
+        items: items.reversed.toList(),
+        cursor: null,
+        hasMore: false,
+      );
+    }
     return AnimeWitcherPublicActivityPage(
-      items: [
-        AnimeWitcherComment(
-          id: 'public-post',
-          path: 'anime_list/fictional-show/${kind.name}/public-post',
-          text: 'الكتابة ممتازة، وأحببت كيف تطورت الشخصيات من البداية.',
-          userId: documentId,
-          userName: 'نـيزوكو',
-          likes: 11,
-          replies: 2,
-          spoiler: kind == AnimeWitcherSocialKind.comments,
-          date: DateTime(2026, 11, 19),
-        ),
-        const AnimeWitcherComment(
-          id: 'pending-post',
-          path: 'anime_list/fictional-show/comments/pending-post',
-          text: 'pending-private-body',
-          userId: _visitor,
-          userName: 'Pending',
-          likes: 0,
-          replies: 0,
-          spoiler: false,
-          published: false,
-        ),
-      ],
+      items: items,
       cursor: null,
       hasMore: false,
     );
@@ -283,14 +335,53 @@ void main() {
     await tester.ensureVisible(comments);
     await tester.pumpAndSettle();
     expect(comments.hitTestable(), findsOneWidget);
+    for (final kind in ['comments', 'reviews']) {
+      final tile = find.byKey(ValueKey('profile-$kind'));
+      final arrow = find.descendant(
+        of: tile,
+        matching: find.byIcon(Icons.chevron_left_rounded),
+      );
+      expect(tester.widget<Icon>(arrow).textDirection, TextDirection.ltr);
+    }
     await tester.tap(comments);
     await tester.pumpAndSettle();
     expect(service.activityQueries, [AnimeWitcherSocialKind.comments]);
+    final cards = find.byType(AnimeWitcherAccountActivityCard);
+    expect(cards, findsNWidgets(3));
+    expect(find.text('Sousou no Frieren'), findsOneWidget);
+    expect(find.text('الردود متوقفة'), findsOneWidget);
+    final more = find.byTooltip('المزيد من الخيارات').hitTestable().first;
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('الإبلاغ عن تعليق'), findsOneWidget);
+    expect(find.text('تعديل'), findsNothing);
+    expect(find.text('حذف'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(find.textContaining('تطورت الشخصيات'), findsNothing);
     expect(find.text('pending-private-body'), findsNothing);
     await tester.tap(find.text('إظهار الحرق'));
     await tester.pumpAndSettle();
     expect(find.textContaining('تطورت الشخصيات'), findsOneWidget);
+
+    await tester.tap(find.byKey(kAnimeWitcherCommentSortControlKey).hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('الأقدم').hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(service.activitySorts, [
+      AnimeWitcherCommentSort.newest,
+      AnimeWitcherCommentSort.oldest,
+    ]);
+    expect(
+      tester.widget<AnimeWitcherAccountActivityCard>(cards.first).comment.id,
+      'public-post-3',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('animewitcher-profile-link')).hitTestable().first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
+    expect(cards, findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -429,6 +520,24 @@ void main() {
       ..shared = true;
     await _mount(tester, shared, profileId: _visitor);
     await _settleImages(tester);
+    // Seed the app's actual avatar provider cache from the synthetic PNG.
+    // The production card still uses avatarImage; no network is involved.
+    final context = tester.element(find.byType(AnimeWitcherProfileScreen));
+    final provider = avatarImage(context, _avatarUrl, radius: 20)!;
+    final key = await provider.obtainKey(createLocalImageConfiguration(context));
+    final avatar = (await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(art['/avatar.png']!);
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    }))!;
+    imageCache.putIfAbsent(
+      key,
+      () => OneFrameImageStreamCompleter(Future.value(ImageInfo(image: avatar))),
+    );
+    await tester.pumpAndSettle();
     final comments = find.byKey(const ValueKey('profile-comments'));
     final reviews = find.byKey(const ValueKey('profile-reviews'));
     await tester.ensureVisible(comments);
@@ -442,6 +551,13 @@ void main() {
     await tester.tap(reviews);
     await tester.pumpAndSettle();
     await _capture(tester, directory, '04-public-profile-reviews.png');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
+    await tester.tap(comments.hitTestable());
+    await tester.pumpAndSettle();
+    await _capture(tester, directory, '06-public-profile-comments.png');
     expect(tester.takeException(), isNull);
   }, skip: capturePath == null);
 }

@@ -12,6 +12,7 @@ class AnimeWitcherProfileLink extends StatelessWidget {
     required this.profileId,
     required this.child,
     this.enabled = true,
+    this.onOpen,
   });
 
   /// The author's native Firestore document ID, never an inferred name,
@@ -19,6 +20,7 @@ class AnimeWitcherProfileLink extends StatelessWidget {
   final String? profileId;
   final Widget child;
   final bool enabled;
+  final VoidCallback? onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -54,7 +56,7 @@ class AnimeWitcherProfileLink extends StatelessWidget {
                   child: InkWell(
                     key: const ValueKey('animewitcher-profile-link'),
                     customBorder: const CircleBorder(),
-                    onTap: () {
+                    onTap: onOpen ?? () {
                       Navigator.of(context, rootNavigator: true).push<void>(
                         MaterialPageRoute<void>(
                           builder: (_) =>
