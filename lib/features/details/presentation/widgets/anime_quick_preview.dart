@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/account_providers.dart';
-import '../../../../core/account/animewitcher_comment_models.dart';
+import '../../../../core/account/animewitcher_sync_ids.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/router/app_router.dart';
 import '../../../../core/extensions/native_provider_resolution.dart';
@@ -20,41 +20,12 @@ import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/interface_effects_scope.dart';
 import '../../../../shared/widgets/poster_plate.dart';
-import '../details_ratings.dart';
 import 'anime_preview_actions.dart';
-import 'details_ratings_row.dart';
 
 /// Native anime and movies only. Do not reinterpret another provider's URL
 /// or an arbitrary title as a native Firestore document.
-bool canOpenAnimeQuickPreview(MultimediaItem item) {
-  if (!isAnimeWitcherCommentItem(item) ||
-      const {'Local', 'Remote'}.contains(item.provider?.trim()) ||
-      !const {
-        MultimediaContentType.anime,
-        MultimediaContentType.series,
-        MultimediaContentType.movie,
-      }.contains(item.contentType)) {
-    return false;
-  }
-  final uri = Uri.tryParse(item.url);
-  if (uri == null ||
-      !const {'https', 'http'}.contains(uri.scheme) ||
-      !const {'animewitcher.com', 'www.animewitcher.com'}.contains(uri.host) ||
-      uri.userInfo.isNotEmpty) {
-    return false;
-  }
-  try {
-    final parts = uri.pathSegments;
-    if (parts.length != 2 || parts.first != 'watch') return false;
-    final id = parts.last;
-    return id.trim().isNotEmpty &&
-        id != '.' &&
-        id != '..' &&
-        !RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id);
-  } on FormatException {
-    return false;
-  }
-}
+bool canOpenAnimeQuickPreview(MultimediaItem item) =>
+    AnimeWitcherSyncIds.nativePreviewAnimeId(item) != null;
 
 /// On-demand preview metadata. The native provider shares its already warmed
 /// projection with Details; no catalogue card watches this provider.
@@ -330,8 +301,8 @@ class _PreviewSummary extends StatelessWidget {
     final overlap = MediaQuery.textScalerOf(context).scale(18) > 27
         ? 12.0
         : 24.0;
-    final compact = bannerHeight < 130;
-    final titleStyle = theme.textTheme.headlineSmall?.copyWith(
+    final titleStyle = theme.textTheme.titleMedium?.copyWith(
+      fontSize: 17,
       fontWeight: FontWeight.w800,
       color: colors.onSurface,
       height: 1.2,
@@ -339,6 +310,9 @@ class _PreviewSummary extends StatelessWidget {
 
     return Material(
       color: surface,
+      // The gradient must end at the actual painted Material color, not
+      // a version silently tinted by elevation in another app theme.
+      surfaceTintColor: Colors.transparent,
       elevation: 8,
       shadowColor: Colors.black54,
       shape: RoundedRectangleBorder(
@@ -359,28 +333,34 @@ class _PreviewSummary extends StatelessWidget {
                 key: const ValueKey('quick-preview-artwork'),
                 width: width,
                 height: bannerHeight,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _PreviewArtwork(item: item, width: width),
-                    IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            stops: const [0.0, 0.48, 0.78, 1.0],
-                            colors: [
-                              Colors.transparent,
-                              surface.withValues(alpha: 0),
-                              surface.withValues(alpha: 0.46),
-                              surface,
-                            ],
-                          ),
-                        ),
+                child: _PreviewArtwork(item: item, width: width),
+              ),
+              // End fully opaque before the image ends, then paint across
+              // its bottom edge. This removes even a fractional-pixel seam
+              // between a decoded image layer and the card body.
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: bannerHeight + 2,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.38, 0.60, 0.77, 0.93, 1.0],
+                        colors: [
+                          surface.withValues(alpha: 0),
+                          surface.withValues(alpha: 0),
+                          surface.withValues(alpha: 0.28),
+                          surface.withValues(alpha: 0.65),
+                          surface,
+                          surface,
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
               ),
               Padding(
@@ -400,26 +380,24 @@ class _PreviewSummary extends StatelessWidget {
                         title,
                         key: const ValueKey('quick-preview-title'),
                         style: titleStyle,
-                        maxLines: 3,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    _PreviewMetadata(item: item),
+                    const SizedBox(height: 8),
                     if (story.isNotEmpty) ...[
-                      const SizedBox(height: 10),
                       Text(
                         story,
                         key: const ValueKey('quick-preview-synopsis'),
-                        maxLines: compact ? 3 : 4,
+                        maxLines: 5,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          height: 1.5,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 12,
+                          height: 1.45,
                           color: colors.onSurfaceVariant,
                         ),
                       ),
                     ] else ...[
-                      const SizedBox(height: 10),
                       Text(
                         loading
                             ? appText(
@@ -437,6 +415,7 @@ class _PreviewSummary extends StatelessWidget {
                         ),
                       ),
                     ],
+                    _PreviewGenres(item: item),
                     if (loading) ...[
                       const SizedBox(height: 8),
                       const LinearProgressIndicator(minHeight: 2),
@@ -463,8 +442,10 @@ String _previewSynopsis(MultimediaItem item) {
   return text;
 }
 
-class _PreviewMetadata extends StatelessWidget {
-  const _PreviewMetadata({required this.item});
+/// Quick preview shows genres only. Full Details keeps the complete metadata,
+/// ratings, airing status, type, release date and age classification.
+class _PreviewGenres extends StatelessWidget {
+  const _PreviewGenres({required this.item});
 
   final MultimediaItem item;
 
@@ -472,25 +453,6 @@ class _PreviewMetadata extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final english = appUsesEnglish(context);
-    final fields = item.syncData ?? const <String, String>{};
-    final kind = fields['awType']?.trim().isNotEmpty == true
-        ? fields['awType']
-        : catalogTypeLabel(item);
-    final age = fields['awAge']?.trim().isNotEmpty == true
-        ? fields['awAge']
-        : item.contentRating;
-    final state = fields['awState'];
-    final year = item.year;
-    final labels = <String>[
-      if (kind != null && kind.isNotEmpty)
-        english ? catalogEnglishLabel('types', kind) : kind,
-      if (year != null && year > 0) '$year',
-      if (state != null && state.trim().isNotEmpty)
-        english ? catalogEnglishLabel('statuses', state) : state,
-      if (age != null && age.isNotEmpty)
-        english ? catalogEnglishLabel('ageRatings', age) : age,
-    ];
-    final ratings = AnimeDetailsRatings.fromItem(item);
     final genres = (item.tags ?? const <String>[])
         .map((tag) => tag.trim())
         .where((tag) => tag.isNotEmpty)
@@ -498,53 +460,21 @@ class _PreviewMetadata extends StatelessWidget {
         .take(3)
         .map((tag) => english ? catalogEnglishLabel('genres', tag) : tag)
         .join('  •  ');
-
-    if (labels.isEmpty && !ratings.hasSummary && genres.isEmpty) {
-      return const SizedBox.shrink();
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 9,
-          runSpacing: 6,
-          children: [
-            if (ratings.hasSummary) DetailsRatingsSummary(ratings: ratings),
-            for (final label in labels)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text(
-                    label,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-          ],
+    if (genres.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        genres,
+        key: const ValueKey('quick-preview-genres'),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.bodySmall?.copyWith(
+          fontSize: 12,
+          height: 1.4,
+          color: theme.colorScheme.onSurfaceVariant,
+          fontWeight: FontWeight.w500,
         ),
-        if (genres.isNotEmpty) ...[
-          if (labels.isNotEmpty || ratings.hasSummary)
-            const SizedBox(height: 8),
-          Text(
-            genres,
-            key: const ValueKey('quick-preview-genres'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.bodySmall?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: theme.colorScheme.primary,
-            ),
-          ),
-        ],
-      ],
+      ),
     );
   }
 }

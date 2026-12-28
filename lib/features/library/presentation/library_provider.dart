@@ -17,7 +17,6 @@ import '../../../core/storage/library_category.dart';
 import '../../../core/storage/library_repository.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../core/storage/witanime_library_service.dart';
-import '../domain/custom_library_list.dart';
 import './library_auth.dart';
 import './library_media_kind.dart';
 import './library_page_identity_index.dart';
@@ -1208,7 +1207,7 @@ class Library extends _$Library {
     required bool Function() isCurrent,
   }) async {
     if (!isCurrent()) return;
-    if (customListAnimeId(item) == null) {
+    if (AnimeWitcherSyncIds.nativePreviewAnimeId(item) == null) {
       throw ArgumentError.value(item.url, 'item', 'Not a native anime.');
     }
     final categoryChanged = next.category != previous.category;

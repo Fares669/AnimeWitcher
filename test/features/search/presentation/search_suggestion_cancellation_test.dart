@@ -131,7 +131,7 @@ class _OfflineCatalogApi implements HttpClientAdapter {
     if (seeds != null) {
       seedDocuments.addAll(seeds);
       return ResponseBody.fromString(
-        jsonEncode(missingNativeDetailsSeeds(seeds)),
+        jsonEncode(foundNativeDetailsSeeds(seeds)),
         200,
         headers: _jsonHeaders,
       );
@@ -262,7 +262,7 @@ class _CommittedOfflineApi implements HttpClientAdapter {
     if (seeds != null) {
       seedDocuments.addAll(seeds);
       return ResponseBody.fromString(
-        jsonEncode(missingNativeDetailsSeeds(seeds)),
+        jsonEncode(foundNativeDetailsSeeds(seeds)),
         200,
         headers: _jsonHeaders,
       );

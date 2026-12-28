@@ -15,7 +15,6 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_quick_preview.dart';
-import 'package:animewitcher/features/library/domain/custom_library_list.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -140,53 +139,18 @@ class _Library extends Library {
   }
 }
 
-class _CustomRemote implements CustomListsRemote {
-  _CustomRemote(MultimediaItem item)
-    : lists = [
-        CustomLibraryList(
-          id: 'weekend',
-          name: 'عطلة نهاية الأسبوع',
-          description: '',
-        ),
-        CustomLibraryList(
-          id: 'adventure',
-          name: 'عالم المغامرات',
-          description: '',
-          items: [customListTitleSnapshot(item)!],
-        ),
-      ];
-
-  final List<CustomLibraryList> lists;
-  final changes = <String>[];
-
-  @override
-  Future<List<CustomLibraryList>> loadLists() async => lists;
-  @override
-  Future<void> addAnime(String id, MultimediaItem item) async {
-    changes.add('add:$id');
-  }
-  @override
-  Future<void> removeAnime(String id, String animeId, {bool resetCoverToDefault = false}) async {
-    changes.add('remove:$id');
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      throw StateError('Unexpected custom list write.');
-}
-
 class _Fixture {
   _Fixture({
     required this.account,
     required this.library,
-    required this.remote,
+    required this.customReads,
     required this.notifications,
     required this.container,
   });
 
   final _Account account;
   final _Library library;
-  final _CustomRemote remote;
+  final List<String> customReads;
   final NotificationService notifications;
   final ProviderContainer container;
 }
@@ -209,12 +173,7 @@ Future<_Fixture> _open(
   final account = _Account(storage, signedIn: signedIn)
     ..remoteMembership = membership;
   final library = _Library();
-  final custom = _CustomRemote(item);
-  final scope = CustomLibraryScope.native(
-    uid: account.owner,
-    stillCurrent: () => account.signedIn && account.owner == 'test-owner',
-    remote: custom,
-  );
+  final customReads = <String>[];
   final notifications = NotificationService();
   addTearDown(notifications.dispose);
   final container = ProviderContainer(
@@ -224,13 +183,14 @@ Future<_Fixture> _open(
       animeWitcherAccountServiceProvider.overrideWithValue(account),
       animeWitcherAccountControllerProvider.overrideWith(_Controller.new),
       libraryProvider.overrideWith(() => library),
-      customListScopeProvider.overrideWithValue(scope),
-      customLibraryListStoreProvider.overrideWithValue(
-        CustomLibraryListStore(
-          readText: storage.getString,
-          writeText: storage.setString,
-        ),
-      ),
+      customListScopeProvider.overrideWith((_) {
+        customReads.add('scope');
+        return null;
+      }),
+      customListsProvider.overrideWith(() {
+        customReads.add('lists');
+        throw StateError('Quick preview must not load custom named lists.');
+      }),
       notificationServiceProvider.overrideWithValue(notifications),
       nativeQuickPreviewSeedProvider(item).overrideWith((ref) => item),
     ],
@@ -265,7 +225,7 @@ Future<_Fixture> _open(
   return _Fixture(
     account: account,
     library: library,
-    remote: custom,
+    customReads: customReads,
     notifications: notifications,
     container: container,
   );
@@ -309,7 +269,7 @@ void main() {
   testWidgets('quick preview changes and removes native membership fields independently', (t) async {
     final fixture = await _open(t);
     expect(fixture.library.edits, isEmpty);
-    expect(fixture.remote.changes, isEmpty);
+    expect(fixture.customReads, isEmpty);
     expect(fixture.account.reads, 1);
     await t.tap(_favorite);
     await t.pumpAndSettle();
@@ -329,12 +289,17 @@ void main() {
     );
   });
 
-  testWidgets('custom named lists use the existing scoped add/remove mutations', (t) async {
+  testWidgets('quick preview never loads or displays custom named lists', (t) async {
     final fixture = await _open(t);
-    await _pick(t, 'عطلة نهاية الأسبوع');
-    await _pick(t, 'عالم المغامرات');
-    expect(fixture.remote.changes, ['add:weekend', 'remove:adventure']);
-    expect(fixture.library.edits, isEmpty);
+    expect(fixture.customReads, isEmpty);
+    await t.tap(_chooseList);
+    await t.pumpAndSettle();
+    expect(_inlineLists, findsOneWidget);
+    expect(find.text('قوائمي المخصصة'), findsNothing);
+    expect(fixture.customReads, isEmpty);
+    await _pick(t, 'تمت مشاهدته');
+    expect(fixture.library.edits.single.next.category, LibraryCategory.completed);
+    expect(fixture.customReads, isEmpty);
     expect(fixture.account.cloudWrites, 0);
   });
 
@@ -347,13 +312,13 @@ void main() {
     fixture.container.read(accountDataRevisionProvider.notifier).bump();
     await t.pumpAndSettle();
     expect(find.text('تغيّر الحساب. أطوِ القائمة وافتحها مجددًا.'), findsOneWidget);
-    expect(find.text('عالم المغامرات'), findsNothing);
+    expect(find.text('تمت مشاهدته'), findsNothing);
     await t.ensureVisible(_chooseList);
     await t.tap(_chooseList);
     await t.pumpAndSettle();
     expect(_inlineLists, findsNothing);
     expect(fixture.library.edits, isEmpty);
-    expect(fixture.remote.changes, isEmpty);
+    expect(fixture.customReads, isEmpty);
   });
 
   testWidgets('unavailable membership retries without guessing or toggling', (t) async {
@@ -381,7 +346,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
     expect(fixture.library.edits, isEmpty);
-    expect(fixture.remote.changes, isEmpty);
+    expect(fixture.customReads, isEmpty);
     Navigator.of(t.element(find.byType(AnimeWitcherAccountScreen))).pop();
     await t.pumpAndSettle();
     expect(fixture.library.edits, isEmpty);
@@ -420,7 +385,7 @@ void main() {
     await t.pumpAndSettle();
     expect(_inlineLists, findsNothing);
     expect(fixture.library.edits, isEmpty);
-    expect(fixture.remote.changes, isEmpty);
+    expect(fixture.customReads, isEmpty);
   });
 
   test('native add guard never sends a delayed local edit as a new account', () async {
@@ -486,9 +451,9 @@ void main() {
       }
       expect(banner, findsWidgets);
       await t.pumpAndSettle();
-      expect(find.text('قوائمي المخصصة'), findsOneWidget);
+      expect(find.text('قوائمي المخصصة'), findsNothing);
       expect(fixture.library.edits, isEmpty);
-      expect(fixture.remote.changes, isEmpty);
+      expect(fixture.customReads, isEmpty);
       final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
       await t.runAsync(() async {
         final dir = Directory(captureDir!)..createSync(recursive: true);

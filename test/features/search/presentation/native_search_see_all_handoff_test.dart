@@ -140,7 +140,7 @@ final class _Transport implements HttpClientAdapter {
     final seeds = nativeDetailsSeedDocuments(options);
     if (seeds != null) {
       seedDocuments.addAll(seeds);
-      return _wire(missingNativeDetailsSeeds(seeds));
+      return _wire(foundNativeDetailsSeeds(seeds));
     }
     if (options.uri.host == 'firestore.googleapis.com' &&
         path.endsWith('/Settings/constants')) {

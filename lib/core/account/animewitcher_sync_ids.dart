@@ -1,4 +1,6 @@
+import '../domain/entity/multimedia_item.dart';
 import '../utils/safe_uri.dart';
+import 'animewitcher_comment_models.dart';
 
 class AnimeWitcherSyncIds {
   const AnimeWitcherSyncIds._();
@@ -18,6 +20,43 @@ class AnimeWitcherSyncIds {
     // would corrupt a literal sequence such as `%20` into a space.
     final animeId = segments[1].trim();
     return animeId.isEmpty ? null : animeId;
+  }
+
+  /// A strictly native catalogue title that can be previewed or edited
+  /// directly. Do not turn a third-party URL, feed entry, or nested episode
+  /// reference into a native anime document.
+  static String? nativePreviewAnimeId(MultimediaItem item) {
+    if (!isAnimeWitcherCommentItem(item) ||
+        const {'Local', 'Remote'}.contains(item.provider?.trim()) ||
+        !const {
+          MultimediaContentType.anime,
+          MultimediaContentType.series,
+          MultimediaContentType.movie,
+        }.contains(item.contentType)) {
+      return null;
+    }
+    final uri = Uri.tryParse(item.url);
+    if (uri == null ||
+        !const {'https', 'http'}.contains(uri.scheme) ||
+        !const {'animewitcher.com', 'www.animewitcher.com'}.contains(uri.host) ||
+        uri.userInfo.isNotEmpty) {
+      return null;
+    }
+    try {
+      final parts = uri.pathSegments;
+      if (parts.length != 2 || parts.first != 'watch') return null;
+      final rawId = parts.last;
+      final id = rawId.trim();
+      if (id.isEmpty ||
+          id == '.' ||
+          id == '..' ||
+          RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(rawId)) {
+        return null;
+      }
+      return id;
+    } on FormatException {
+      return null;
+    }
   }
 
   static String? episodeIdFromUrl(String rawUrl) {

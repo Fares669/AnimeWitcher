@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 
 void main() {
   group('AnimeWitcherSyncIds', () {
@@ -29,6 +30,42 @@ void main() {
         ),
         isNull,
       );
+    });
+
+    test('preview IDs require a native catalogue title and one safe ID', () {
+      MultimediaItem item(
+        String url, {
+        String provider = 'com.fares669.animewitcher.native',
+        MultimediaContentType type = MultimediaContentType.anime,
+      }) => MultimediaItem(
+        title: 'Fixture',
+        url: url,
+        posterUrl: '',
+        provider: provider,
+        contentType: type,
+      );
+
+      const valid = 'https://animewitcher.com/watch/one%20piece';
+      expect(
+        AnimeWitcherSyncIds.nativePreviewAnimeId(item(valid)),
+        'one piece',
+      );
+      for (final target in [
+        item(valid, provider: 'Local'),
+        item(valid, provider: 'third-party'),
+        item(valid, type: MultimediaContentType.manga),
+        item('https://example.test/watch/one_piece'),
+        item('https://animewitcher.com/watch/show/episode'),
+        item('https://animewitcher.com/watch/a%2Fb'),
+        item('https://animewitcher.com/watch/%20..%20'),
+        item('https://user@animewitcher.com/watch/one_piece'),
+      ]) {
+        expect(
+          AnimeWitcherSyncIds.nativePreviewAnimeId(target),
+          isNull,
+          reason: target.url,
+        );
+      }
     });
 
     test('round-trips encoded episode document IDs', () {

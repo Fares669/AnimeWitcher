@@ -187,11 +187,41 @@ void main() {
       description: 'تبدأ المغامرة تحت سماء مليئة بالنجوم بحثًا عن مدينة منسية.',
       year: 2026,
       tags: ['مغامرة', 'خيال'],
+      syncData: const {
+        'awState': 'مستمر',
+        'awScore': '8.75',
+        'awType': 'مسلسل',
+        'awAge': '+17',
+      },
     ));
     await tester.pumpAndSettle();
     expect(find.byKey(_synopsis), findsOneWidget);
-    expect(find.textContaining('مدينة منسية'), findsOneWidget);
-    expect(find.textContaining('مغامرة'), findsOneWidget);
+    final title = tester.widget<Text>(
+      find.byKey(const ValueKey('quick-preview-title')),
+    );
+    expect(title.maxLines, 1);
+    expect(title.overflow, TextOverflow.ellipsis);
+    expect(title.style?.fontSize, 17);
+    final synopsis = tester.widget<Text>(find.byKey(_synopsis));
+    expect(synopsis.data, contains('مدينة منسية'));
+    expect(synopsis.maxLines, 5);
+    expect(synopsis.overflow, TextOverflow.ellipsis);
+    expect(synopsis.style?.fontSize, 12);
+    final genres = find.byKey(const ValueKey('quick-preview-genres'));
+    expect(tester.widget<Text>(genres).data, contains('مغامرة'));
+    expect(
+      tester.getRect(genres).top,
+      greaterThanOrEqualTo(tester.getRect(find.byKey(_synopsis)).bottom),
+    );
+    for (final hiddenMetadata in ['2026', 'مستمر', '8.75', 'مسلسل', '+17']) {
+      expect(
+        find.descendant(
+          of: find.byKey(_preview),
+          matching: find.textContaining(hiddenMetadata),
+        ),
+        findsNothing,
+      );
+    }
     expect(find.byKey(const ValueKey('anime-preview-favorite')), findsOneWidget);
     expect(find.byKey(const ValueKey('anime-preview-choose-list')), findsOneWidget);
     await tester.tapAt(const Offset(4, 4));
