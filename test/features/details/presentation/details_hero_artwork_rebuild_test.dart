@@ -23,9 +23,11 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:file/file.dart' as fs;
 import 'package:flutter/foundation.dart';
 // Match the route's Material compatibility API.
 // ignore: deprecated_member_use
@@ -110,6 +112,44 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
   @override
   Future<String?> getApplicationSupportPath() async => root;
+}
+
+class _HeldArtworkFiles implements FileSystem {
+  _HeldArtworkFiles(this.delegate, this.names);
+
+  final FileSystem delegate;
+  final Set<String> names;
+  final release = Completer<void>();
+  final opened = <String>{};
+
+  @override
+  Future<fs.File> createFile(String name) async {
+    if (names.contains(name)) {
+      opened.add(name);
+      await release.future;
+    }
+    return delegate.createFile(name);
+  }
+}
+
+class _MissingMangaArtwork extends ArtworkFallbackService {
+  _MissingMangaArtwork() : super(Dio(), MemoryStorageService());
+
+  final pending = Completer<({String? cover, String? banner})>();
+  int lookups = 0;
+
+  @override
+  ({String? cover, String? banner})? cachedManga(int? malId, String title) =>
+      null;
+
+  @override
+  Future<({String? cover, String? banner})> mangaArtwork({
+    int? malId,
+    String title = '',
+  }) {
+    lookups++;
+    return pending.future;
+  }
 }
 
 class _Library extends Library {
@@ -276,6 +316,7 @@ void main() {
   late Directory directory;
   late PathProviderPlatform previousPaths;
   late DefaultCacheManager fullCache;
+  late Set<String> heldArtworkFiles;
 
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('c14-details-art-');
@@ -295,6 +336,11 @@ void main() {
       fileExtension: 'png',
       maxAge: const Duration(hours: 1),
     );
+    heldArtworkFiles = {
+      for (final url in [_cover, _banner])
+        (await posterCacheManager.getFileFromCache(url))!
+            .file.path.split(Platform.pathSeparator).last,
+    };
     await posterCacheManager.putFile(
       _alternateBanner,
       await _png(2000, 1120, _revised),
@@ -348,6 +394,181 @@ void main() {
       PathProviderPlatform.instance = previousPaths;
     }
   });
+
+  for (final manga in [false, true]) {
+    testWidgets(
+      'cold ${manga ? 'manga' : 'anime'} artwork stays loading through real image decode',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        final oldFallback = artworkFallbackEnabled.value;
+        final oldQuality = highQualityArtwork.value;
+        final oldFiles = posterCacheManager.store.fileSystem;
+        final gate = _HeldArtworkFiles(oldFiles, heldArtworkFiles);
+        posterCacheManager.store.fileSystem = gate;
+        artworkFallbackEnabled.value = false;
+        highQualityArtwork.value = false;
+        imageCache
+          ..clear()
+          ..clearLiveImages();
+        addTearDown(() {
+          if (!gate.release.isCompleted) gate.release.complete();
+          posterCacheManager.store.fileSystem = oldFiles;
+          artworkFallbackEnabled.value = oldFallback;
+          highQualityArtwork.value = oldQuality;
+          tester.view.reset();
+          imageCache
+            ..clear()
+            ..clearLiveImages();
+        });
+        final sparse = MultimediaItem(
+          title: 'Cold artwork fixture',
+          url: 'https://fixture.invalid/${manga ? 'manga' : 'anime'}',
+          posterUrl: '',
+          contentType: manga
+              ? MultimediaContentType.manga
+              : MultimediaContentType.anime,
+        );
+        final state = ValueNotifier<AsyncValue<MultimediaItem?>>(
+          const AsyncLoading(),
+        );
+        addTearDown(state.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ValueListenableBuilder(
+                  valueListenable: state,
+                  builder: (_, value, _) => DetailsDesktopHero(
+                    compact: true,
+                    showPoster: true,
+                    manga: manga,
+                    deferBackdrop: !manga,
+                    displayItem: value.asData?.value ?? sparse,
+                    details: value.asData?.value,
+                    detailsState: value,
+                    isMovie: false,
+                    itemUrl: sparse.url,
+                    onRefresh: () async {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final bannerLoading = find.byKey(const ValueKey('details-banner-loading'));
+        final posterLoading = find.byKey(const ValueKey('details-poster-loading'));
+        void expectLoading() {
+          expect(bannerLoading, findsOneWidget);
+          expect(posterLoading, findsOneWidget);
+          expect(find.byType(ThumbnailErrorPlaceholder), findsNothing);
+        }
+        expectLoading();
+        await tester.pump(const Duration(milliseconds: 16));
+        expectLoading();
+        expect(find.byType(FallbackPosterImage), findsNothing);
+        expect(gate.opened, isEmpty);
+        final posterBounds = tester.getRect(find.byKey(_posterKey));
+
+        state.value = AsyncData(sparse.copyWith(posterUrl: _cover, bannerUrl: _banner));
+        for (var i = 0; i < 100 && gate.opened.length < 2; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          expectLoading();
+        }
+        expect(gate.opened, containsAll(heldArtworkFiles));
+        expect(_art(_cover), findsOneWidget);
+        expect(_art(_banner), findsOneWidget);
+        expect(_raw(_cover), findsNothing);
+        expect(_raw(_banner), findsNothing);
+        expect(tester.getRect(find.byKey(_posterKey)), posterBounds);
+        gate.release.complete();
+        await _pumpDecoded(tester, [_banner, _cover]);
+        expect(find.byType(ThumbnailErrorPlaceholder), findsNothing);
+        expect(bannerLoading, findsNothing);
+        expect(posterLoading, findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'settled ${manga ? 'manga' : 'anime'} missing artwork ends loading',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        final oldFallback = artworkFallbackEnabled.value;
+        artworkFallbackEnabled.value = false;
+        final service = _MissingMangaArtwork();
+        addTearDown(() {
+          artworkFallbackEnabled.value = oldFallback;
+          tester.view.reset();
+          if (!service.pending.isCompleted) {
+            service.pending.complete((cover: null, banner: null));
+          }
+        });
+        final sparse = MultimediaItem(
+          title: 'Missing artwork fixture',
+          url: 'https://fixture.invalid/missing-${manga ? 'manga' : 'anime'}',
+          posterUrl: '',
+          contentType: manga
+              ? MultimediaContentType.manga
+              : MultimediaContentType.anime,
+        );
+        final state = ValueNotifier<AsyncValue<MultimediaItem?>>(
+          const AsyncLoading(),
+        );
+        addTearDown(state.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              artworkFallbackServiceProvider.overrideWithValue(service),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: ValueListenableBuilder(
+                  valueListenable: state,
+                  builder: (_, value, _) => DetailsDesktopHero(
+                    compact: true,
+                    showPoster: true,
+                    manga: manga,
+                    displayItem: sparse,
+                    details: value.asData?.value,
+                    detailsState: value,
+                    isMovie: false,
+                    itemUrl: sparse.url,
+                    onRefresh: () async {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(find.byType(ThumbnailErrorPlaceholder), findsNothing);
+        expect(service.lookups, 0);
+        state.value = AsyncData(sparse);
+        await tester.pump();
+        if (manga) {
+          // The original manga fallback still receives its authorized lookup.
+          expect(service.lookups, 2);
+          expect(find.byType(ThumbnailErrorPlaceholder), findsNothing);
+          service.pending.complete((cover: null, banner: null));
+          await tester.pump();
+        }
+        expect(find.byType(ThumbnailErrorPlaceholder), findsNWidgets(2));
+        expect(find.byKey(const ValueKey('details-banner-loading')), findsNothing);
+        expect(find.byKey(const ValueKey('details-poster-loading')), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 
   for (final size in [const Size(390, 844), const Size(1280, 900)]) {
     testWidgets(

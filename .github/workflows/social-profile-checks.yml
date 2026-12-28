@@ -180,6 +180,6 @@ jobs:
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
             git diff --name-only --diff-filter=ACM f34ec66468b52208ec07601c2a886a1670bc372f HEAD -- test | grep '_test.dart$'
-            find test/features/details/presentation test/features/search/presentation test/features/home/presentation test/core/router test/shared/widgets -name '*_test.dart'
+            find test/features/details/presentation test/features/manga/presentation test/features/search/presentation test/features/home/presentation test/core/router test/shared/widgets -name '*_test.dart'
           } | sort -u)
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}"
