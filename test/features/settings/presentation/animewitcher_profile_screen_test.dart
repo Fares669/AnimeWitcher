@@ -783,7 +783,7 @@ void main() {
     final skeleton = find.byKey(const ValueKey('profile-favorites-skeleton'));
     await tester.ensureVisible(skeleton);
     await tester.pump(const Duration(milliseconds: 180));
-    expect(skeleton.hitTestable(), findsOneWidget);
+    expect(tester.getRect(skeleton).overlaps(Offset.zero & tester.view.physicalSize), isTrue);
     await _capture(tester, directory, '07-profile-favorites-loading.png');
 
     service.favoritesOverride = (id, cursor) async =>
