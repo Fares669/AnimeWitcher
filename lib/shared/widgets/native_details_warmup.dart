@@ -436,7 +436,7 @@ class _RenderWarmupMarker extends RenderProxyBox {
           getTransformTo(parent),
           Offset.zero & size,
         );
-        if (!bounds.isFinite || !bounds.overlaps(Offset.zero & parent.size)) {
+        if (!bounds.isFinite || !bounds.overlaps(parent.paintBounds)) {
           return false;
         }
       }
