@@ -86,7 +86,7 @@ class _ProfileFavorites extends ConsumerWidget {
               _ProfileMessage(
                 icon: Icons.bookmark_border_rounded,
                 title: _noFavorites(context),
-              ),
+              )
             else if (!page.loading && page.error == null)
               _ProfileMessage(
                 icon: Icons.bookmarks_outlined,
