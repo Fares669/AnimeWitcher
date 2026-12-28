@@ -7,18 +7,25 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/account/animewitcher_discussion_report.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/providers/interface_effects_provider.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/avatar_image.dart';
 import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_account_activity_card.dart';
 import 'package:animewitcher/features/comments/presentation/widgets/animewitcher_comment_sort_control.dart';
+import 'package:animewitcher/features/comments/presentation/widgets/comment_list_skeleton.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
+import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
+import 'package:animewitcher/shared/widgets/catalog_page.dart';
+import 'package:animewitcher/shared/widgets/app_page_header.dart';
+import 'package:animewitcher/shared/widgets/interface_effects_scope.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -65,12 +72,31 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
   final favoriteQueries = <FirestoreDocument?>[];
   final activityQueries = <AnimeWitcherSocialKind>[];
   final activitySorts = <AnimeWitcherCommentSort>[];
+  final openedReports = <String>[];
+  final sentReports = <AnimeWitcherDiscussionReportReason>[];
+  bool reportSession = false;
   bool shared = false;
   bool missing = false;
   bool fixtureArtwork = false;
   bool privateOnNextPage = false;
+  bool favoritesRevoked = false;
+  Future<AnimeWitcherPublicFavoritesPage> Function(
+    String documentId,
+    FirestoreDocument? cursor,
+  )? favoritesOverride;
   Future<AnimeWitcherPublicProfile?>? heldOwn;
   Future<AnimeWitcherPublicActivityPage> Function()? activityOverride;
+
+  @override
+  bool get isSignedIn => reportSession || super.isSignedIn;
+
+  @override
+  Future<void> Function(AnimeWitcherDiscussionReportReason) beginDiscussionReport(
+    AnimeWitcherComment comment,
+  ) {
+    openedReports.add(comment.path);
+    return (reason) async => sentReports.add(reason);
+  }
 
   @override
   bool ownsProfileDocument(String documentId) =>
@@ -111,8 +137,12 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
     FirestoreDocument? cursor,
   }) async {
     favoriteQueries.add(cursor);
+    if (favoritesOverride case final load?) {
+      return load(documentId, cursor);
+    }
     if (privateOnNextPage) {
-      if (cursor != null) {
+      if (cursor != null || favoritesRevoked) {
+        favoritesRevoked = true;
         throw const AnimeWitcherAccountException(
           'profile-section-private',
           'No longer shared',
@@ -163,6 +193,7 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
         userName: 'نـيزوكو',
         userPhotoUrl: fixtureArtwork ? _avatarUrl : null,
         animeId: 'Sousou no Frieren',
+        episodeName: isReviews ? null : 'الحلقة 11',
         likes: 11,
         replies: 2,
         spoiler: !isReviews,
@@ -178,6 +209,7 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
         userName: 'نـيزوكو',
         userPhotoUrl: fixtureArtwork ? _avatarUrl : null,
         animeId: 'Vinland Saga',
+        episodeName: isReviews ? null : 'الحلقة 10',
         likes: 5,
         replies: 1,
         spoiler: false,
@@ -230,6 +262,35 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
   }
 }
 
+AnimeWitcherPublicFavoritesPage _fixtureFavorites(
+  String documentId,
+  FirestoreDocument? cursor, {
+  int total = 50,
+}) {
+  final start = cursor?.fields['offset'] as int? ?? 0;
+  final end = (start + 12).clamp(start, total).toInt();
+  return AnimeWitcherPublicFavoritesPage(
+    items: [
+      for (var i = start; i < end; i++)
+        MultimediaItem(
+          title: 'عمل رقم ${i + 1}',
+          url: 'https://animewitcher.com/watch/favorite-$i',
+          posterUrl: '',
+          contentType: MultimediaContentType.anime,
+          provider: animeWitcherNativeProviderId,
+        ),
+    ],
+    cursor: end == start
+        ? cursor
+        : FirestoreDocument(
+            id: 'favorite-${end - 1}',
+            path: 'users/$documentId/fav_anime/favorite-${end - 1}',
+            fields: {'offset': end},
+          ),
+    hasMore: end < total,
+  );
+}
+
 Future<void> _mount(
   WidgetTester tester,
   _FixtureProfiles service, {
@@ -263,7 +324,10 @@ Future<void> _mount(
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
-          child: RepaintBoundary(key: _canvas, child: child!),
+          child: RepaintBoundary(
+            key: _canvas,
+            child: InterfaceEffectsScope(child: child!),
+          ),
         ),
         home: AnimeWitcherProfileScreen(profileId: profileId),
       ),
@@ -322,12 +386,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<ListTile>(comments).onTap, isNull);
     expect(service.favoriteQueries, isEmpty);
+    expect(find.byKey(const ValueKey('profile-favorites-view-all')), findsNothing);
     expect(service.activityQueries, isEmpty);
     expect(tester.takeException(), isNull);
   });
 
+  for (final own in [true, false]) {
+    testWidgets('${own ? 'Account' : 'Public profile'} scrolls beneath the shared blur header and preserves layout when disabled', (tester) async {
+      final service = _FixtureProfiles(MemoryStorageService());
+      await _mount(
+        tester,
+        service,
+        profileId: own ? null : _visitor,
+        size: const Size(390, 640),
+      );
+      await tester.pumpAndSettle();
+      final profile = find.byType(AnimeWitcherProfileScreen);
+      final header = find.byType(AppProgressiveHeaderBackdrop);
+      final hero = find.byKey(const ValueKey('profile-hero'));
+      final scrollView = find.byKey(const ValueKey('profile-scroll'));
+      final scroll = tester.state<ScrollableState>(find.descendant(
+        of: scrollView,
+        matching: find.byType(Scrollable),
+      ).first);
+      final tint = find.descendant(
+        of: header,
+        matching: find.byWidgetPredicate((widget) =>
+          widget is DecoratedBox &&
+          widget.decoration is BoxDecoration &&
+          (widget.decoration as BoxDecoration).gradient != null,
+        ),
+      );
+      final context = tester.element(profile);
+      final container = ProviderScope.containerOf(context);
+      final themeSurface = Theme.of(context).scaffoldBackgroundColor;
+      final solid = find.descendant(
+        of: header,
+        matching: find.byWidgetPredicate((widget) =>
+          widget is ColoredBox && widget.color == themeSurface,
+        ),
+      );
+      expect(tester.widget<Scaffold>(find.descendant(of: profile, matching: find.byType(Scaffold))).extendBodyBehindAppBar, isTrue);
+      expect(tester.getRect(scrollView).top, tester.getRect(header).top);
+      expect(tester.getRect(hero).top - tester.getRect(header).bottom, closeTo(12, 1));
+      expect(tint, findsOneWidget);
+      expect(solid, findsNothing);
+
+      // Move the first card into the header's visible region. It must be
+      // composed behind the progressive backdrop, not clipped at its edge.
+      expect(scroll.position.maxScrollExtent, greaterThan(48));
+      scroll.position.jumpTo(48);
+      await tester.pumpAndSettle();
+      final heroWhileScrolled = tester.getRect(hero);
+      final headerRect = tester.getRect(header);
+      expect(heroWhileScrolled.top, lessThan(headerRect.bottom));
+      expect(heroWhileScrolled.bottom, greaterThan(headerRect.bottom));
+
+      await container.read(interfaceBlurProvider.notifier).setEnabled(false);
+      await tester.pumpAndSettle();
+      expect(tint, findsNothing);
+      expect(solid, findsOneWidget);
+      expect(tester.getRect(solid), headerRect);
+      expect(find.descendant(of: header, matching: find.byType(BackdropFilter)), findsNothing);
+      expect(tester.getRect(hero), heroWhileScrolled);
+      expect(scroll.position.pixels, 48);
+
+      await container.read(interfaceBlurProvider.notifier).setEnabled(true);
+      await tester.pumpAndSettle();
+      expect(tint, findsOneWidget);
+      expect(solid, findsNothing);
+      expect(tester.getRect(header), headerRect);
+      expect(tester.getRect(hero), heroWhileScrolled);
+      expect(scroll.position.pixels, 48);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('shared visitor comments are read-only, filter pending posts and gate spoilers', (tester) async {
-    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    final service = _FixtureProfiles(MemoryStorageService())
+      ..shared = true
+      ..reportSession = true;
     await _mount(tester, service, profileId: _visitor);
     await tester.pumpAndSettle();
 
@@ -350,14 +488,28 @@ void main() {
     expect(cards, findsNWidgets(3));
     expect(find.text('Sousou no Frieren'), findsOneWidget);
     expect(find.text('الردود متوقفة'), findsOneWidget);
-    final more = find.byTooltip('المزيد من الخيارات').hitTestable().first;
-    await tester.tap(more);
+    final header = find.byType(AppPageAppBar);
+    expect(
+      tester.getRect(cards.first).top - tester.getRect(header).bottom,
+      closeTo(12, 1),
+    );
+    expect(
+      tester.getCenter(find.text('Sousou no Frieren')).dy,
+      closeTo(tester.getCenter(find.text('الحلقة 11')).dy, 1),
+    );
+    final flag = find.byTooltip('الإبلاغ عن تعليق').hitTestable().first;
+    expect(find.descendant(of: cards.first, matching: find.byIcon(Icons.flag_outlined)), findsOneWidget);
+    expect(find.byTooltip('المزيد من الخيارات'), findsNothing);
+    await tester.tap(flag);
     await tester.pumpAndSettle();
     expect(find.text('الإبلاغ عن تعليق'), findsOneWidget);
+    expect(find.text('اختر سبب الإبلاغ'), findsOneWidget);
+    expect(service.openedReports, ['anime_list/Sousou no Frieren/comments/public-post']);
     expect(find.text('تعديل'), findsNothing);
     expect(find.text('حذف'), findsNothing);
-    await tester.binding.handlePopRoute();
+    await tester.tap(find.text('إلغاء'));
     await tester.pumpAndSettle();
+    expect(service.sentReports, isEmpty);
     expect(find.textContaining('تطورت الشخصيات'), findsNothing);
     expect(find.text('pending-private-body'), findsNothing);
     await tester.tap(find.text('إظهار الحرق'));
@@ -382,6 +534,133 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
     expect(cards, findsNothing);
+    final reviews = find.byKey(const ValueKey('profile-reviews'));
+    await tester.ensureVisible(reviews);
+    await tester.pumpAndSettle();
+    await tester.tap(reviews);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(cards.first).top - tester.getRect(header).bottom,
+      closeTo(12, 1),
+    );
+    expect(find.byTooltip('الإبلاغ عن مراجعة').hitTestable(), findsWidgets);
+    expect(find.byTooltip('المزيد من الخيارات'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('episode and anime tags wrap within the activity card at large Arabic text', (tester) async {
+    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    await _mount(tester, service, profileId: _visitor, size: const Size(320, 830), scale: 2);
+    await tester.pumpAndSettle();
+    final comments = find.byKey(const ValueKey('profile-comments'));
+    await tester.ensureVisible(comments);
+    await tester.pumpAndSettle();
+    await tester.tap(comments);
+    await tester.pumpAndSettle();
+    final card = tester.getRect(find.byType(AnimeWitcherAccountActivityCard).first);
+    final anime = tester.getRect(find.text('Sousou no Frieren'));
+    final episode = tester.getRect(find.text('الحلقة 11'));
+    expect(episode.top, greaterThanOrEqualTo(anime.bottom));
+    for (final tag in [anime, episode]) {
+      expect(tag.left, greaterThanOrEqualTo(card.left + 14));
+      expect(tag.right, lessThanOrEqualTo(card.right - 14));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('favorites rail uses inline View All and catalogue pages past thirty', (tester) async {
+    final preview = Completer<AnimeWitcherPublicFavoritesPage>();
+    final firstCatalogPage = Completer<AnimeWitcherPublicFavoritesPage>();
+    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    var initialReads = 0;
+    service.favoritesOverride = (id, cursor) async {
+      if (cursor != null) return _fixtureFavorites(id, cursor);
+      initialReads++;
+      if (initialReads == 1) return preview.future;
+      if (initialReads == 2) return firstCatalogPage.future;
+      return _fixtureFavorites(id, null);
+    };
+    await _mount(tester, service, profileId: _visitor);
+    await tester.pump(const Duration(milliseconds: 40));
+    final skeleton = find.byKey(const ValueKey('profile-favorites-skeleton'));
+    final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+    await tester.ensureVisible(skeleton);
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(
+      find.descendant(of: skeleton, matching: find.byType(AnimePosterShimmer)),
+      findsWidgets,
+    );
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(all, findsNothing);
+    preview.complete(_fixtureFavorites(_visitor, null));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    expect(find.text('عرض الكل'), findsOneWidget);
+    expect(find.text('عرض المزيد'), findsNothing);
+    final heading = tester.getCenter(find.text('المفضلة'));
+    final action = tester.getCenter(all);
+    expect(action.dx, lessThan(heading.dx));
+    expect(action.dy, closeTo(heading.dy, 2));
+    expect(service.favoriteQueries, [null]);
+
+    await tester.tap(all);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CatalogPage), findsOneWidget);
+    expect(find.byType(AnimeCatalogShimmer), findsOneWidget);
+    expect(service.favoriteQueries, [null, null]);
+    firstCatalogPage.complete(_fixtureFavorites(_visitor, null));
+    await tester.pumpAndSettle();
+    final catalog = find.byKey(const ValueKey('profile-favorites-catalog'));
+    int count() => tester.widget<CatalogBody>(catalog).itemCount;
+    expect(count(), greaterThanOrEqualTo(12));
+    expect(count(), lessThan(50));
+    for (var i = 0; i < 8 && count() < 50; i++) {
+      final previous = count();
+      final grid = tester.widget<GridView>(find.byType(GridView));
+      grid.controller!.jumpTo(grid.controller!.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(count(), greaterThan(previous));
+    }
+    expect(count(), 50);
+    expect(service.favoriteQueries.map((cursor) => cursor?.fields['offset']), [
+      null, null, 12, 24, 36, 48,
+    ]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('viewer change clears held favorites catalogue pages', (tester) async {
+    final held = Completer<AnimeWitcherPublicFavoritesPage>();
+    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    final account = _FixtureAccount();
+    var reads = 0;
+    service.favoritesOverride = (id, cursor) async {
+      if (++reads == 1) return _fixtureFavorites(id, cursor, total: 1);
+      return held.future;
+    };
+    await _mount(tester, service, profileId: _visitor, account: account);
+    await tester.pumpAndSettle();
+    final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    await tester.tap(all);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(AnimeCatalogShimmer), findsOneWidget);
+    service.favoritesOverride = (_, _) async =>
+        const AnimeWitcherPublicFavoritesPage(
+          items: [],
+          cursor: null,
+          hasMore: false,
+        );
+    account.switchTo(_profile.copyWith(uid: 'other-auth', documentId: 'other-profile'));
+    await tester.pumpAndSettle();
+    held.complete(_fixtureFavorites(_visitor, null, total: 1));
+    await tester.pumpAndSettle();
+    expect(find.byType(CatalogPage), findsOneWidget);
+    expect(find.text('لا توجد أعمال في المفضلة'), findsOneWidget);
+    expect(find.text('عمل رقم 1'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -395,13 +674,21 @@ void main() {
       (widget) => widget is MultimediaCard && widget.title == 'عمل مشترك',
     );
     expect(favoriteCard, findsOneWidget);
-    final more = find.text('عرض المزيد');
-    await tester.ensureVisible(more);
+    final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+    await tester.ensureVisible(all);
     await tester.pumpAndSettle();
-    expect(more.hitTestable(), findsOneWidget);
-    await tester.tap(more);
+    expect(all.hitTestable(), findsOneWidget);
+    expect(find.text('عرض المزيد'), findsNothing);
+    await tester.tap(all);
     await tester.pumpAndSettle();
-    expect(service.favoriteQueries, hasLength(2));
+    expect(find.byType(CatalogPage), findsOneWidget);
+    expect(service.favoriteQueries, hasLength(3));
+    expect(favoriteCard, findsNothing);
+    expect(find.text('خاصة بصاحب الحساب'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(service.favoriteQueries, hasLength(4));
     final lockedFavorites = find.ancestor(
       of: find.text('المفضلة'),
       matching: find.byType(ListTile),
@@ -436,6 +723,8 @@ void main() {
     await tester.tap(reviews);
     await tester.pump(const Duration(milliseconds: 350));
     expect(service.activityQueries, [AnimeWitcherSocialKind.reviews]);
+    final skeleton = tester.widget<CommentListSkeleton>(find.byType(CommentListSkeleton));
+    expect(skeleton.topInset, closeTo(tester.getRect(find.byType(AppPageAppBar)).bottom, 1));
 
     service.activityOverride = () async => const AnimeWitcherPublicActivityPage(
       items: [],
@@ -483,6 +772,35 @@ void main() {
     expect(service.queries, [_visitor, _visitor]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('capture actual Arabic favorites loading, rail and View All', (tester) async {
+    final directory = Directory(capturePath!)..createSync(recursive: true);
+    final pending = Completer<AnimeWitcherPublicFavoritesPage>();
+    final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+    service.favoritesOverride = (id, cursor) => pending.future;
+    await _mount(tester, service, profileId: _visitor);
+    await tester.pump(const Duration(milliseconds: 60));
+    final skeleton = find.byKey(const ValueKey('profile-favorites-skeleton'));
+    await tester.ensureVisible(skeleton);
+    await tester.pump(const Duration(milliseconds: 180));
+    expect(skeleton.hitTestable(), findsOneWidget);
+    await _capture(tester, directory, '07-profile-favorites-loading.png');
+
+    service.favoritesOverride = (id, cursor) async =>
+        _fixtureFavorites(id, cursor, total: 16);
+    pending.complete(_fixtureFavorites(_visitor, null, total: 16));
+    await tester.pumpAndSettle();
+    final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+    await tester.ensureVisible(all);
+    await tester.pumpAndSettle();
+    expect(all.hitTestable(), findsOneWidget);
+    await _capture(tester, directory, '08-profile-favorites-rail.png');
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(find.byType(CatalogPage), findsOneWidget);
+    await _capture(tester, directory, '09-profile-favorites-view-all.png');
+    expect(tester.takeException(), isNull);
+  }, skip: capturePath == null);
 
   testWidgets('capture actual Arabic Flutter social profile screens', (tester) async {
     final directory = Directory(capturePath!)..createSync(recursive: true);

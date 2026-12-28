@@ -31,11 +31,13 @@ class _ProfilePanel extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.children,
+    this.action,
   });
 
   final String title;
   final IconData icon;
   final List<Widget> children;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) => _ProfileSurface(
@@ -44,7 +46,7 @@ class _ProfilePanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _PanelHeading(icon: icon, title: title),
+          _PanelHeading(icon: icon, title: title, action: action),
           const SizedBox(height: 10),
           ...children,
         ],
@@ -54,15 +56,16 @@ class _ProfilePanel extends StatelessWidget {
 }
 
 class _PanelHeading extends StatelessWidget {
-  const _PanelHeading({required this.icon, required this.title});
+  const _PanelHeading({required this.icon, required this.title, this.action});
 
   final IconData icon;
   final String title;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
+    final heading = Row(
       children: [
         Icon(icon, size: 19, color: theme.colorScheme.primary),
         const SizedBox(width: 8),
@@ -78,6 +81,23 @@ class _PanelHeading extends StatelessWidget {
           ),
         ),
       ],
+    );
+    final trailing = action;
+    if (trailing == null) return heading;
+    return LayoutBuilder(
+      builder: (context, bounds) {
+        final scaled = MediaQuery.textScalerOf(context).scale(14);
+        if (scaled > 22 && bounds.maxWidth < scaled * 12) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              heading,
+              Align(alignment: AlignmentDirectional.centerEnd, child: trailing),
+            ],
+          );
+        }
+        return Row(children: [Expanded(child: heading), trailing]);
+      },
     );
   }
 }
@@ -205,137 +225,6 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
 
   @override
   Widget build(BuildContext context) => widget.builder(context, this);
-}
-
-class _ProfileFavorites extends ConsumerWidget {
-  const _ProfileFavorites({
-    required this.profileId,
-    required this.isVisible,
-  });
-
-  final String profileId;
-  final bool isVisible;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final title = appText(context, english: 'Favorites', arabic: 'المفضلة');
-    if (!isVisible) return _privateFavorites(context, title);
-
-    return _ProfilePages<MultimediaItem, FirestoreDocument>(
-      key: ValueKey(profileId),
-      fetch: (cursor) async {
-        final page = await ref
-            .read(animeWitcherAccountServiceProvider)
-            .loadPublicProfileFavorites(profileId, cursor: cursor);
-        return (items: page.items, cursor: page.cursor, hasMore: page.hasMore);
-      },
-      identity: multimediaCardFlightIdentity,
-      builder: (context, page) {
-        if (page.isPrivate) return _privateFavorites(context, title);
-
-        return _ProfilePanel(
-          title: title,
-          icon: Icons.favorite_border_rounded,
-          children: [
-            if (page.items.isNotEmpty)
-              _FavoritesRail(profileId: profileId, items: page.items)
-            else if (!page.loading && !page.hasMore && page.error == null)
-              _ProfileMessage(
-                icon: Icons.bookmark_border_rounded,
-                title: appText(
-                  context,
-                  english: 'No favorite titles yet',
-                  arabic: 'لا توجد أعمال في المفضلة',
-                ),
-              ),
-            if (page.loading) const _ProfileProgress(),
-            if (page.error != null)
-              _ProfileMessage(
-                icon: Icons.cloud_off_outlined,
-                title: appText(
-                  context,
-                  english: 'Could not load favorites',
-                  arabic: 'تعذر تحميل المفضلة',
-                ),
-                action: TextButton(
-                  onPressed: () => unawaited(page.refresh()),
-                  child: Text(_retryLabel(context)),
-                ),
-              ),
-            if (page.hasMore && !page.loading)
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton(
-                  onPressed: () => unawaited(page.more()),
-                  child: Text(_moreLabel(context)),
-                ),
-              ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _privateFavorites(BuildContext context, String title) =>
-      _ProfileSurface(
-        child: ListTile(
-          leading: Icon(
-            Icons.lock_outline_rounded,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-          title: Text(title),
-          subtitle: Text(_privateLabel(context)),
-        ),
-      );
-}
-
-class _FavoritesRail extends StatelessWidget {
-  const _FavoritesRail({required this.profileId, required this.items});
-
-  final String profileId;
-  final List<MultimediaItem> items;
-
-  @override
-  Widget build(BuildContext context) {
-    final width = MultimediaCardLayout.cardWidth(context, isPortrait: true);
-    const gap = 10.0;
-    return SizedBox(
-      height: width * 1.5 + MultimediaCardLayout.animeCaptionExtent(context) + 8,
-      child: HomeShelfRail<MultimediaItem>(
-        items: items,
-        identity: multimediaCardFlightIdentity,
-        stride: width + gap,
-        gap: gap,
-        inset: 0,
-        itemBuilder: (context, index) {
-          final item = items[index];
-          return Padding(
-            padding: const EdgeInsetsDirectional.only(end: gap),
-            child: MultimediaCard.fromItem(
-              item: item,
-              heroTag: heroTagWithUrl('user-favorites/$profileId', item, index),
-              onTap: () => unawaited(item.openCatalogDetails(context)),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _ProfileProgress extends StatelessWidget {
-  const _ProfileProgress();
-
-  @override
-  Widget build(BuildContext context) => const Padding(
-    padding: EdgeInsets.all(14),
-    child: Center(
-      child: SizedBox.square(
-        dimension: 22,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      ),
-    ),
-  );
 }
 
 class _ProfileActivity extends StatelessWidget {
@@ -480,6 +369,10 @@ class _PublicActivityScreenState extends ConsumerState<_PublicActivityScreen> {
     final kind = widget.kind;
     final sort = _sort;
     final isReviews = kind == AnimeWitcherSocialKind.reviews;
+    // Resolve the inset before Scaffold adds the overlaid app bar to its
+    // body's MediaQuery. Resolving it in the page builder counts the toolbar
+    // twice and leaves a full extra bar of empty space above the first card.
+    final topInset = appPageHeaderContentTopInset(context);
     return Scaffold(
       extendBodyBehindAppBar: true,
       appBar: AppPageAppBar(
@@ -521,7 +414,6 @@ class _PublicActivityScreenState extends ConsumerState<_PublicActivityScreen> {
                   },
                   identity: (item) => item.path,
                   builder: (context, page) {
-                    final topInset = appPageHeaderContentTopInset(context);
                     if (page.loading && page.items.isEmpty) {
                       return CommentListSkeleton(topInset: topInset, mine: true);
                     }
@@ -542,7 +434,6 @@ class _PublicActivityScreenState extends ConsumerState<_PublicActivityScreen> {
                               hideSpoilers: true,
                               menu: AnimeWitcherDiscussionReportAction(
                                 comment: comment,
-                                useOverflowMenu: true,
                               ),
                               // This feed was opened from the same author's
                               // profile. Avatar tap returns there directly.

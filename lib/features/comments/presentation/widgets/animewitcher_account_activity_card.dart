@@ -135,7 +135,15 @@ class _AnimeWitcherAccountActivityCardState
                     ),
                     if (tags.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      Wrap(spacing: 6, runSpacing: 6, children: tags),
+                      // Work tags have a full accessible tap target around
+                      // their painted pill, whereas episode tags are static.
+                      // Align the actual pills, not their different top edges.
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: tags,
+                      ),
                     ],
                     const SizedBox(height: 10),
                     if (widget.hideSpoilers && comment.spoiler && !_revealed)

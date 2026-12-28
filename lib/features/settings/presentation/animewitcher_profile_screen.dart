@@ -15,9 +15,12 @@ import '../../../core/utils/account_profile_avatar.dart';
 import '../../../core/utils/account_profile_cover.dart';
 import '../../../core/utils/artwork_quality.dart';
 import '../../../core/utils/localized_text.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/apple_liquid_glass.dart';
+import '../../../shared/widgets/anime_catalog_shimmer.dart';
+import '../../../shared/widgets/catalog_page.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../comments/presentation/animewitcher_my_comments_screen.dart';
@@ -26,10 +29,12 @@ import '../../comments/presentation/widgets/animewitcher_comment_sort_control.da
 import '../../comments/presentation/widgets/comment_list_skeleton.dart';
 import '../../comments/presentation/widgets/animewitcher_discussion_report_action.dart';
 import '../../home/presentation/widgets/home_shelf_rail.dart';
+import '../../home/presentation/widgets/home_section_header.dart';
 import '../../more/presentation/more_sidebar_shell.dart';
 import 'account_screen.dart';
 
 part 'widgets/animewitcher_profile_content.dart';
+part 'widgets/animewitcher_profile_favorites.dart';
 
 final _profileProvider = FutureProvider.autoDispose
     .family<AnimeWitcherPublicProfile?, String>((ref, documentId) async {
@@ -148,7 +153,14 @@ class AnimeWitcherProfileScreen extends ConsumerWidget {
             ],
           ],
         );
+        // The profile is used on both full routes and the More sidebar. Use
+        // the actual fitted header height and the outer safe area once, then
+        // put it in the scroll content rather than above the viewport. The
+        // shared header can now blur the artwork and panels sliding behind it.
+        final topInset =
+            MediaQuery.paddingOf(context).top + header.preferredSize.height;
         return Scaffold(
+          extendBodyBehindAppBar: true,
           appBar: header,
           body: SafeArea(
             top: false,
@@ -160,24 +172,29 @@ class AnimeWitcherProfileScreen extends ConsumerWidget {
                 owner: owner,
                 checkingProfile: result?.isLoading == true,
                 refresh: refresh,
+                topInset: topInset,
               ),
-              (true, _, _) || (_, true, _) => const Center(
-                child: CircularProgressIndicator(),
+              (true, _, _) || (_, true, _) => Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: const Center(child: CircularProgressIndicator()),
               ),
-              _ => Center(
-                child: _ProfileMessage(
-                  icon: Icons.person_off_outlined,
-                  title: appText(
-                    context,
-                    english: 'Profile unavailable',
-                    arabic: 'الملف الشخصي غير متاح',
+              _ => Padding(
+                padding: EdgeInsets.only(top: topInset),
+                child: Center(
+                  child: _ProfileMessage(
+                    icon: Icons.person_off_outlined,
+                    title: appText(
+                      context,
+                      english: 'Profile unavailable',
+                      arabic: 'الملف الشخصي غير متاح',
+                    ),
+                    action: profileQuery == null
+                        ? null
+                        : TextButton(
+                            onPressed: () => unawaited(refresh()),
+                            child: Text(_retryLabel(context)),
+                          ),
                   ),
-                  action: profileQuery == null
-                      ? null
-                      : TextButton(
-                          onPressed: () => unawaited(refresh()),
-                          child: Text(_retryLabel(context)),
-                        ),
                 ),
               ),
             },
@@ -197,12 +214,14 @@ class _ProfileBody extends StatelessWidget {
     required this.owner,
     required this.checkingProfile,
     required this.refresh,
+    required this.topInset,
   });
 
   final AnimeWitcherPublicProfile profile;
   final AnimeWitcherProfile? owner;
   final bool checkingProfile;
   final RefreshCallback refresh;
+  final double topInset;
 
   @override
   Widget build(BuildContext context) {
@@ -213,14 +232,19 @@ class _ProfileBody extends StatelessWidget {
         child: MouseDragRefreshIndicator(
           onRefresh: refresh,
           child: ListView(
+            key: const ValueKey('profile-scroll'),
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(16, 12, 16, 24 + inset),
+            padding: EdgeInsets.fromLTRB(16, topInset + 12, 16, 24 + inset),
             children: [
-              _ProfileHero(profile: profile, avatarOwnerUid: owner?.uid),
+              _ProfileHero(
+                key: const ValueKey('profile-hero'),
+                profile: profile,
+                avatarOwnerUid: owner?.uid,
+              ),
               const SizedBox(height: 12),
               _ProfileFacts(profile: profile),
               if (checkingProfile)
-                const _ProfileProgress()
+                const _ProfileFavoritesLoading()
               else
                 _ProfileFavorites(
                   profileId: profile.documentId,
@@ -259,7 +283,7 @@ String? _profileArtwork(String? value) {
 }
 
 class _ProfileHero extends StatelessWidget {
-  const _ProfileHero({required this.profile, this.avatarOwnerUid});
+  const _ProfileHero({super.key, required this.profile, this.avatarOwnerUid});
 
   final AnimeWitcherPublicProfile profile;
   final String? avatarOwnerUid;
