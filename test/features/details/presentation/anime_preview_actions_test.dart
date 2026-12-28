@@ -23,6 +23,7 @@ import 'package:animewitcher/features/library/presentation/library_provider.dart
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -409,11 +410,25 @@ void main() {
     expect(panel.right, closeTo(t.getRect(_chooseList).right, .1));
     expect(panel.right, closeTo(t.getRect(summary).right, .1));
     expect(t.getTopLeft(_inlineLists).dy, greaterThanOrEqualTo(t.getBottomLeft(_chooseList).dy));
+    final sharedMenu = find.descendant(
+      of: _inlineLists,
+      matching: find.byType(BlurredMenuPanel),
+    );
+    final menu = t.widget<BlurredMenuPanel>(sharedMenu);
+    expect(menu.opaqueSurface, isTrue);
+    expect(menu.wrapLabels, isTrue);
+    expect(menu.selectedValue, LibraryCategory.watching.storageKey);
+    expect(menu.items.first.icon, Icons.play_circle_fill_rounded);
+    expect(menu.items.last.icon, Icons.delete_outline_rounded);
+    expect(menu.items.last.destructive, isTrue);
     final current = find.descendant(
       of: _inlineLists,
-      matching: find.widgetWithText(ListTile, 'أشاهده حاليًا'),
+      matching: find.widgetWithText(InkWell, 'أشاهده حاليًا'),
     );
-    expect(t.widget<ListTile>(current).selected, isTrue);
+    expect(
+      find.descendant(of: current, matching: find.byIcon(Icons.check_rounded)),
+      findsOneWidget,
+    );
     expect(t.getSize(current).height, greaterThanOrEqualTo(44));
     await t.ensureVisible(_chooseList);
     await t.tap(_chooseList);

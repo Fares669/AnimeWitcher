@@ -2826,9 +2826,19 @@ class CardFlightPreviewTarget extends StatelessWidget {
 
 /// Companion controls stay in their final layout while the summary travels.
 class CardFlightPreviewReveal extends StatelessWidget {
-  const CardFlightPreviewReveal({super.key, required this.child});
+  const CardFlightPreviewReveal({
+    super.key,
+    required this.child,
+    this.start = .52,
+    this.verticalShift = 12,
+  }) : assert(start >= 0 && start < 1);
 
   final Widget child;
+
+  /// Summary typography should wait until the rectangle is almost at its
+  /// final aspect ratio; the independent action row can emerge earlier.
+  final double start;
+  final double verticalShift;
 
   @override
   Widget build(BuildContext context) {
@@ -2839,7 +2849,8 @@ class CardFlightPreviewReveal extends StatelessWidget {
       animation: animation,
       child: child,
       builder: (context, child) {
-        final p = ((animation.value - .52) / .48).clamp(0.0, 1.0);
+        final p = ((animation.value - start) / (1 - start))
+            .clamp(0.0, 1.0);
         return ExcludeFocus(
           excluding: !animation.isCompleted,
           child: ExcludeSemantics(
@@ -2849,7 +2860,7 @@ class CardFlightPreviewReveal extends StatelessWidget {
               child: Opacity(
                 opacity: p,
                 child: Transform.translate(
-                  offset: Offset(0, 12 * (1 - p)),
+                  offset: Offset(0, verticalShift * (1 - p)),
                   child: child,
                 ),
               ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../../../../core/services/notification_service.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/account_avatar_button.dart';
+import '../../../../shared/widgets/apple_liquid_glass.dart';
 import '../../../library/presentation/library_auth.dart';
 import '../../../library/presentation/library_provider.dart';
 import '../details_library_membership.dart';
@@ -413,20 +415,27 @@ class _InlinePreviewLists extends ConsumerWidget {
     LibraryMembership membership,
   ) onPick;
   static const _menu = DetailsLibraryMenuPresentation.anime;
+  static const _removeValue = '__remove_from_preview_list__';
 
-  double _panelWidth(BuildContext context, double available) {
+  double _panelWidth(
+    BuildContext context,
+    double available,
+    List<AppleNativeMenuItem> items,
+  ) {
     final scaler = MediaQuery.textScalerOf(context);
     final titleStyle = Theme.of(context).textTheme.bodyMedium;
-    final labels = [
-      for (final category in LibraryCategory.assignmentValuesFor(item))
-        _menu.labelFor(context, category),
-      if (membership.category != null)
-        appText(context, english: 'Remove from list', arabic: 'إزالة من القائمة'),
-    ];
     var longest = 0.0;
-    for (final label in labels) {
+    for (final item in items) {
       final painter = TextPainter(
-        text: TextSpan(text: label, style: titleStyle),
+        text: TextSpan(
+          text: item.label,
+          style: titleStyle?.copyWith(
+            fontWeight: item.destructive ||
+                    membership.category?.storageKey == item.value
+                ? FontWeight.w600
+                : null,
+          ),
+        ),
         textDirection: Directionality.of(context),
         locale: Localizations.maybeLocaleOf(context),
         textScaler: scaler,
@@ -434,10 +443,9 @@ class _InlinePreviewLists extends ConsumerWidget {
       longest = math.max(longest, painter.width);
       painter.dispose();
     }
-    // Reserve both icons, two 8px gaps and the 12px side insets. Keep the
-    // simple menu narrow at normal text sizes; larger labels can wrap or
-    // grow with accessibility scaling, never past the available viewport.
-    final desired = math.max(216.0, longest.ceilToDouble() + 88.0);
+    // Match the actual Details menu rows: 28px glyph/check, two 6px row
+    // margins and two 10px paddings. Extra room is only for label wrapping.
+    final desired = math.max(216.0, longest.ceilToDouble() + 60.0);
     final scale = math.max(1.0, scaler.scale(14) / 14);
     return math.min(available, math.min(desired, 245.0 * scale));
   }
@@ -452,80 +460,54 @@ class _InlinePreviewLists extends ConsumerWidget {
     );
     final active = currentOwner();
     final colors = Theme.of(context).colorScheme;
-    final panel = Material(
-      color: colors.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(
-          color: colors.outlineVariant.withValues(alpha: 0.4),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: active
-            ? Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final category in LibraryCategory.assignmentValuesFor(item))
-                    ListTile(
-                      dense: true,
-                      minTileHeight: 44,
-                      visualDensity: VisualDensity.standard,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                      horizontalTitleGap: 8,
-                      minLeadingWidth: 24,
-                      leading: Icon(_menu.iconFor(category)),
-                      title: Text(_menu.labelFor(context, category)),
-                      trailing: membership.category == category
-                          ? Icon(Icons.check_rounded, color: colors.primary)
-                          : null,
-                      selected: membership.category == category,
-                      onTap: enabled
-                          ? () => onPick(
-                              category,
-                              item,
-                              membership,
-                            )
-                          : null,
-                    ),
-                  if (membership.category != null)
-                    ListTile(
-                      dense: true,
-                      minTileHeight: 44,
-                      visualDensity: VisualDensity.standard,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
-                      horizontalTitleGap: 8,
-                      minLeadingWidth: 24,
-                      leading: Icon(Icons.remove_circle_outline, color: colors.error),
-                      title: Text(
-                        appText(context, english: 'Remove from list', arabic: 'إزالة من القائمة'),
-                        style: TextStyle(color: colors.error),
-                      ),
-                      onTap: enabled
-                          ? () => onPick(
-                              null,
-                              item,
-                              membership,
-                            )
-                          : null,
-                    ),
-                ],
-              )
-            : Padding(
-                padding: const EdgeInsets.all(12),
-                child: Text(appText(
-                  context,
-                  english: 'Your account changed. Collapse the list and choose again.',
-                  arabic: 'تغيّر الحساب. أطوِ القائمة وافتحها مجددًا.',
-                )),
-              ),
+    final categories = LibraryCategory.assignmentValuesFor(item);
+    final items = _menu.items(
+      context,
+      categories,
+      current: membership.category,
+      removeValue: _removeValue,
     );
+    final panel = active
+        ? BlurredMenuPanel(
+            items: items,
+            selectedValue: membership.category?.storageKey ?? '',
+            tint: colors.onSurface,
+            fallbackIcon: Icons.bookmark_border_rounded,
+            opaqueSurface: true,
+            wrapLabels: true,
+            rowsEnabled: enabled,
+            onPick: (value) {
+              if (!enabled || !currentOwner()) return;
+              if (value == _removeValue && membership.category != null) {
+                unawaited(onPick(null, item, membership));
+                return;
+              }
+              for (final category in categories) {
+                if (category.storageKey == value) {
+                  unawaited(onPick(category, item, membership));
+                  return;
+                }
+              }
+            },
+          )
+        : Material(
+            color: colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(16),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(appText(
+                context,
+                english: 'Your account changed. Collapse the list and choose again.',
+                arabic: 'تغيّر الحساب. أطوِ القائمة وافتحها مجددًا.',
+              )),
+            ),
+          );
     return Align(
       alignment: AlignmentDirectional.topStart,
       child: LayoutBuilder(
         builder: (context, constraints) => SizedBox(
           key: const ValueKey('anime-preview-inline-lists'),
-          width: _panelWidth(context, constraints.maxWidth),
+          width: _panelWidth(context, constraints.maxWidth, items),
           child: Padding(
             padding: const EdgeInsets.only(top: 8),
             child: panel,

@@ -19,7 +19,6 @@ import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/interface_effects_scope.dart';
-import '../../../../shared/widgets/poster_plate.dart';
 import 'anime_preview_actions.dart';
 
 /// Native anime and movies only. Do not reinterpret another provider's URL
@@ -139,12 +138,14 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                 math.max(84.0, constraints.maxHeight * 0.44),
               );
               void dismiss() => Navigator.of(context).pop(false);
-              return Center(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: margin,
-                    vertical: 18,
-                  ),
+              return Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: margin,
+                  vertical: 18,
+                ),
+                // Freeze the compact preview's top until viewport changes.
+                // Expanding the list uses the available space below it.
+                child: _StablePreviewAnchor(
                   child: SingleChildScrollView(
                     child: _OpeningKeyReleaseGuard(
                       child: FocusTraversalGroup(
@@ -208,6 +209,58 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
       ],
     );
   }
+}
+
+/// Center the collapsed preview once using its actual measured size. An
+/// expanded list must grow down (and scroll if required), not move the
+/// banner away from the user's finger. No fixed heights or guessed text size.
+class _StablePreviewAnchor extends StatefulWidget {
+  const _StablePreviewAnchor({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_StablePreviewAnchor> createState() => _StablePreviewAnchorState();
+}
+
+class _StablePreviewAnchorState extends State<_StablePreviewAnchor> {
+  final _layout = _StablePreviewAnchorLayout();
+
+  @override
+  Widget build(BuildContext context) => CustomSingleChildLayout(
+    delegate: _layout,
+    child: widget.child,
+  );
+}
+
+class _StablePreviewAnchorLayout extends SingleChildLayoutDelegate {
+  Size? _viewport;
+  double? _top;
+
+  @override
+  Size getSize(BoxConstraints constraints) => constraints.biggest;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final viewport = constraints.biggest;
+    if (viewport != _viewport) {
+      _viewport = viewport;
+      _top = null;
+    }
+    return BoxConstraints(
+      maxWidth: viewport.width,
+      maxHeight: math.max(0.0, viewport.height - (_top ?? 0.0)),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    _top ??= math.max(0.0, (size.height - childSize.height) / 2);
+    return Offset((size.width - childSize.width) / 2, _top!);
+  }
+
+  @override
+  bool shouldRelayout(_StablePreviewAnchorLayout oldDelegate) => false;
 }
 
 // A TV select-repeat opens the preview while Select is still physically held.
@@ -356,64 +409,68 @@ class _PreviewSummary extends StatelessWidget {
                   ),
                 ),
               ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  bannerHeight - overlap,
-                  18,
-                  16,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Semantics(
-                      header: true,
-                      child: Text(
-                        title,
-                        key: const ValueKey('quick-preview-title'),
-                        style: titleStyle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (story.isNotEmpty) ...[
-                      Text(
-                        story,
-                        key: const ValueKey('quick-preview-synopsis'),
-                        maxLines: 5,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          fontSize: 12,
-                          height: 1.45,
-                          color: colors.onSurfaceVariant,
+              CardFlightPreviewReveal(
+                start: .78,
+                verticalShift: 0,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    18,
+                    bannerHeight - overlap,
+                    18,
+                    16,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Semantics(
+                        header: true,
+                        child: Text(
+                          title,
+                          key: const ValueKey('quick-preview-title'),
+                          style: titleStyle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ] else ...[
-                      Text(
-                        loading
-                            ? appText(
-                                context,
-                                english: 'Loading synopsis…',
-                                arabic: 'جارٍ تحميل القصة...',
-                              )
-                            : appText(
-                                context,
-                                english: 'Synopsis unavailable',
-                                arabic: 'القصة غير متاحة',
-                              ),
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                    _PreviewGenres(item: item),
-                    if (loading) ...[
                       const SizedBox(height: 8),
-                      const LinearProgressIndicator(minHeight: 2),
+                      if (story.isNotEmpty) ...[
+                        Text(
+                          story,
+                          key: const ValueKey('quick-preview-synopsis'),
+                          maxLines: 5,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            fontSize: 12,
+                            height: 1.45,
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ] else ...[
+                        Text(
+                          loading
+                              ? appText(
+                                  context,
+                                  english: 'Loading synopsis…',
+                                  arabic: 'جارٍ تحميل القصة...',
+                                )
+                              : appText(
+                                  context,
+                                  english: 'Synopsis unavailable',
+                                  arabic: 'القصة غير متاحة',
+                                ),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      _PreviewGenres(item: item),
+                      if (loading) ...[
+                        const SizedBox(height: 8),
+                        const LinearProgressIndicator(minHeight: 2),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -481,7 +538,7 @@ class _PreviewArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final banner = AppImageFallbacks.optional(item.bannerUrl);
-    if (banner == null) return _PreviewPosterFallback(item: item);
+    if (banner == null) return const _PreviewBlankArtwork();
     return ArtworkDecode(
       paintedWidth: width,
       sizeHighQualityToDisplay: true,
@@ -491,59 +548,23 @@ class _PreviewArtwork extends StatelessWidget {
         preferBanner: true,
         fit: BoxFit.cover,
         memCacheWidth: decodeWidth,
-        placeholder: (_) => _PreviewPosterFallback(item: item),
-        errorWidget: (_) => _PreviewPosterFallback(item: item),
+        placeholder: (_) => const _PreviewBlankArtwork(),
+        errorWidget: (_) => const _PreviewBlankArtwork(),
       ),
     );
   }
 }
 
-/// Preserve a vertical poster when no landscape art exists, instead of
-/// magnifying its middle third into an unrecognizable banner.
-class _PreviewPosterFallback extends StatelessWidget {
-  const _PreviewPosterFallback({required this.item});
-
-  final MultimediaItem item;
+/// A quick preview never mounts a portrait or triggers another poster fetch
+/// behind the user's back. The existing source card still flies into this
+/// slot, but the destination waits for its own landscape image.
+class _PreviewBlankArtwork extends StatelessWidget {
+  const _PreviewBlankArtwork();
 
   @override
-  Widget build(BuildContext context) {
-    final poster = AppImageFallbacks.poster(item.posterUrl);
-    return PosterPlate(
-      seed: item.title,
-      child: poster == null
-          ? Center(
-              child: Icon(
-                Icons.movie_outlined,
-                size: 44,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            )
-          : LayoutBuilder(
-              builder: (context, frame) {
-                final height = frame.maxHeight;
-                final width = math.max(1.0, height * 2 / 3);
-                return Center(
-                  child: SizedBox(
-                    width: width,
-                    height: height,
-                    child: ArtworkDecode(
-                      paintedWidth: width,
-                      sizeHighQualityToDisplay: true,
-                      builder: (context, decodeWidth) => FallbackPosterImage(
-                        imageUrl: poster,
-                        malId: null,
-                        fit: BoxFit.cover,
-                        memCacheWidth: decodeWidth,
-                        placeholder: (_) => const SizedBox.expand(),
-                        errorWidget: (_) => const Center(
-                          child: Icon(Icons.movie_outlined, size: 38),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-    );
-  }
+  Widget build(BuildContext context) => ColoredBox(
+    key: const ValueKey('quick-preview-blank-artwork'),
+    color: Theme.of(context).colorScheme.surfaceContainerLow,
+    child: const SizedBox.expand(),
+  );
 }

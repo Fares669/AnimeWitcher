@@ -12,6 +12,7 @@ import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_quick_preview.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -196,6 +197,21 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.byKey(_synopsis), findsOneWidget);
+    // No banner was supplied; the preview never mounts another poster.
+    expect(
+      find.descendant(
+        of: find.byKey(_summary),
+        matching: find.byKey(const ValueKey('quick-preview-blank-artwork')),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.byKey(_summary),
+        matching: find.byType(FallbackPosterImage),
+      ),
+      findsNothing,
+    );
     final title = tester.widget<Text>(
       find.byKey(const ValueKey('quick-preview-title')),
     );
@@ -287,7 +303,16 @@ void main() {
     final opening = tester.getRect(find.byKey(_morph));
     expect(opening.width, greaterThan(sourceRect.width));
     expect(tester.renderObject<RenderOpacity>(source).opacity, 0);
+    final textReveal = find.byWidgetPredicate(
+      (widget) => widget is CardFlightPreviewReveal && widget.start == .78,
+    );
+    final textOpacity = find.descendant(
+      of: textReveal,
+      matching: find.byType(Opacity),
+    ).first;
+    expect(tester.widget<Opacity>(textOpacity).opacity, 0);
     await tester.pumpAndSettle();
+    expect(tester.widget<Opacity>(textOpacity).opacity, 1);
     final target = tester.getRect(find.byKey(_summary));
     expect(opening.width, lessThan(target.width));
 

@@ -56,6 +56,7 @@ const _frame = ValueKey('instant-native-details-frame');
 const _preview = ValueKey('anime-quick-preview');
 const _previewSummary = ValueKey('quick-preview-summary');
 const _previewArtwork = ValueKey('quick-preview-artwork');
+const _previewBlankArtwork = ValueKey('quick-preview-blank-artwork');
 const _previewTitle = ValueKey('quick-preview-title');
 const _previewSynopsis = ValueKey('quick-preview-synopsis');
 const _previewMorph = ValueKey('card-flight-preview-morph');
@@ -123,13 +124,19 @@ final class _Paths extends PathProviderPlatform {
 }
 
 final class _ArtReads implements cache.FileSystem {
-  _ArtReads(this.delegate);
+  _ArtReads(this.delegate, {this.heldFile, this.release});
   final cache.FileSystem delegate;
+  final String? heldFile;
+  final Future<void>? release;
   final opened = <String>[];
 
   @override
   Future<fs.File> createFile(String name) {
     opened.add(name);
+    final pending = release;
+    if (name == heldFile && pending != null) {
+      return pending.then((_) => delegate.createFile(name));
+    }
     return delegate.createFile(name);
   }
 }
@@ -555,6 +562,7 @@ Future<_Harness> _openShelf(
   required String bannerFile,
   bool pendingWarmup = false,
   bool signedInVideo = false,
+  Completer<void>? holdBanner,
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1;
@@ -569,7 +577,11 @@ Future<_Harness> _openShelf(
     ..clear()
     ..clearLiveImages();
   final originalFiles = posterCacheManager.store.fileSystem;
-  final artworkReads = _ArtReads(originalFiles);
+  final artworkReads = _ArtReads(
+    originalFiles,
+    heldFile: holdBanner == null ? null : bannerFile,
+    release: holdBanner?.future,
+  );
   posterCacheManager.store.fileSystem = artworkReads;
   addTearDown(() {
     tester.view.reset();
@@ -856,10 +868,15 @@ void main() {
   testWidgets('long press expands the card; backdrop shrinks it back without opening details', (
     tester,
   ) async {
+    final bannerRelease = Completer<void>();
+    addTearDown(() {
+      if (!bannerRelease.isCompleted) bannerRelease.complete();
+    });
     final fixture = await _openShelf(
       tester,
       warm: true,
       bannerFile: bannerFile,
+      holdBanner: bannerRelease,
     );
     final originalCard = tester.getRect(find.byKey(_cardKey));
     await tester.longPress(find.byKey(_cardKey));
@@ -881,7 +898,38 @@ void main() {
     expect(fixture.source.fullCalls, 0);
     expect(find.text(_title), findsWidgets);
     expect(find.text(_story), findsWidgets);
+
+    // The metadata seed already names a banner, but its cached bytes are
+    // deliberately held. The real source poster may participate in the
+    // opening flight; the settled summary must not mount it as a temporary
+    // portrait while the banner is still unavailable.
+    final summary = find.byKey(_previewSummary);
+    try {
+      expect(
+        find.descendant(of: summary, matching: _artwork(_banner)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: summary, matching: _artwork(_poster)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: summary,
+          matching: find.byKey(_previewBlankArtwork),
+        ),
+        findsWidgets,
+      );
+      expect(_decodedArtwork(_banner), findsNothing);
+      await _capture(tester, capturePath, 'native-preview-banner-pending');
+    } finally {
+      if (!bannerRelease.isCompleted) bannerRelease.complete();
+    }
     await _waitForArtwork(tester, _banner);
+    expect(
+      find.descendant(of: summary, matching: _artwork(_poster)),
+      findsNothing,
+    );
     final bannerBounds = tester.getRect(find.byKey(_previewArtwork));
     final decodedBounds = tester.getRect(_decodedArtwork(_banner).first);
     expect(
@@ -910,6 +958,34 @@ void main() {
     expect(find.byKey(_cardKey).hitTestable(), findsOneWidget);
     expect(fixture.source.fullCalls, 0);
     expect(CardFlight.isAnimating.value, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a preview without any banner never paints a portrait substitute', (
+    tester,
+  ) async {
+    final fixture = await _openShelf(
+      tester,
+      warm: false,
+      bannerFile: bannerFile,
+    );
+    await tester.longPress(find.byKey(_cardKey));
+    await _frames(tester);
+    final summary = find.byKey(_previewSummary);
+    expect(summary, findsOneWidget);
+    expect(
+      find.descendant(of: summary, matching: find.byKey(_previewBlankArtwork)),
+      findsOneWidget,
+    );
+    expect(find.descendant(of: summary, matching: _artwork(_poster)), findsNothing);
+    expect(find.descendant(of: summary, matching: _artwork(_banner)), findsNothing);
+    expect(fixture.source.fullCalls, 0);
+    final panel = tester.getRect(find.byKey(_preview));
+    await tester.tapAt(Offset(panel.left / 2, panel.center.dy));
+    await _frames(tester);
+    expect(find.byKey(_preview), findsNothing);
+    expect(fixture.source.fullCalls, 0);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -995,6 +1071,10 @@ void main() {
 
       recorder.mark('long_press_expand');
       await recorder.longPress(card);
+      expect(
+        find.descendant(of: summary, matching: _artwork(_poster)),
+        findsNothing,
+      );
       await recorder.awaitArtwork(_banner);
       expect(find.byType(DetailsScreen), findsNothing);
       expect(source.fullCalls, 0);
