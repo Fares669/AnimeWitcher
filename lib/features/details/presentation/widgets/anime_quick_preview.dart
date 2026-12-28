@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -16,6 +17,7 @@ import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/catalog_vocabulary.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/interface_effects_scope.dart';
@@ -59,8 +61,9 @@ final _previewStacks = <NavigatorState>{};
 /// transition. Dismissing a preview is never a catalogue tap.
 Future<bool> showAnimeQuickPreview(
   BuildContext context,
-  MultimediaItem item,
-) async {
+  MultimediaItem item, {
+  bool touchLongPress = false,
+}) async {
   if (!context.mounted || !canOpenAnimeQuickPreview(item)) return false;
   final navigator = Navigator.of(context, rootNavigator: true);
   if (!_previewStacks.add(navigator)) return false;
@@ -82,7 +85,14 @@ Future<bool> showAnimeQuickPreview(
       barrierColor: Colors.black.withValues(alpha: 0.43),
       builder: (_) => AnimeQuickPreviewDialog(item: item),
     );
-    final result = await navigator.push<bool>(route);
+    final pending = navigator.push<bool>(route);
+    // Only a successfully opened phone preview earns a physical confirmation.
+    // Remote select repeats, mouse/context gestures and semantic actions
+    // take this same route without vibrating the device.
+    if (touchLongPress && context.isHandset && !context.isTv) {
+      unawaited(HapticFeedback.lightImpact());
+    }
+    final result = await pending;
     await route.completed;
     return result == true;
   } finally {
@@ -168,6 +178,8 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                                     width: width,
                                     bannerHeight: bannerHeight,
                                     loading: seed.isLoading,
+                                    confirmedArtwork: !seed.isLoading &&
+                                        seed.asData?.value != null,
                                   ),
                                 ),
                               ),
@@ -318,12 +330,14 @@ class _PreviewSummary extends StatelessWidget {
     required this.width,
     required this.bannerHeight,
     required this.loading,
+    required this.confirmedArtwork,
   });
 
   final MultimediaItem item;
   final double width;
   final double bannerHeight;
   final bool loading;
+  final bool confirmedArtwork;
 
   void _open(BuildContext context) {
     if (CardFlight.openFromPreview(
@@ -379,7 +393,12 @@ class _PreviewSummary extends StatelessWidget {
                 key: const ValueKey('quick-preview-artwork'),
                 width: width,
                 height: bannerHeight,
-                child: _PreviewArtwork(item: item, width: width),
+                child: _PreviewArtwork(
+                  item: item,
+                  width: width,
+                  height: bannerHeight,
+                  confirmedArtwork: confirmedArtwork,
+                ),
               ),
               // End fully opaque before the image ends, then paint across
               // its bottom edge. This removes even a fractional-pixel seam
@@ -530,34 +549,67 @@ class _PreviewGenres extends StatelessWidget {
 }
 
 class _PreviewArtwork extends StatelessWidget {
-  const _PreviewArtwork({required this.item, required this.width});
+  const _PreviewArtwork({
+    required this.item,
+    required this.width,
+    required this.height,
+    required this.confirmedArtwork,
+  });
 
   final MultimediaItem item;
   final double width;
+  final double height;
+  final bool confirmedArtwork;
 
   @override
   Widget build(BuildContext context) {
     final banner = AppImageFallbacks.optional(item.bannerUrl);
-    if (banner == null) return const _PreviewBlankArtwork();
+    // An unknown URL while metadata is still loading is not evidence that
+    // the title has no banner. Wait until the native seed has answered.
+    if (banner == null && !confirmedArtwork) {
+      return const _PreviewBlankArtwork();
+    }
     return ArtworkDecode(
       paintedWidth: width,
       sizeHighQualityToDisplay: true,
-      builder: (context, decodeWidth) => FallbackPosterImage(
-        imageUrl: banner,
-        malId: null,
-        preferBanner: true,
-        fit: BoxFit.cover,
-        memCacheWidth: decodeWidth,
-        placeholder: (_) => const _PreviewBlankArtwork(),
-        errorWidget: (_) => const _PreviewBlankArtwork(),
-      ),
+      builder: (context, decodeWidth) {
+        Widget posterCrop() {
+          final poster = AppImageFallbacks.optional(item.posterUrl);
+          if (poster == null || poster == banner) {
+            return const _PreviewBlankArtwork();
+          }
+          return FallbackPosterImage(
+            key: const ValueKey('quick-preview-poster-crop'),
+            imageUrl: poster,
+            malId: null,
+            fit: BoxFit.cover,
+            alignment: const Alignment(0, -0.2),
+            width: width,
+            height: height,
+            memCacheWidth: decodeWidth,
+            reuseDecodedCache: true,
+            placeholder: (_) => const _PreviewBlankArtwork(),
+            errorWidget: (_) => const _PreviewBlankArtwork(),
+          );
+        }
+        if (banner == null) return posterCrop();
+        return FallbackPosterImage(
+          key: ValueKey(('quick-preview-banner', banner)),
+          imageUrl: banner,
+          malId: null,
+          preferBanner: true,
+          fit: BoxFit.cover,
+          memCacheWidth: decodeWidth,
+          placeholder: (_) => const _PreviewBlankArtwork(),
+          errorWidget: (_) => posterCrop(),
+        );
+      },
     );
   }
 }
 
-/// A quick preview never mounts a portrait or triggers another poster fetch
-/// behind the user's back. The existing source card still flies into this
-/// slot, but the destination waits for its own landscape image.
+/// The destination stays neutral while its landscape art is pending. Only
+/// confirmed missing/failed banner art can reveal the wide poster crop.
 class _PreviewBlankArtwork extends StatelessWidget {
   const _PreviewBlankArtwork();
 

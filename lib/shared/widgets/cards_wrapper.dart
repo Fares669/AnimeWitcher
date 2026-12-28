@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,9 @@ class CardsWrapper extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  /// Optional override for physical touch only. Other pointer types, remote
+  /// repeats and keyboard actions still use [onLongPress].
+  final VoidCallback? onTouchLongPress;
   final VoidCallback? onSecondaryTap;
 
   /// An optional focused-card action on Context Menu or Shift+F10.
@@ -30,6 +34,7 @@ class CardsWrapper extends StatefulWidget {
     required this.child,
     required this.onTap,
     this.onLongPress,
+    this.onTouchLongPress,
     this.onSecondaryTap,
     this.onKeyboardContextAction,
     this.scaleFactor = 1.03,
@@ -62,6 +67,29 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   /// Set to true once the first KeyRepeatEvent fires (OS-level long press).
   bool _longPressTriggered = false;
+  int? _primaryPointer;
+  PointerDeviceKind? _primaryPointerKind;
+
+  void _onPointerDown(PointerDownEvent event) {
+    if (_primaryPointer != null || event.buttons != kPrimaryButton) return;
+    _primaryPointer = event.pointer;
+    _primaryPointerKind = event.kind;
+  }
+
+  void _clearPointer(PointerEvent event) {
+    if (_primaryPointer != event.pointer) return;
+    _primaryPointer = null;
+    _primaryPointerKind = null;
+  }
+
+  void _pointerLongPress() {
+    if (_primaryPointerKind == PointerDeviceKind.touch &&
+        widget.onTouchLongPress != null) {
+      widget.onTouchLongPress!();
+    } else {
+      widget.onLongPress?.call();
+    }
+  }
 
   @override
   void initState() {
@@ -231,6 +259,20 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   @override
   Widget build(BuildContext context) {
+    final gesture = GestureDetector(
+      onTap: _activate,
+      onLongPress: widget.onLongPress == null && widget.onTouchLongPress == null
+          ? null
+          : _pointerLongPress,
+      onSecondaryTap: widget.onSecondaryTap,
+      child: widget.retainChildOnScale
+          ? _CardFace(
+              animation: _scaleAnimation,
+              decoration: _decoration(context),
+              child: widget.child,
+            )
+          : Builder(builder: _buildCard),
+    );
     final controls = Focus(
       focusNode: _node,
       onFocusChange: _onFocusChange,
@@ -292,18 +334,14 @@ class _CardsWrapperState extends State<CardsWrapper>
       child: MouseRegion(
         onEnter: (_) => _onHover(true),
         onExit: (_) => _onHover(false),
-        child: GestureDetector(
-          onTap: _activate,
-          onLongPress: widget.onLongPress,
-          onSecondaryTap: widget.onSecondaryTap,
-          child: widget.retainChildOnScale
-              ? _CardFace(
-                  animation: _scaleAnimation,
-                  decoration: _decoration(context),
-                  child: widget.child,
-                )
-              : Builder(builder: _buildCard),
-        ),
+        child: widget.onTouchLongPress == null
+            ? gesture
+            : Listener(
+                onPointerDown: _onPointerDown,
+                onPointerUp: _clearPointer,
+                onPointerCancel: _clearPointer,
+                child: gesture,
+              ),
       ),
     );
     return CardFlightSource(

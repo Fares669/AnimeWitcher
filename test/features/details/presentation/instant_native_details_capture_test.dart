@@ -315,6 +315,8 @@ final class _HeldNative extends AnimeWitcherNativeProvider {
   @override
   Future<MultimediaItem?> loadDetailsSeed(MultimediaItem item) async {
     seedCalls++;
+    final loading = pendingDetailsSeed(item);
+    if (loading != null) return loading;
     return cachedDetailsSeed(item);
   }
 
@@ -372,8 +374,14 @@ Finder _decodedArtwork(String url) => find.byElementPredicate((element) {
       url;
 });
 
-Future<void> _waitForArtwork(WidgetTester tester, String url) async {
-  final decoded = _decodedArtwork(url);
+Future<void> _waitForArtwork(
+  WidgetTester tester,
+  String url, {
+  Finder? within,
+}) async {
+  final decoded = within == null
+      ? _decodedArtwork(url)
+      : find.descendant(of: within, matching: _decodedArtwork(url));
   for (var i = 0; i < 160 && decoded.evaluate().isEmpty; i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 10)),
@@ -962,13 +970,14 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a preview without any banner never paints a portrait substitute', (
+  testWidgets('missing banner is confirmed before displaying a full-bleed cropped poster', (
     tester,
   ) async {
     final fixture = await _openShelf(
       tester,
       warm: false,
       bannerFile: bannerFile,
+      pendingWarmup: true,
     );
     await tester.longPress(find.byKey(_cardKey));
     await _frames(tester);
@@ -981,6 +990,34 @@ void main() {
     expect(find.descendant(of: summary, matching: _artwork(_poster)), findsNothing);
     expect(find.descendant(of: summary, matching: _artwork(_banner)), findsNothing);
     expect(fixture.source.fullCalls, 0);
+    expect(fixture.source.pending!.isCompleted, isFalse);
+    expect(fixture.source.seedCalls, greaterThan(0));
+
+    // The actual metadata lookup confirms there is no banner. Only now may
+    // the preview crop its poster into the SAME landscape artwork slot.
+    fixture.source.pending!.complete(
+      _card().copyWith(description: _story, tags: const ['أكشن', 'مغامرات']),
+    );
+    await _frames(tester);
+    final artwork = find.byKey(_previewArtwork);
+    final poster = find.descendant(of: artwork, matching: _artwork(_poster));
+    expect(poster, findsOneWidget);
+    expect(find.byKey(const ValueKey('quick-preview-poster-crop')), findsOneWidget);
+    expect(tester.widget<FallbackPosterImage>(poster).fit, BoxFit.cover);
+    await _waitForArtwork(tester, _poster, within: artwork);
+    final decoded = find.descendant(
+      of: artwork,
+      matching: _decodedArtwork(_poster),
+    );
+    final bannerBounds = tester.getRect(artwork);
+    final posterBounds = tester.getRect(decoded.first);
+    expect(bannerBounds.width / bannerBounds.height, closeTo(16 / 9, 0.02));
+    expect(posterBounds.width, greaterThanOrEqualTo(bannerBounds.width - 1));
+    expect(posterBounds.height, greaterThanOrEqualTo(bannerBounds.height - 1));
+    expect(find.descendant(of: summary, matching: _artwork(_banner)), findsNothing);
+    expect(fixture.source.fullCalls, 0);
+    await _capture(tester, capturePath, 'native-preview-no-banner-poster');
+
     final panel = tester.getRect(find.byKey(_preview));
     await tester.tapAt(Offset(panel.left / 2, panel.center.dy));
     await _frames(tester);

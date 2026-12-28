@@ -643,6 +643,11 @@ class MultimediaCard extends StatelessWidget {
           child: CardsWrapper(
             onTap: onTap,
             onLongPress: effectiveLongPress,
+            onTouchLongPress: preview == null
+                ? null
+                : () => unawaited(
+                    _openQuickPreview(context, preview, touchLongPress: true),
+                  ),
             onSecondaryTap: defaultPreview ? effectiveLongPress : null,
             onKeyboardContextAction: defaultPreview || enableKeyboardSelection
                 ? effectiveLongPress
@@ -664,12 +669,17 @@ class MultimediaCard extends StatelessWidget {
 
   Future<void> _openQuickPreview(
     BuildContext context,
-    MultimediaItem item,
-  ) async {
+    MultimediaItem item, {
+    bool touchLongPress = false,
+  }) async {
     final navigator = Navigator.of(context, rootNavigator: true);
     final open = await CardFlight.run(
       context,
-      () => showAnimeQuickPreview(context, item),
+      () => showAnimeQuickPreview(
+        context,
+        item,
+        touchLongPress: touchLongPress,
+      ),
       identity: heroTag,
     );
     if (!open || !navigator.mounted) return;

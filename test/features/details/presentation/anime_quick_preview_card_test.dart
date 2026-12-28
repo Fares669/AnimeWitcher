@@ -14,6 +14,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:go_router/go_router.dart';
@@ -58,6 +60,7 @@ Future<void> _mount(
   FutureOr<MultimediaItem?> Function(MultimediaItem)? seed,
   Size size = const Size(430, 932),
   double textScale = 1,
+  NavigationMode? navigationMode,
   bool routeDetails = false,
 }) async {
   final storage = MemoryStorageService();
@@ -111,7 +114,10 @@ Future<void> _mount(
   if (router != null) addTearDown(router.dispose);
   final theme = AppTheme.createDarkTheme(null);
   Widget builder(BuildContext context, Widget? child) => MediaQuery(
-    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+    data: MediaQuery.of(context).copyWith(
+      textScaler: TextScaler.linear(textScale),
+      navigationMode: navigationMode,
+    ),
     child: child!,
   );
   await tester.pumpWidget(
@@ -144,6 +150,20 @@ Future<void> _mount(
     ),
   );
   await tester.pumpAndSettle();
+}
+
+List<MethodCall> _recordHaptics() {
+  final calls = <MethodCall>[];
+  final messenger = TestDefaultBinaryMessengerBinding.instance
+      .defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'HapticFeedback.vibrate') calls.add(call);
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return calls;
 }
 
 void main() {
@@ -184,6 +204,10 @@ void main() {
     expect(find.byKey(_preview), findsOneWidget);
     expect(seedReads, 1);
     expect(taps, 1);
+    // No banner URL has been established yet. Do not mount a crop while the
+    // initial native seed read is still pending.
+    expect(find.byKey(const ValueKey('quick-preview-blank-artwork')), findsOneWidget);
+    expect(find.byKey(const ValueKey('quick-preview-poster-crop')), findsNothing);
     first.complete(item.copyWith(
       description: 'تبدأ المغامرة تحت سماء مليئة بالنجوم بحثًا عن مدينة منسية.',
       year: 2026,
@@ -197,7 +221,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.byKey(_synopsis), findsOneWidget);
-    // No banner was supplied; the preview never mounts another poster.
+    // This fixture has neither banner nor poster, even after resolution.
     expect(
       find.descendant(
         of: find.byKey(_summary),
@@ -331,6 +355,7 @@ void main() {
   });
 
   testWidgets('custom long press and selection preserve their existing actions', (tester) async {
+    final haptics = _recordHaptics();
     var toggles = 0;
     var seedReads = 0;
     await _mount(
@@ -349,11 +374,13 @@ void main() {
     expect(toggles, 1);
     expect(seedReads, 0);
     expect(find.byKey(_preview), findsNothing);
+    expect(haptics, isEmpty);
     await tester.tap(find.byType(MultimediaCard));
     expect(toggles, 2);
   });
 
   testWidgets('remote short select navigates; held select previews only once', (tester) async {
+    final haptics = _recordHaptics();
     var taps = 0;
     var seedReads = 0;
     final node = FocusNode();
@@ -385,12 +412,63 @@ void main() {
     expect(find.byKey(_preview), findsOneWidget);
     expect(seedReads, 1);
     expect(taps, 1);
+    expect(haptics, isEmpty);
     await tester.tapAt(const Offset(4, 4));
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsNothing);
     expect(taps, 1);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('phone touch long press confirms exactly once; pointer menu does not vibrate', (tester) async {
+    final haptics = _recordHaptics();
+    await _mount(tester, item: _item(), onTap: () {});
+    final card = find.byType(MultimediaCard);
+    final touch = await tester.startGesture(tester.getCenter(card));
+    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+    expect(find.byKey(_preview), findsOneWidget);
+    expect(haptics.length, 1);
+    expect(haptics.single.arguments, 'HapticFeedbackType.lightImpact');
+    // Keeping the initiating finger down cannot replay the confirmation.
+    await tester.pump(const Duration(seconds: 1));
+    await touch.up();
+    await tester.pumpAndSettle();
+    expect(haptics.length, 1);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+
+    final mouse = await tester.startGesture(
+      tester.getCenter(card),
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.byKey(_preview), findsOneWidget);
+    expect(haptics.length, 1);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('desktop and TV touch previews do not vibrate', (tester) async {
+    final haptics = _recordHaptics();
+    final directional = defaultTargetPlatform == TargetPlatform.android;
+    await _mount(
+      tester,
+      item: _item(),
+      onTap: () {},
+      navigationMode: directional ? NavigationMode.directional : null,
+    );
+    await tester.longPress(find.byType(MultimediaCard));
+    await tester.pumpAndSettle();
+    expect(find.byKey(_preview), findsOneWidget);
+    expect(haptics, isEmpty);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.android}));
 
   testWidgets('narrow landscape and enlarged Arabic keep the actions reachable', (tester) async {
     await _mount(
