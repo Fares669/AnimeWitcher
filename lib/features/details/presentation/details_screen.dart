@@ -1144,10 +1144,16 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(top: 32, bottom: 24),
-            child: _buildDetailsErrorPanel(context),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AnimeInformationSection(item: item),
+                _buildDetailsErrorPanel(context),
+              ],
+            ),
           ),
         )
-      else if (!detailsAsync.isLoading) ...[
+      else ...[
         _SliverStageGate(
           stage: _belowFoldStage,
           minStage: 1,
@@ -1158,28 +1164,33 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  AnimeInformationSection(item: item),
-                  DetailsAnimeNews(item: item),
+                  AnimeInformationSection(
+                    item: item,
+                    isLoading: detailsAsync.isLoading,
+                  ),
+                  if (!detailsAsync.isLoading) DetailsAnimeNews(item: item),
                 ],
               ),
             ),
           ),
         ),
-        _SliverStageGate(
-          stage: _belowFoldStage,
-          minStage: 2,
-          builder: (_) => SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 24, bottom: 24),
-              child: _buildDetailsExtraTabs(item),
+        if (!detailsAsync.isLoading)
+          _SliverStageGate(
+            stage: _belowFoldStage,
+            minStage: 2,
+            builder: (_) => SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 24, bottom: 24),
+                child: _buildDetailsExtraTabs(item),
+              ),
             ),
           ),
-        ),
-        _SliverStageGate(
-          stage: _belowFoldStage,
-          minStage: 3,
-          builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
-        ),
+        if (!detailsAsync.isLoading)
+          _SliverStageGate(
+            stage: _belowFoldStage,
+            minStage: 3,
+            builder: (_) => DetailsCommentsPreview(item: item, sliver: true),
+          ),
       ],
     ];
   }
@@ -1604,22 +1615,30 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
       valueListenable: _belowFoldStage,
       builder: (context, stage, _) {
         if (detailsState.hasError) {
-          return _buildDetailsErrorPanel(context);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AnimeInformationSection(item: item),
+              _buildDetailsErrorPanel(context),
+            ],
+          );
         }
-        if (detailsState.isLoading) return const SizedBox.shrink();
         if (stage == 0) {
           return const SizedBox(height: 640);
         }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AnimeInformationSection(item: item),
-            DetailsAnimeNews(item: item),
-            if (stage >= 2) ...[
+            AnimeInformationSection(
+              item: item,
+              isLoading: detailsState.isLoading,
+            ),
+            if (!detailsState.isLoading) DetailsAnimeNews(item: item),
+            if (!detailsState.isLoading && stage >= 2) ...[
               const SizedBox(height: 24),
               _buildDetailsExtraTabs(item),
             ],
-            if (stage >= 3) ...[
+            if (!detailsState.isLoading && stage >= 3) ...[
               const SizedBox(height: 32),
               DetailsCommentsPreview(item: item),
             ],

@@ -5,13 +5,17 @@ import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_quick_preview.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -19,9 +23,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../support/memory_storage_service.dart';
 
 const _preview = ValueKey('anime-quick-preview');
-const _close = ValueKey('quick-preview-close');
-const _details = ValueKey('quick-preview-open-details');
 const _synopsis = ValueKey('quick-preview-synopsis');
+const _fakeDetails = ValueKey('fixture-full-details');
+const _morph = ValueKey('card-flight-preview-morph');
+const _summary = ValueKey('quick-preview-summary');
 
 MultimediaItem _item({
   String? provider = animeWitcherNativeProviderId,
@@ -52,6 +57,7 @@ Future<void> _mount(
   FutureOr<MultimediaItem?> Function(MultimediaItem)? seed,
   Size size = const Size(430, 932),
   double textScale = 1,
+  bool routeDetails = false,
 }) async {
   final storage = MemoryStorageService();
   final service = AnimeWitcherAccountService(
@@ -61,6 +67,52 @@ Future<void> _mount(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  final home = Scaffold(
+    body: Center(
+      child: SizedBox(
+        width: 130,
+        height: 250,
+        child: MultimediaCard.fromItem(
+          item: item,
+          heroTag: 'quick-preview-fixture',
+          onTap: onTap,
+          onLongPress: onLongPress,
+          selection: selection,
+          focusNode: focusNode,
+        ),
+      ),
+    ),
+  );
+  final router = routeDetails
+      ? GoRouter(
+          routes: [
+            GoRoute(path: '/', builder: (_, _) => home),
+            GoRoute(
+              path: '/details',
+              pageBuilder: (_, state) {
+                final extra = state.extra! as DetailsRouteExtra;
+                final child = Scaffold(
+                  key: _fakeDetails,
+                  body: Text(extra.item.title),
+                );
+                return extra.flight == null
+                    ? MaterialPage<void>(key: state.pageKey, child: child)
+                    : CardFlightPage<void>(
+                        key: state.pageKey,
+                        flight: extra.flight!,
+                        child: child,
+                      );
+              },
+            ),
+          ],
+        )
+      : null;
+  if (router != null) addTearDown(router.dispose);
+  final theme = AppTheme.createDarkTheme(null);
+  Widget builder(BuildContext context, Widget? child) => MediaQuery(
+    data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
+    child: child!,
+  );
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -71,32 +123,23 @@ Future<void> _mount(
           (ref, requested) => seed?.call(requested),
         ),
       ],
-      child: MaterialApp(
-        locale: const Locale('ar'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        theme: AppTheme.createDarkTheme(null),
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(textScale)),
-          child: child!,
-        ),
-        home: Scaffold(
-          body: Center(
-            child: SizedBox(
-              width: 130,
-              height: 250,
-              child: MultimediaCard.fromItem(
-                item: item,
-                heroTag: 'quick-preview-fixture',
-                onTap: onTap,
-                onLongPress: onLongPress,
-                selection: selection,
-                focusNode: focusNode,
-              ),
+      child: router == null
+          ? MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: theme,
+              builder: builder,
+              home: home,
+            )
+          : MaterialApp.router(
+              routerConfig: router,
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: theme,
+              builder: builder,
             ),
-          ),
-        ),
-      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -109,6 +152,7 @@ void main() {
     expect(canOpenAnimeQuickPreview(_item(type: MultimediaContentType.manga)), isFalse);
     expect(canOpenAnimeQuickPreview(_item(type: MultimediaContentType.other)), isFalse);
     expect(canOpenAnimeQuickPreview(_item(provider: 'other-source')), isFalse);
+    expect(canOpenAnimeQuickPreview(_item(provider: 'Local')), isFalse);
     expect(canOpenAnimeQuickPreview(_item(url: 'https://other.test/watch/fixture-show')), isFalse);
     expect(canOpenAnimeQuickPreview(_item(url: 'https://animewitcher.com/watch/a%2Fb')), isFalse);
   });
@@ -142,34 +186,92 @@ void main() {
     first.complete(item.copyWith(
       description: 'تبدأ المغامرة تحت سماء مليئة بالنجوم بحثًا عن مدينة منسية.',
       year: 2026,
+      tags: ['مغامرة', 'خيال'],
     ));
     await tester.pumpAndSettle();
     expect(find.byKey(_synopsis), findsOneWidget);
     expect(find.textContaining('مدينة منسية'), findsOneWidget);
+    expect(find.textContaining('مغامرة'), findsOneWidget);
     expect(find.byKey(const ValueKey('anime-preview-favorite')), findsOneWidget);
     expect(find.byKey(const ValueKey('anime-preview-choose-list')), findsOneWidget);
-    await tester.tap(find.byKey(_close));
+    await tester.tapAt(const Offset(4, 4));
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsNothing);
     expect(taps, 1);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('explicit View details calls the original catalogue action exactly once', (tester) async {
+  testWidgets('summary story opens full CardFlight directly and Back returns to the shelf', (tester) async {
     var taps = 0;
     await _mount(
       tester,
       item: _item(),
       onTap: () => taps++,
+      routeDetails: true,
+      seed: (item) => item.copyWith(description: 'قصة اختبار قصيرة لرحلة الفريق.'),
     );
     await tester.longPress(find.byType(MultimediaCard));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.byKey(_details));
+    final previewRoute =
+        ModalRoute.of(tester.element(find.byKey(_preview)));
+    expect(CardFlight.isFlightRoute(previewRoute), isTrue);
+
+    await tester.tap(find.byKey(_synopsis).hitTestable());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final detailRoute = ModalRoute.of(
+      tester.element(find.byKey(_fakeDetails)),
+    );
+    expect(CardFlight.isFlightRoute(detailRoute), isTrue);
+    expect(find.byKey(const ValueKey('card-flight-clip')), findsOneWidget);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(_details).hitTestable());
+    expect(find.byKey(_fakeDetails), findsOneWidget);
+    expect(find.byKey(_preview, skipOffstage: false), findsNothing);
+    expect(taps, 0);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(MultimediaCard), findsOneWidget);
+    expect(find.byKey(_preview), findsNothing);
+    expect(find.byKey(_fakeDetails), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('actual preview morph expands from poster and shrinks on backdrop dismiss', (tester) async {
+    await _mount(
+      tester,
+      item: _item(),
+      onTap: () {},
+      seed: (item) => item.copyWith(description: 'قصة جاهزة على البطاقة.'),
+    );
+    final card = find.byType(MultimediaCard);
+    final source = find.descendant(
+      of: card,
+      matching: find.byType(CardFlightSource),
+    );
+    final sourceRect = tester.getRect(source);
+    await tester.longPress(card);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    expect(find.byKey(_morph), findsOneWidget);
+    final opening = tester.getRect(find.byKey(_morph));
+    expect(opening.width, greaterThan(sourceRect.width));
+    expect(tester.renderObject<RenderOpacity>(source).opacity, 0);
+    await tester.pumpAndSettle();
+    final target = tester.getRect(find.byKey(_summary));
+    expect(opening.width, lessThan(target.width));
+
+    // This point is outside the preview panel and its menu.
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    expect(find.byKey(_morph), findsOneWidget);
+    final closing = tester.getRect(find.byKey(_morph));
+    expect(closing.width, lessThan(target.width));
+    expect(closing.width, greaterThan(sourceRect.width));
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsNothing);
-    expect(taps, 1);
+    expect(tester.renderObject<RenderOpacity>(source).opacity, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -228,7 +330,7 @@ void main() {
     expect(find.byKey(_preview), findsOneWidget);
     expect(seedReads, 1);
     expect(taps, 1);
-    await tester.tap(find.byKey(_close));
+    await tester.tapAt(const Offset(4, 4));
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsNothing);
     expect(taps, 1);

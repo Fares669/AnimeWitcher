@@ -9,6 +9,7 @@ import '../../../../core/extensions/item_provider_resolution.dart';
 import '../../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../../core/utils/digit_normalization.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 import '../../../home/presentation/view_all_screen.dart';
 
 final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}$');
@@ -66,6 +67,7 @@ List<String> normalizedAnimeStudios(String? raw) {
 
 class AnimeInformationSection extends StatelessWidget {
   final MultimediaItem item;
+  final bool isLoading;
 
   /// Optional override used by focused widget tests and embedders. The normal
   /// details screen uses AnimeWitcher's native studio browser automatically.
@@ -74,6 +76,7 @@ class AnimeInformationSection extends StatelessWidget {
   const AnimeInformationSection({
     super.key,
     required this.item,
+    this.isLoading = false,
     this.onStudioTap,
   });
 
@@ -153,14 +156,17 @@ class AnimeInformationSection extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     _AnimeInfoEntry? entry(
+      String field,
       String ar,
       String en,
       dynamic value, {
       bool showFullValue = false,
+      bool reserveWhileLoading = true,
     }) {
       final cleaned = cleanAnimeInfoValue(value);
-      if (cleaned == null) return null;
+      if (cleaned == null && !(isLoading && reserveWhileLoading)) return null;
       return _AnimeInfoEntry(
+        field: field,
         label: appText(context, english: en, arabic: ar),
         value: cleaned,
         showFullValue: showFullValue,
@@ -187,6 +193,7 @@ class AnimeInformationSection extends StatelessWidget {
 
     final entries = <_AnimeInfoEntry?>[
       entry(
+        'source',
         'المصدر',
         'Source',
         source == null || !english
@@ -194,35 +201,48 @@ class AnimeInformationSection extends StatelessWidget {
             : catalogEnglishLabel('sources', source),
       ),
       entry(
+        'country',
         'البلد',
         'Country',
         country == null || !english
             ? country
             : catalogEnglishLabel('countries', country),
+        reserveWhileLoading: false,
       ),
-      entry('مدة الحلقة', 'Episode duration', _durationLabel(context, data)),
-      if (startDate != null || endDate != null) ...[
+      entry(
+        'duration',
+        'مدة الحلقة',
+        'Episode duration',
+        _durationLabel(context, data),
+      ),
+      if (isLoading || startDate != null || endDate != null) ...[
         _AnimeInfoEntry(
+          field: 'start',
           label: appText(context, english: 'Aired from', arabic: 'بداية العرض'),
-          value: startDate ?? '?',
+          value: startDate ?? (isLoading ? null : '?'),
         ),
         _AnimeInfoEntry(
-          label: appText(
-            context,
-            english: 'Aired until',
-            arabic: 'نهاية العرض',
-          ),
-          value: endDate ?? '?',
+          field: 'end',
+          label: appText(context, english: 'Aired until', arabic: 'نهاية العرض'),
+          value: endDate ?? (isLoading ? null : '?'),
         ),
       ],
       if (studios.isNotEmpty)
         _AnimeInfoEntry(
+          field: 'studio',
           label: appText(context, english: 'Studio', arabic: 'الاستديو'),
           value: studios.join(', '),
           actionValues: studios,
           onValueTap: (studio) => _openStudioResults(context, studio),
+        )
+      else if (isLoading)
+        _AnimeInfoEntry(
+          field: 'studio',
+          label: appText(context, english: 'Studio', arabic: 'الاستديو'),
+          value: null,
         ),
       entry(
+        'english-title',
         'العنوان الإنجليزي',
         'English title',
         _read(data, const ['awEnglishTitle']),
@@ -242,13 +262,15 @@ class AnimeInformationSection extends StatelessWidget {
 }
 
 class _AnimeInfoEntry {
+  final String field;
   final String label;
-  final String value;
+  final String? value;
   final bool showFullValue;
   final List<String> actionValues;
   final ValueChanged<String>? onValueTap;
 
   const _AnimeInfoEntry({
+    required this.field,
     required this.label,
     required this.value,
     this.showFullValue = false,
@@ -273,7 +295,9 @@ class _AnimeInfoValue extends StatelessWidget {
     return buildDetailsInformationCell(
       theme: theme,
       label: entry.label,
-      value: hasActions
+      value: entry.value == null
+          ? _AnimeInfoValueSkeleton(field: entry.field)
+          : hasActions
           ? Wrap(
               spacing: 7,
               runSpacing: 7,
@@ -307,9 +331,59 @@ class _AnimeInfoValue extends StatelessWidget {
             )
           : buildDetailsInformationValue(
               theme: theme,
-              value: entry.value,
+              value: entry.value!,
               wrapValue: entry.showFullValue,
             ),
+    );
+  }
+}
+
+/// Keep each unresolved value in its original metadata cell. The surrounding
+/// card, localized label, wrap layout and known values do not shimmer.
+class _AnimeInfoValueSkeleton extends StatelessWidget {
+  const _AnimeInfoValueSkeleton({required this.field});
+
+  final String field;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final textSize = theme.textTheme.bodyMedium?.fontSize ?? 14;
+    final lineHeight = MediaQuery.textScalerOf(context).scale(textSize) * 1.25;
+    final isStudio = field == 'studio';
+    final isTitle = field == 'english-title';
+    final width = switch (field) {
+      'source' => 64.0,
+      'duration' => 80.0,
+      'start' || 'end' => 94.0,
+      'studio' => 88.0,
+      _ => 144.0,
+    };
+
+    Widget bar(double width) => SizedBox(
+      height: isStudio ? lineHeight + 7 : lineHeight,
+      child: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ShimmerPlaceholder.rectangular(
+          width: width,
+          height: isStudio ? lineHeight + 4 : lineHeight * 0.68,
+          borderRadius: isStudio ? 999 : 4,
+        ),
+      ),
+    );
+
+    return Semantics(
+      key: ValueKey('anime-info-loading-$field'),
+      label: appText(context, english: 'Loading', arabic: 'جارٍ التحميل'),
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bar(width),
+          if (isTitle) bar(102),
+        ],
+      ),
     );
   }
 }

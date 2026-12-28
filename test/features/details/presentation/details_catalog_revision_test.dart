@@ -1943,26 +1943,36 @@ void main() {
         ),
       );
       const frame = Duration(milliseconds: 16);
-      // The first post-frame item publication must not rebuild the same
-      // loading shell. Keep the spinner running until basic metadata arrives.
-      final shell = tester.widget<Scaffold>(find.byType(Scaffold));
-      final spinner = tester.element(find.byType(CircularProgressIndicator));
-      await tester.pump(frame);
-      expect(tester.widget<Scaffold>(find.byType(Scaffold)), same(shell));
-      expect(
-        tester.element(find.byType(CircularProgressIndicator)),
-        same(spinner),
-      );
-      provider.basic.complete();
-      for (var i = 0; i < 8; i++) {
-        await tester.pump(frame);
-      }
-      expect(spinner.mounted, isFalse);
       DetailsDesktopHero hero() =>
           tester.widget(find.byType(DetailsDesktopHero));
       DetailsExtraTabs tabs() => tester.widget(find.byType(DetailsExtraTabs));
       DetailsState snapshot() =>
           container.read(detailsControllerProvider(_url));
+
+      // There is no replacement full-page loading shell any more. The
+      // opening card owns a visible, mounted hero throughout that same
+      // post-frame publication and subsequent authoritative metadata read.
+      final shell = tester.element(find.byType(Scaffold));
+      final openingHero = tester.element(find.byType(DetailsDesktopHero));
+      expect(hero().displayItem.title, item.title);
+      expect(snapshot().details.isLoading, isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.pump(frame);
+      expect(tester.element(find.byType(Scaffold)), same(shell));
+      expect(
+        tester.element(find.byType(DetailsDesktopHero)),
+        same(openingHero),
+      );
+      expect(hero().displayItem.title, item.title);
+      expect(snapshot().details.isLoading, isTrue);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      provider.basic.complete();
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(frame);
+      }
+      expect(tester.element(find.byType(Scaffold)), same(shell));
+      expect(tester.element(find.byType(DetailsDesktopHero)), same(openingHero));
+      expect(snapshot().details.isLoading, isFalse);
       final before = hero();
       expect(before.displayItem.title, _sourceTitle);
       expect(provider.similarReads, 1);

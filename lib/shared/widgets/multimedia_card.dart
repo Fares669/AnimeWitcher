@@ -667,7 +667,11 @@ class MultimediaCard extends StatelessWidget {
     MultimediaItem item,
   ) async {
     final navigator = Navigator.of(context, rootNavigator: true);
-    final open = await showAnimeQuickPreview(context, item);
+    final open = await CardFlight.run(
+      context,
+      () => showAnimeQuickPreview(context, item),
+      identity: heroTag,
+    );
     if (!open || !navigator.mounted) return;
 
     if (context.mounted) {

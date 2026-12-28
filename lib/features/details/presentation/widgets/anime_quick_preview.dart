@@ -5,8 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/animewitcher_comment_models.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/router/app_router.dart';
 import '../../../../core/extensions/native_provider_resolution.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_label.dart';
@@ -14,6 +16,7 @@ import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/catalog_vocabulary.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/interface_effects_scope.dart';
 import '../../../../shared/widgets/poster_plate.dart';
@@ -25,6 +28,7 @@ import 'details_ratings_row.dart';
 /// or an arbitrary title as a native Firestore document.
 bool canOpenAnimeQuickPreview(MultimediaItem item) {
   if (!isAnimeWitcherCommentItem(item) ||
+      const {'Local', 'Remote'}.contains(item.provider?.trim()) ||
       !const {
         MultimediaContentType.anime,
         MultimediaContentType.series,
@@ -57,6 +61,14 @@ bool canOpenAnimeQuickPreview(MultimediaItem item) {
 final nativeQuickPreviewSeedProvider = FutureProvider.autoDispose
     .family<MultimediaItem?, MultimediaItem>((ref, item) {
       if (!canOpenAnimeQuickPreview(item)) return null;
+      ref.watch(animeWitcherAccountControllerProvider.select((state) {
+        final profile = state.asData?.value.profile;
+        return (
+          profile?.uid,
+          profile?.documentId,
+          profile?.privacySettings.hideEcchiAnime,
+        );
+      }));
       try {
         final provider = ref.nativeProvider;
         if (provider == null) return null;
@@ -91,14 +103,13 @@ Future<bool> showAnimeQuickPreview(
     } on StateError {
       return false;
     }
-    final route = DialogRoute<bool>(
+    final route = CardFlight.previewRoute<bool>(
       context: context,
       themes: InheritedTheme.capture(
         from: context,
         to: navigator.context,
       ),
-      barrierDismissible: true,
-      barrierColor: Colors.black.withValues(alpha: 0.52),
+      barrierColor: Colors.black.withValues(alpha: 0.43),
       builder: (_) => AnimeQuickPreviewDialog(item: item),
     );
     final result = await navigator.push<bool>(route);
@@ -126,8 +137,18 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
           Positioned.fill(
             child: IgnorePointer(
               child: ClipRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                child: AnimatedBuilder(
+                  animation: ModalRoute.of(context)?.animation ??
+                      kAlwaysCompleteAnimation,
+                  builder: (context, child) {
+                    final progress =
+                        ModalRoute.of(context)?.animation?.value ?? 1.0;
+                    final sigma = 2.5 * progress.clamp(0.0, 1.0);
+                    return BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+                      child: child!,
+                    );
+                  },
                   child: const ColoredBox(color: Colors.transparent),
                 ),
               ),
@@ -146,33 +167,71 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                 width * 9 / 16,
                 math.max(84.0, constraints.maxHeight * 0.44),
               );
+              // The separate glass menu stays narrower than the full
+              // landscape summary, with a physical right edge in Arabic.
+              final menuWidth = MediaQuery.textScalerOf(context).scale(14) > 22
+                  ? width
+                  : math.min(width, math.max(240.0, width * 0.70));
+              void dismiss() => Navigator.of(context).pop(false);
               return Center(
-                child: SingleChildScrollView(
+                child: Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: margin,
                     vertical: 18,
                   ),
-                  child: _OpeningKeyReleaseGuard(
-                    child: FocusTraversalGroup(
-                      child: SizedBox(
-                        key: const ValueKey('anime-quick-preview'),
-                        width: width,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _PreviewSummary(
-                              item: shown,
-                              width: width,
-                              bannerHeight: bannerHeight,
-                              loading: seed.isLoading,
-                            ),
-                            const SizedBox(height: 10),
-                            _ActionPanel(
-                              blur: blur,
-                              child: AnimePreviewActions(item: shown),
-                            ),
-                          ],
+                  child: SingleChildScrollView(
+                    child: _OpeningKeyReleaseGuard(
+                      child: FocusTraversalGroup(
+                        child: SizedBox(
+                          key: const ValueKey('anime-quick-preview'),
+                          width: width,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              CardFlightPreviewTarget(
+                                child: AnimatedSize(
+                                  duration: MediaQuery.disableAnimationsOf(context)
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 180),
+                                  alignment: Alignment.topCenter,
+                                  child: _PreviewSummary(
+                                    key: const ValueKey('quick-preview-summary'),
+                                    item: shown,
+                                    width: width,
+                                    bannerHeight: bannerHeight,
+                                    loading: seed.isLoading,
+                                  ),
+                                ),
+                              ),
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                excludeFromSemantics: true,
+                                onTap: dismiss,
+                                child: const SizedBox(height: 10),
+                              ),
+                              CardFlightPreviewReveal(
+                                child: Stack(
+                                  alignment: AlignmentDirectional.centerStart,
+                                  children: [
+                                    Positioned.fill(
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        excludeFromSemantics: true,
+                                        onTap: dismiss,
+                                      ),
+                                    ),
+                                    SizedBox(
+                                      width: menuWidth,
+                                      child: _ActionPanel(
+                                        child: AnimePreviewActions(item: shown),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -237,6 +296,7 @@ class _OpeningKeyReleaseGuardState extends State<_OpeningKeyReleaseGuard> {
 
 class _PreviewSummary extends StatelessWidget {
   const _PreviewSummary({
+    super.key,
     required this.item,
     required this.width,
     required this.bannerHeight,
@@ -247,6 +307,18 @@ class _PreviewSummary extends StatelessWidget {
   final double width;
   final double bannerHeight;
   final bool loading;
+
+  void _open(BuildContext context) {
+    if (CardFlight.openFromPreview(
+      context,
+      () => item.openCatalogDetails(context),
+    )) {
+      return;
+    }
+    // With CardFlight disabled or a missing source, preserve the ordinary
+    // catalogue action after removing this dialog.
+    Navigator.of(context).pop(true);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -274,132 +346,107 @@ class _PreviewSummary extends StatelessWidget {
         side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.35)),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Stack(
-        children: [
-          SizedBox(
-            key: const ValueKey('quick-preview-artwork'),
-            width: width,
-            height: bannerHeight,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                _PreviewArtwork(item: item, width: width),
-                IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: const [0.0, 0.48, 0.78, 1.0],
-                        colors: [
-                          Colors.transparent,
-                          surface.withValues(alpha: 0),
-                          surface.withValues(alpha: 0.46),
-                          surface,
-                        ],
+      child: Semantics(
+        button: true,
+        hint: appText(context, english: 'View details', arabic: 'عرض التفاصيل'),
+        child: InkWell(
+          autofocus: FocusManager.instance.highlightMode ==
+              FocusHighlightMode.traditional,
+          onTap: () => _open(context),
+          child: Stack(
+            children: [
+              SizedBox(
+                key: const ValueKey('quick-preview-artwork'),
+                width: width,
+                height: bannerHeight,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _PreviewArtwork(item: item, width: width),
+                    IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.48, 0.78, 1.0],
+                            colors: [
+                              Colors.transparent,
+                              surface.withValues(alpha: 0),
+                              surface.withValues(alpha: 0.46),
+                              surface,
+                            ],
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              18,
-              bannerHeight - overlap,
-              18,
-              16,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    key: const ValueKey('quick-preview-title'),
-                    style: titleStyle,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                _PreviewMetadata(item: item),
-                if (story.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    story,
-                    key: const ValueKey('quick-preview-synopsis'),
-                    maxLines: compact ? 3 : 4,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      height: 1.5,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ] else ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    loading
-                        ? appText(
-                            context,
-                            english: 'Loading synopsis…',
-                            arabic: 'جارٍ تحميل القصة...',
-                          )
-                        : appText(
-                            context,
-                            english: 'Synopsis unavailable',
-                            arabic: 'القصة غير متاحة',
-                          ),
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-                if (loading) ...[
-                  const SizedBox(height: 8),
-                  const LinearProgressIndicator(minHeight: 2),
-                ],
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  key: const ValueKey('quick-preview-open-details'),
-                  autofocus:
-                      FocusManager.instance.highlightMode ==
-                      FocusHighlightMode.traditional,
-                  onPressed: () => Navigator.of(context).pop(true),
-                  icon: const Icon(Icons.info_outline_rounded),
-                  label: Text(
-                    appText(
-                      context,
-                      english: 'View details',
-                      arabic: 'عرض التفاصيل',
-                    ),
-                  ),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          PositionedDirectional(
-            top: 10,
-            end: 10,
-            child: Material(
-              color: Colors.black.withValues(alpha: 0.55),
-              shape: const CircleBorder(),
-              child: IconButton(
-                key: const ValueKey('quick-preview-close'),
-                tooltip: appText(context, english: 'Close', arabic: 'إغلاق'),
-                color: Colors.white,
-                onPressed: () => Navigator.of(context).pop(false),
-                icon: const Icon(Icons.close_rounded),
               ),
-            ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  bannerHeight - overlap,
+                  18,
+                  16,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        key: const ValueKey('quick-preview-title'),
+                        style: titleStyle,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    _PreviewMetadata(item: item),
+                    if (story.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        story,
+                        key: const ValueKey('quick-preview-synopsis'),
+                        maxLines: compact ? 3 : 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.5,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        loading
+                            ? appText(
+                                context,
+                                english: 'Loading synopsis…',
+                                arabic: 'جارٍ تحميل القصة...',
+                              )
+                            : appText(
+                                context,
+                                english: 'Synopsis unavailable',
+                                arabic: 'القصة غير متاحة',
+                              ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                    if (loading) ...[
+                      const SizedBox(height: 8),
+                      const LinearProgressIndicator(minHeight: 2),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -444,31 +491,59 @@ class _PreviewMetadata extends StatelessWidget {
         english ? catalogEnglishLabel('ageRatings', age) : age,
     ];
     final ratings = AnimeDetailsRatings.fromItem(item);
+    final genres = (item.tags ?? const <String>[])
+        .map((tag) => tag.trim())
+        .where((tag) => tag.isNotEmpty)
+        .toSet()
+        .take(3)
+        .map((tag) => english ? catalogEnglishLabel('genres', tag) : tag)
+        .join('  •  ');
 
-    if (labels.isEmpty && !ratings.hasSummary) return const SizedBox.shrink();
-    return Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: 9,
-      runSpacing: 6,
+    if (labels.isEmpty && !ratings.hasSummary && genres.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (ratings.hasSummary) DetailsRatingsSummary(ratings: ratings),
-        for (final label in labels)
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(7),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Text(
-                label,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w700,
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 9,
+          runSpacing: 6,
+          children: [
+            if (ratings.hasSummary) DetailsRatingsSummary(ratings: ratings),
+            for (final label in labels)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: Text(
+                    label,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ),
+          ],
+        ),
+        if (genres.isNotEmpty) ...[
+          if (labels.isNotEmpty || ratings.hasSummary)
+            const SizedBox(height: 8),
+          Text(
+            genres,
+            key: const ValueKey('quick-preview-genres'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontWeight: FontWeight.w600,
+              color: theme.colorScheme.primary,
             ),
           ),
+        ],
       ],
     );
   }
@@ -551,33 +626,23 @@ class _PreviewPosterFallback extends StatelessWidget {
 }
 
 class _ActionPanel extends StatelessWidget {
-  const _ActionPanel({required this.blur, required this.child});
+  const _ActionPanel({required this.child});
 
-  final bool blur;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        enabled: blur,
-        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Material(
-          color: blur
-              ? colors.surfaceContainerHigh.withValues(alpha: 0.9)
-              : colors.surfaceContainerHigh,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(
-              color: colors.outlineVariant.withValues(alpha: 0.4),
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: child,
+    return Material(
+      color: colors.surfaceContainerHigh,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: colors.outlineVariant.withValues(alpha: 0.4),
         ),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
     );
   }
 }

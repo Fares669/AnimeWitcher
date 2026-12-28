@@ -25,6 +25,7 @@ import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
+import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
@@ -32,6 +33,7 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
@@ -51,7 +53,11 @@ const _viewport = Size(430, 932);
 const _cardKey = ValueKey('instant-native-fixture-card');
 const _frame = ValueKey('instant-native-details-frame');
 const _preview = ValueKey('anime-quick-preview');
-const _openDetails = ValueKey('quick-preview-open-details');
+const _previewSummary = ValueKey('quick-preview-summary');
+const _previewArtwork = ValueKey('quick-preview-artwork');
+const _previewTitle = ValueKey('quick-preview-title');
+const _previewSynopsis = ValueKey('quick-preview-synopsis');
+const _previewMorph = ValueKey('card-flight-preview-morph');
 const _url = 'https://animewitcher.com/watch/instant-fixture';
 const _poster = 'https://artwork.fixture.invalid/instant-fixture-poster.jpg';
 const _banner = 'https://artwork.fixture.invalid/instant-fixture-banner.jpg';
@@ -90,6 +96,21 @@ MultimediaItem _seed() => _card().copyWith(
     'awMalScore': '9.12',
   },
 );
+
+MultimediaItem _completeInfo() {
+  final seed = _seed();
+  return seed.copyWith(
+    source: 'مانجا',
+    syncData: {
+      ...?seed.syncData,
+      'awSource': 'مانجا',
+      'awStartDate': '2009-04-05',
+      'awEndDate': '2010-07-04',
+      'awStudio': 'Bones',
+      'awEnglishTitle': _title,
+    },
+  );
+}
 
 final class _Paths extends PathProviderPlatform {
   _Paths(this.root);
@@ -262,19 +283,28 @@ Finder _artwork(String url) => find.byWidgetPredicate(
   (widget) => widget is FallbackPosterImage && widget.imageUrl == url,
 );
 
+Finder _decodedArtwork(String url) => find.byElementPredicate((element) {
+  final widget = element.widget;
+  if (widget is! RawImage || widget.image == null) return false;
+  // A banner's placeholder can itself mount a fully decoded portrait
+  // FallbackPosterImage. Only count a frame owned by THIS artwork, not a
+  // descendant image from the placeholder while the landscape still loads.
+  return element.findAncestorWidgetOfExactType<FallbackPosterImage>()
+          ?.imageUrl ==
+      url;
+});
+
 Future<void> _waitForArtwork(WidgetTester tester, String url) async {
-  final decoded = find.descendant(
-    of: _artwork(url),
-    matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
-  );
-  for (var i = 0; i < 100 && decoded.evaluate().isEmpty; i++) {
+  final decoded = _decodedArtwork(url);
+  for (var i = 0; i < 160 && decoded.evaluate().isEmpty; i++) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 10)),
     );
     await tester.pump(const Duration(milliseconds: 25));
   }
-  expect(decoded, findsWidgets, reason: 'The local artwork fixture must paint');
-  await _frames(tester, 8);
+  expect(decoded, findsWidgets, reason: 'The requested artwork must decode');
+  await _frames(tester, 60);
+  expect(decoded, findsWidgets, reason: 'The artwork must survive its fade-in');
 }
 
 Future<void> _capture(
@@ -296,6 +326,24 @@ Future<void> _capture(
       image.dispose();
     }
   });
+}
+
+Future<Finder> _showInfoCard(WidgetTester tester) async {
+  final card = find.byType(AnimeInformationSection);
+  final detailsScroll = find
+      .descendant(
+        of: find.byType(DetailsDesktopHero),
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  await tester.scrollUntilVisible(card, 180, scrollable: detailsScroll);
+  await Scrollable.ensureVisible(tester.element(card), alignment: 0.5);
+  // There may still be a loading shimmer; do not wait for endless animation.
+  await _frames(tester, 8);
+  final bounds = tester.getRect(card);
+  expect(bounds.top, greaterThanOrEqualTo(0));
+  expect(bounds.bottom, lessThanOrEqualTo(_viewport.height + 1));
+  return card;
 }
 
 typedef _Harness = ({
@@ -528,8 +576,32 @@ void main() {
     expect(fixture.source.full.isCompleted, isFalse);
     expect(tester.takeException(), isNull);
     await _capture(tester, capturePath, 'instant-native-details');
-    fixture.source.full.complete(_seed());
+
+    // The lower metadata card is part of the same live route while the
+    // authoritative request is held. Known duration is immediately
+    // readable; only the fields not present in the seed shimmer.
+    final info = await _showInfoCard(tester);
+    expect(tester.widget<AnimeInformationSection>(info).isLoading, isTrue);
+    expect(find.descendant(of: info, matching: find.text('24 دقيقة')), findsOneWidget);
+    const missingFields = ['source', 'start', 'end', 'studio', 'english-title'];
+    for (final field in missingFields) {
+      expect(find.byKey(ValueKey('anime-info-loading-$field')), findsOneWidget);
+    }
+    expect(find.byKey(const ValueKey('anime-info-loading-duration')), findsNothing);
+    expect(fixture.source.full.isCompleted, isFalse);
+    await _capture(tester, capturePath, 'instant-native-info-loading');
+
+    fixture.source.full.complete(_completeInfo());
     await _frames(tester);
+    await _showInfoCard(tester);
+    expect(tester.widget<AnimeInformationSection>(info).isLoading, isFalse);
+    for (final field in missingFields) {
+      expect(find.byKey(ValueKey('anime-info-loading-$field')), findsNothing);
+    }
+    expect(find.descendant(of: info, matching: find.text('مانجا')), findsOneWidget);
+    expect(find.descendant(of: info, matching: find.text('Bones')), findsOneWidget);
+    await _capture(tester, capturePath, 'instant-native-info-loaded');
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -575,7 +647,7 @@ void main() {
     );
   }
 
-  testWidgets('long press on the shared card paints preview without full Details', (
+  testWidgets('long press expands the card; backdrop shrinks it back without opening details', (
     tester,
   ) async {
     final fixture = await _openShelf(
@@ -583,26 +655,111 @@ void main() {
       warm: true,
       bannerFile: bannerFile,
     );
+    final originalCard = tester.getRect(find.byKey(_cardKey));
     await tester.longPress(find.byKey(_cardKey));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(CardFlight.isAnimating.value, isTrue);
+    expect(find.byKey(_previewMorph), findsOneWidget);
+    final openingShape = tester.getRect(find.byKey(_previewMorph));
+    await _capture(tester, capturePath, 'native-preview-open-flight');
     await _frames(tester);
     expect(find.byKey(_preview), findsOneWidget);
+    final previewRoute = ModalRoute.of(tester.element(find.byKey(_preview)))!;
+    expect(CardFlight.isFlightRoute(previewRoute), isTrue);
+    expect(previewRoute.animation!.isCompleted, isTrue);
+    final settledShape = tester.getRect(find.byKey(_previewSummary));
+    expect(openingShape.width, greaterThan(originalCard.width));
+    expect(openingShape.width, lessThan(settledShape.width));
     expect(find.byType(DetailsScreen), findsNothing);
     expect(fixture.source.fullCalls, 0);
     expect(find.text(_title), findsWidgets);
     expect(find.text(_story), findsWidgets);
     await _waitForArtwork(tester, _banner);
+    final bannerBounds = tester.getRect(find.byKey(_previewArtwork));
+    final decodedBounds = tester.getRect(_decodedArtwork(_banner).first);
+    expect(
+      decodedBounds.width,
+      greaterThanOrEqualTo(bannerBounds.width - 1),
+      reason: 'A decoded landscape must cover the banner, not a portrait strip',
+    );
     expect(tester.takeException(), isNull);
     await _capture(tester, capturePath, 'native-long-press-preview');
-    final openDetails = find.byKey(_openDetails);
-    await tester.ensureVisible(openDetails);
-    await _frames(tester, 8);
-    expect(openDetails.hitTestable(), findsOneWidget);
-    await tester.tap(openDetails);
+
+    final panel = tester.getRect(find.byKey(_preview));
+    final backdropPoint = Offset(panel.left / 2, panel.center.dy);
+    expect(panel.contains(backdropPoint), isFalse);
+    await tester.tapAt(backdropPoint);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(CardFlight.isAnimating.value, isTrue);
+    expect(find.byKey(_previewMorph), findsOneWidget);
+    final closingShape = tester.getRect(find.byKey(_previewMorph));
+    expect(closingShape.width, greaterThan(originalCard.width));
+    expect(closingShape.width, lessThan(settledShape.width));
+    await _capture(tester, capturePath, 'native-preview-dismiss-flight');
     await _frames(tester);
-    expect(find.byType(DetailsDesktopHero), findsOneWidget);
-    expect(fixture.source.fullCalls, 1);
-    fixture.source.full.complete(_seed());
-    await _frames(tester);
+    expect(find.byKey(_preview), findsNothing);
+    expect(find.byType(DetailsScreen), findsNothing);
+    expect(find.byKey(_cardKey).hitTestable(), findsOneWidget);
+    expect(fixture.source.fullCalls, 0);
+    expect(CardFlight.isAnimating.value, isFalse);
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final targetKey in [_previewArtwork, _previewTitle, _previewSynopsis]) {
+    testWidgets(
+      'tapping preview ${targetKey.value} expands directly to Details via CardFlight',
+      (tester) async {
+        final fixture = await _openShelf(
+          tester,
+          warm: true,
+          bannerFile: bannerFile,
+        );
+        await tester.longPress(find.byKey(_cardKey));
+        await _frames(tester);
+        expect(fixture.source.fullCalls, 0);
+        await _waitForArtwork(tester, _banner);
+        final target = find.byKey(targetKey);
+        await tester.ensureVisible(target);
+        await _frames(tester, 8);
+        expect(target.hitTestable(), findsOneWidget);
+        await tester.tap(target);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+        final detail = find.byType(DetailsScreen, skipOffstage: false);
+        expect(detail, findsOneWidget);
+        final route = ModalRoute.of(tester.element(detail))!;
+        expect(CardFlight.isFlightRoute(route), isTrue);
+        expect(CardFlight.isAnimating.value, isTrue);
+        if (targetKey == _previewArtwork) {
+          await _capture(tester, capturePath, 'native-preview-to-details-flight');
+        }
+        await _frames(tester);
+        expect(find.byType(DetailsDesktopHero), findsOneWidget);
+        expect(fixture.source.fullCalls, 1);
+        expect(fixture.source.full.isCompleted, isFalse);
+        expect(find.text(_story), findsWidgets);
+        fixture.source.full.complete(_seed());
+        await _frames(tester);
+        // The completed handoff retires the preview behind Details; Back
+        // flies straight to the original live catalogue card.
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 90));
+        expect(CardFlight.isAnimating.value, isTrue);
+        if (targetKey == _previewArtwork) {
+          await _capture(tester, capturePath, 'native-details-return-flight');
+        }
+        await _frames(tester);
+        expect(find.byType(DetailsScreen), findsNothing);
+        expect(find.byKey(_preview), findsNothing);
+        expect(find.byKey(_cardKey).hitTestable(), findsOneWidget);
+        expect(CardFlight.isAnimating.value, isFalse);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
 }

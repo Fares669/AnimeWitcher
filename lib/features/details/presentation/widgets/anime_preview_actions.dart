@@ -8,7 +8,6 @@ import '../../../../core/services/notification_service.dart';
 import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/account_avatar_button.dart';
-import '../../../../shared/widgets/glass_dialog.dart';
 import '../../../library/domain/custom_library_list.dart';
 import '../../../library/presentation/custom_lists_provider.dart';
 import '../../../library/presentation/library_auth.dart';
@@ -37,6 +36,7 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
     with DetailsLibraryMembership<AnimePreviewActions> {
   bool _busy = false;
   bool _editing = false;
+  _Owner? _expandedOwner;
   static const _menu = DetailsLibraryMenuPresentation.anime;
 
   @override
@@ -53,6 +53,7 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.url != widget.item.url ||
         oldWidget.item.provider != widget.item.provider) {
+      _expandedOwner = null;
       scheduleLibraryRead();
     }
   }
@@ -186,6 +187,10 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
 
   Future<void> _chooseList() async {
     if (_busy) return;
+    if (_expandedOwner != null) {
+      setState(() => _expandedOwner = null);
+      return;
+    }
     final item = widget.item;
     setState(() => _busy = true);
     try {
@@ -199,16 +204,24 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
         _showOwnerChanged();
         return;
       }
-      final previous = libraryMembership;
-      final choice = await showGlassDialog<_PreviewListChoice>(
-        context: context,
-        builder: (_) => _PreviewListDialog(
-          item: item,
-          membership: previous,
-          currentOwner: currentOwner,
-        ),
-      );
-      if (!mounted || choice == null) return;
+      setState(() => _expandedOwner = owner);
+    } catch (error) {
+      _showFailure(error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _applyChoice(
+    _PreviewListChoice choice,
+    _Owner owner,
+    MultimediaItem item,
+    LibraryMembership previous,
+  ) async {
+    if (_busy || _expandedOwner != owner) return;
+    setState(() => _busy = true);
+    try {
+      final currentOwner = _currentOwner(owner);
       if (!currentOwner() ||
           widget.item.url != item.url ||
           widget.item.provider != item.provider ||
@@ -289,6 +302,7 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
     final disabled = loading || _busy;
     final colors = Theme.of(context).colorScheme;
     final category = membership.category;
+    final expandedOwner = _expandedOwner;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -327,8 +341,37 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
                   dimension: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.chevron_right),
-          onTap: disabled ? null : _chooseList,
+              : AnimatedRotation(
+                  turns: expandedOwner == null ? 0 : 0.5,
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 200),
+                  child: const Icon(Icons.keyboard_arrow_down_rounded),
+                ),
+          onTap: _busy || (loading && expandedOwner == null)
+              ? null
+              : _chooseList,
+        ),
+        AnimatedSize(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+          curve: Curves.easeInOutCubic,
+          alignment: Alignment.topCenter,
+          child: expandedOwner == null
+              ? const SizedBox.shrink()
+              : _InlinePreviewLists(
+                  item: widget.item,
+                  membership: membership,
+                  currentOwner: _currentOwner(expandedOwner),
+                  enabled: !disabled && known,
+                  onPick: (choice, item, previous) => _applyChoice(
+                    choice,
+                    expandedOwner,
+                    item,
+                    previous,
+                  ),
+                ),
         ),
         if (unavailable)
           Padding(
@@ -365,16 +408,24 @@ class _CustomListChoice extends _PreviewListChoice {
 
 /// One explicit selection changes only that membership. Custom named lists
 /// remain independent from the standard category and from one another.
-class _PreviewListDialog extends ConsumerWidget {
-  const _PreviewListDialog({
+class _InlinePreviewLists extends ConsumerWidget {
+  const _InlinePreviewLists({
     required this.item,
     required this.membership,
     required this.currentOwner,
+    required this.enabled,
+    required this.onPick,
   });
 
   final MultimediaItem item;
   final LibraryMembership membership;
   final bool Function() currentOwner;
+  final bool enabled;
+  final Future<void> Function(
+    _PreviewListChoice choice,
+    MultimediaItem item,
+    LibraryMembership membership,
+  ) onPick;
   static const _menu = DetailsLibraryMenuPresentation.anime;
 
   @override
@@ -391,18 +442,13 @@ class _PreviewListDialog extends ConsumerWidget {
         ? null
         : ref.watch(customListsProvider);
     final colors = Theme.of(context).colorScheme;
-    void pick(_PreviewListChoice choice) {
-      if (currentOwner() && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.of(context).pop(choice);
-      }
-    }
-
-    return AlertDialog(
-      scrollable: true,
-      title: Text(appText(context, english: 'Choose a list', arabic: 'اختر قائمة')),
-      contentPadding: const EdgeInsetsDirectional.fromSTEB(12, 12, 12, 8),
-      content: SizedBox(
-        width: 340,
+    return Padding(
+      key: const ValueKey('anime-preview-inline-lists'),
+      padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 10),
+      child: Material(
+        color: colors.surfaceContainerLow.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
         child: active
             ? Column(
                 mainAxisSize: MainAxisSize.min,
@@ -410,25 +456,47 @@ class _PreviewListDialog extends ConsumerWidget {
                 children: [
                   for (final category in LibraryCategory.assignmentValuesFor(item))
                     ListTile(
+                      dense: true,
+                      minTileHeight: 44,
+                      visualDensity: VisualDensity.compact,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                      horizontalTitleGap: 8,
                       leading: Icon(_menu.iconFor(category)),
                       title: Text(_menu.labelFor(context, category)),
                       trailing: membership.category == category
                           ? Icon(Icons.check_rounded, color: colors.primary)
                           : null,
                       selected: membership.category == category,
-                      onTap: () => pick(_StandardListChoice(category)),
+                      onTap: enabled
+                          ? () => onPick(
+                              _StandardListChoice(category),
+                              item,
+                              membership,
+                            )
+                          : null,
                     ),
                   if (membership.category != null)
                     ListTile(
+                      dense: true,
+                      minTileHeight: 44,
+                      visualDensity: VisualDensity.compact,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                      horizontalTitleGap: 8,
                       leading: Icon(Icons.remove_circle_outline, color: colors.error),
                       title: Text(
                         appText(context, english: 'Remove from list', arabic: 'إزالة من القائمة'),
                         style: TextStyle(color: colors.error),
                       ),
-                      onTap: () => pick(const _StandardListChoice(null)),
+                      onTap: enabled
+                          ? () => onPick(
+                              const _StandardListChoice(null),
+                              item,
+                              membership,
+                            )
+                          : null,
                     ),
                   if (custom != null && scope != null) ...[
-                    const Divider(),
+                    const Divider(height: 1, indent: 12, endIndent: 12),
                     Padding(
                       padding: const EdgeInsetsDirectional.fromSTEB(16, 8, 16, 4),
                       child: Text(
@@ -451,6 +519,11 @@ class _PreviewListDialog extends ConsumerWidget {
                     else
                       for (final list in custom.asData!.value)
                         ListTile(
+                          dense: true,
+                          minTileHeight: 44,
+                          visualDensity: VisualDensity.compact,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                          horizontalTitleGap: 8,
                           leading: const Icon(Icons.playlist_add_rounded),
                           title: Text(list.name),
                           subtitle: list.containsTitle(item)
@@ -459,25 +532,30 @@ class _PreviewListDialog extends ConsumerWidget {
                           trailing: list.containsTitle(item)
                               ? Icon(Icons.check_rounded, color: colors.primary)
                               : null,
-                          onTap: () => pick(
-                            _CustomListChoice(
-                              list.id,
-                              scope,
-                              remove: list.containsTitle(item),
-                            ),
-                          ),
+                          onTap: enabled
+                              ? () => onPick(
+                                  _CustomListChoice(
+                                    list.id,
+                                    scope,
+                                    remove: list.containsTitle(item),
+                                  ),
+                                  item,
+                                  membership,
+                                )
+                              : null,
                         ),
                   ],
                 ],
               )
-            : Text(appText(context, english: 'Your account changed. Close and choose again.', arabic: 'تغيّر الحساب. أغلق النافذة واختر من جديد.')),
+            : Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(appText(
+                  context,
+                  english: 'Your account changed. Collapse the list and choose again.',
+                  arabic: 'تغيّر الحساب. أطوِ القائمة وافتحها مجددًا.',
+                )),
+              ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(appText(context, english: 'Cancel', arabic: 'إلغاء')),
-        ),
-      ],
     );
   }
 }

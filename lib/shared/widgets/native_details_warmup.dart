@@ -233,8 +233,9 @@ class NativeDetailsWarmupCoordinator {
   }
 }
 
-/// A transparent paint marker, not an eager build/layout hook. Lazy slivers
-/// can create cards for their cache extent without making any network request.
+/// A transparent viewport marker. Lazy slivers can create cards for their
+/// cache extent without making any network request. Scroll observation also
+/// catches a newly exposed retained repaint layer whose paint is not rerun.
 /// An optional window supplies at most 30 nearby titles for visible search.
 class NativeDetailsWarmup extends StatelessWidget {
   const NativeDetailsWarmup({
@@ -270,6 +271,8 @@ class NativeDetailsWarmup extends StatelessWidget {
       container: container,
       route: route,
       ticker: ticker,
+      vertical: Scrollable.maybeOf(context, axis: Axis.vertical)?.position,
+      horizontal: Scrollable.maybeOf(context, axis: Axis.horizontal)?.position,
       child: child,
     );
   }
@@ -283,6 +286,8 @@ class _WarmupMarker extends SingleChildRenderObjectWidget {
     required this.container,
     required this.route,
     required this.ticker,
+    required this.vertical,
+    required this.horizontal,
     required super.child,
   });
   final MultimediaItem item;
@@ -291,6 +296,8 @@ class _WarmupMarker extends SingleChildRenderObjectWidget {
   final ProviderContainer container;
   final ModalRoute<dynamic>? route;
   final ValueListenable<bool> ticker;
+  final ScrollPosition? vertical;
+  final ScrollPosition? horizontal;
 
   @override
   _RenderWarmupMarker createRenderObject(BuildContext context) =>
@@ -309,6 +316,26 @@ class _RenderWarmupMarker extends RenderProxyBox {
   _WarmupMarker _config;
   DateTime? _lastOffer;
   int _generation = 0;
+  int? _queuedProbe;
+
+  void _watch(_WarmupMarker config, bool listen) {
+    if (listen) {
+      config.vertical?.addListener(_queueProbe);
+      config.horizontal?.addListener(_queueProbe);
+      config.ticker.addListener(_queueProbe);
+    } else {
+      config.vertical?.removeListener(_queueProbe);
+      config.horizontal?.removeListener(_queueProbe);
+      config.ticker.removeListener(_queueProbe);
+    }
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _watch(_config, true);
+    _queueProbe();
+  }
 
   void update(_WarmupMarker next) {
     if (nativeDetailsWarmupId(_config.item) !=
@@ -316,9 +343,18 @@ class _RenderWarmupMarker extends RenderProxyBox {
         _config.group != next.group ||
         _config.container != next.container ||
         _config.route != next.route ||
-        _config.ticker != next.ticker) {
+        _config.ticker != next.ticker ||
+        _config.vertical != next.vertical ||
+        _config.horizontal != next.horizontal) {
+      if (attached) _watch(_config, false);
       _generation++;
       _lastOffer = null;
+      _queuedProbe = null;
+      _config = next;
+      if (attached) {
+        _watch(_config, true);
+        _queueProbe();
+      }
       markNeedsPaint();
     }
     _config = next;
@@ -326,8 +362,10 @@ class _RenderWarmupMarker extends RenderProxyBox {
 
   @override
   void detach() {
+    _watch(_config, false);
     _generation++;
     _lastOffer = null;
+    _queuedProbe = null;
     super.detach();
   }
 
@@ -344,48 +382,103 @@ class _RenderWarmupMarker extends RenderProxyBox {
     if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
       return false;
     }
-    // An in-flight batch may have delayed this anchor. Re-check the current
-    // paint transforms, including clipping by nested horizontal/vertical rails.
+    // An in-flight batch may have delayed this anchor. Re-check each actual
+    // ancestor viewport in its own scroll coordinates rather than applying
+    // an approximate clip in a different layer's paint coordinates.
+    var verticalChecked = false;
+    var horizontalChecked = false;
     RenderObject node = this;
     for (var parent = node.parent; parent != null; parent = node.parent) {
       if (!parent.paintsChild(node)) return false;
-      node = parent;
-    }
-    if (node is! RenderView) return false;
-    final bounds = MatrixUtils.transformRect(
-      getTransformTo(node),
-      Offset.zero & size,
-    );
-    if (!bounds.isFinite || !bounds.overlaps(Offset.zero & node.size)) {
-      return false;
-    }
-    RenderObject child = this;
-    for (var parent = child.parent; parent != null; parent = child.parent) {
-      if (parent is RenderAbstractViewport) {
-        final clip = parent.describeApproximatePaintClip(child);
-        if (clip != null &&
-            !bounds.overlaps(
-              MatrixUtils.transformRect(parent.getTransformTo(node), clip),
-            )) {
+      if (parent is RenderSliverMultiBoxAdaptor && node is RenderBox) {
+        // Match the sliver's paint interval, not its broader cache extent.
+        final start = parent.childMainAxisPosition(node);
+        final extent = parent.constraints.axis == Axis.vertical
+            ? node.size.height
+            : node.size.width;
+        if (start >= parent.constraints.remainingPaintExtent ||
+            start + extent <= 0) {
           return false;
         }
       }
-      child = parent;
+      if (parent is RenderViewportBase) {
+        final axis = axisDirectionToAxis(parent.axisDirection);
+        final checked = axis == Axis.vertical
+            ? verticalChecked
+            : horizontalChecked;
+        final position = axis == Axis.vertical
+            ? _config.vertical
+            : _config.horizontal;
+        if (!checked &&
+            position != null &&
+            position.hasPixels &&
+            position.hasContentDimensions) {
+          final leading = parent.getOffsetToReveal(this, 0, axis: axis).offset;
+          final trailing = parent.getOffsetToReveal(this, 1, axis: axis).offset +
+              position.viewportDimension;
+          final start = position.pixels;
+          if (!leading.isFinite ||
+              !trailing.isFinite ||
+              leading >= start + position.viewportDimension ||
+              trailing <= start) {
+            return false;
+          }
+          if (axis == Axis.vertical) {
+            verticalChecked = true;
+          } else {
+            horizontalChecked = true;
+          }
+        }
+      } else if (parent is RenderAbstractViewport && parent is RenderBox) {
+        // A single-box viewport (e.g. SingleChildScrollView) uses ordinary
+        // box transforms. Intersect locally instead of inferring its axis.
+        final bounds = MatrixUtils.transformRect(
+          getTransformTo(parent),
+          Offset.zero & size,
+        );
+        if (!bounds.isFinite || !bounds.overlaps(Offset.zero & parent.size)) {
+          return false;
+        }
+      }
+      node = parent;
+    }
+    if (node is! RenderView) return false;
+    if (!verticalChecked && !horizontalChecked) {
+      final bounds = MatrixUtils.transformRect(
+        getTransformTo(node),
+        Offset.zero & size,
+      );
+      if (!bounds.isFinite || !bounds.overlaps(Offset.zero & node.size)) {
+        return false;
+      }
     }
     return true;
   }
 
   @override
+  void performLayout() {
+    super.performLayout();
+    _queueProbe();
+  }
+
+  @override
   void paint(PaintingContext context, Offset offset) {
     super.paint(context, offset);
+    _queueProbe();
+  }
+
+  void _queueProbe() {
     if (!_config.ticker.value || _config.route?.isCurrent == false) return;
     final now = DateTime.now();
-    if (_lastOffer?.add(const Duration(seconds: 4)).isAfter(now) == true) {
+    if (_queuedProbe == _generation ||
+        _lastOffer?.add(const Duration(seconds: 4)).isAfter(now) == true) {
       return;
     }
-    _lastOffer = now;
     final generation = _generation;
-    scheduleMicrotask(() {
+    _queuedProbe = generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_queuedProbe != generation || _generation != generation) return;
+      _queuedProbe = null;
       try {
         if (!_isCurrent(generation)) return;
         final config = _config;
@@ -395,6 +488,10 @@ class _RenderWarmupMarker extends RenderProxyBox {
             !config.container.exists(nativeDetailsWarmupCoordinatorProvider)) {
           return;
         }
+        // Cache-extent children may have been laid out or independently
+        // painted as retained layers; only a successful visibility test
+        // consumes the offer cooldown.
+        _lastOffer = now;
         // Source/filter updates replace the marker or its group, making
         // previously queued anchors ineligible.
         config.container.read(nativeDetailsWarmupCoordinatorProvider).offer(

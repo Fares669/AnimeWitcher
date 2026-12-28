@@ -83,7 +83,7 @@ class _SourceWatch {
 
   final WeakReference<CardFlightSourceRegistry> _registry;
   final Object identity;
-  final CardFlight flight;
+  CardFlight flight;
   final bool canRecover;
   WeakReference<_OriginOpacity>? _candidate;
 
@@ -795,7 +795,8 @@ class CardFlight {
   static ValueListenable<bool> get isAnimating => _animating;
 
   /// Whether [route] is driven by a [CardFlight] transition.
-  static bool isFlightRoute(Route<dynamic>? route) => route is _CardRoute;
+  static bool isFlightRoute(Route<dynamic>? route) =>
+      route is _CardRoute || route is _CardPreviewRoute;
 
   static void _setFlightActive(bool active) {
     if (active) {
@@ -812,6 +813,10 @@ class CardFlight {
   final int _binding;
   final Object? identity;
   final bool _reduced;
+
+  // A preview-to-details flight borrows the summary for entry and adopts
+  // its original catalogue card as the Back destination after arrival.
+  _SourceWatch? Function(CardFlight flight)? _previewArrival;
 
   /// Keep the origin through asynchronous source selection. A cancelled action
   /// can't leave a pending global origin for a later (unrelated) navigation.
@@ -874,6 +879,39 @@ class CardFlight {
         ? MaterialPageRoute<T>(builder: builder)
         : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
+
+  /// Transparent, card-sized counterpart of the full Details flight.
+  /// It borrows the same registered source; only its landing surface differs.
+  static DialogRoute<T> previewRoute<T>({
+    required BuildContext context,
+    required WidgetBuilder builder,
+    required Color barrierColor,
+    CapturedThemes? themes,
+  }) {
+    final flight = take();
+    if (flight == null || flight._source is! _OriginOpacity) {
+      return DialogRoute<T>(
+        context: context,
+        builder: builder,
+        themes: themes,
+        barrierColor: barrierColor,
+      );
+    }
+    return _CardPreviewRoute<T>(
+      flight: flight,
+      context: context,
+      builder: builder,
+      themes: themes,
+      barrierColor: barrierColor,
+    );
+  }
+
+  /// Opens a full page from the currently presented preview's actual summary.
+  /// Returns false when the host has no flight to hand off.
+  static bool openFromPreview(
+    BuildContext context,
+    Future<void> Function() action,
+  ) => _PreviewFlightScope.maybeOf(context)?._openDetails(action) ?? false;
 
   // Resolve on entry, return or a layout change, not on every tick.
   // Clip against scroll viewports too: an offscreen keep-alive rail can still
@@ -2001,6 +2039,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (status == AnimationStatus.completed) {
       _owner.returning = true;
       if (_pointer == null) _samples = null;
+      final arrival = flight._previewArrival;
+      if (arrival != null) {
+        // Entry has finished at full screen. Return to the original shelf,
+        // not the transient summary that just provided the entry artwork.
+        flight._previewArrival = null;
+        _restoreCard();
+        _sourceWatch?.close();
+        _sourceWatch = arrival(flight);
+      }
     }
     if (status == AnimationStatus.reverse && !_owner.returning) {
       // A presented push already checked its origin. Resolve only at this
@@ -2033,6 +2080,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   void dispose() {
+    flight._previewArrival = null;
     _syncFlightActive(false);
     _sourceWatch?.close();
     controller?.removeStatusListener(_onFlightStatus);
@@ -2755,4 +2803,606 @@ class _PageClipper extends CustomClipper<RRect> {
 
   @override
   bool shouldReclip(_PageClipper oldClipper) => signal != oldClipper.signal;
+}
+
+/// Marks the actual summary layout as the destination of a quick preview.
+/// A regular dialog (no source, disabled motion) simply keeps its child.
+class CardFlightPreviewTarget extends StatelessWidget {
+  const CardFlightPreviewTarget({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = _PreviewFlightScope.maybeOf(context);
+    if (route == null) return child;
+    return _PreviewDestination(
+      key: route._targetKey,
+      hideInitially: route._hideInitialTarget,
+      child: child,
+    );
+  }
+}
+
+/// Companion controls stay in their final layout while the summary travels.
+class CardFlightPreviewReveal extends StatelessWidget {
+  const CardFlightPreviewReveal({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = _PreviewFlightScope.maybeOf(context);
+    final animation = route?.animation;
+    if (animation == null) return child;
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, child) {
+        final p = ((animation.value - .52) / .48).clamp(0.0, 1.0);
+        return ExcludeFocus(
+          excluding: !animation.isCompleted,
+          child: ExcludeSemantics(
+            excluding: !animation.isCompleted,
+            child: IgnorePointer(
+              ignoring: !animation.isCompleted,
+              child: Opacity(
+                opacity: p,
+                child: Transform.translate(
+                  offset: Offset(0, 12 * (1 - p)),
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PreviewFlightScope extends InheritedWidget {
+  const _PreviewFlightScope({
+    required this.route,
+    required super.child,
+  });
+
+  final _CardPreviewRoute<dynamic> route;
+
+  static _CardPreviewRoute<dynamic>? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PreviewFlightScope>()?.route;
+
+  @override
+  bool updateShouldNotify(_PreviewFlightScope oldWidget) =>
+      route != oldWidget.route;
+}
+
+// Use the same lendable live paint boundary as every catalogue card, but do
+// not apply the poster's touch-down shrink to the entire summary on a tap.
+class _PreviewDestination extends SingleChildRenderObjectWidget {
+  const _PreviewDestination({
+    super.key,
+    required this.hideInitially,
+    required super.child,
+  });
+
+  final bool hideInitially;
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) => _OriginOpacity()
+    ..pressEnabled = false
+    ..opacity = hideInitially ? 0.0 : 1.0;
+}
+
+/// A transparent CardFlight uses the real source/target paint subtrees. The
+/// destination's normal widget/layout never moves and is not duplicated. Only
+/// its borrowed visual face is projected into the spring's changing rect.
+class _CardPreviewRoute<T> extends DialogRoute<T> {
+  _CardPreviewRoute({
+    required this.flight,
+    required super.context,
+    required super.builder,
+    super.themes,
+    required super.barrierColor,
+  });
+
+  final CardFlight flight;
+  final _targetKey = GlobalKey();
+  final _sourceOwner = _FlightOwner();
+  final _targetOwner = _FlightOwner()..returning = true;
+  _SourceWatch? _sourceWatch;
+  CardFlight? _targetFlight;
+  _CardBounds? _openingOrigin;
+  bool _capturedOrigin = false;
+  bool _hideInitialTarget = false;
+  bool _flightActive = false;
+  bool _openingPage = false;
+  bool _handedOff = false;
+  Rect? _lastRect;
+  Rect? _lastFace;
+  ({Rect rect, Rect face, double progress})? _orphan;
+  ({
+    Rect sourceClip,
+    Rect sourceFace,
+    Rect targetClip,
+    Rect targetFace,
+    bool returning,
+  })? _geometry;
+  ({Rect clipDelta, Rect faceDelta, double at, bool returning})? _correction;
+
+  Rect _plus(Rect a, Rect delta, double weight) => Rect.fromLTRB(
+    a.left + delta.left * weight,
+    a.top + delta.top * weight,
+    a.right + delta.right * weight,
+    a.bottom + delta.bottom * weight,
+  );
+
+  Rect _delta(Rect a, Rect b) => Rect.fromLTRB(
+    a.left - b.left,
+    a.top - b.top,
+    a.right - b.right,
+    a.bottom - b.bottom,
+  );
+
+  Rect _correct(Rect rect, double progress, {required bool face}) {
+    final correction = _correction;
+    if (correction == null) return rect;
+    final weight = correction.returning
+        ? progress / math.max(.0001, correction.at)
+        : (1 - progress) / math.max(.0001, 1 - correction.at);
+    return _plus(
+      rect,
+      face ? correction.faceDelta : correction.clipDelta,
+      weight.clamp(0.0, 1.0),
+    );
+  }
+
+  _OriginOpacity? get _target {
+    final context = _targetKey.currentContext;
+    if (context == null || !context.mounted) return null;
+    final object = context.findRenderObject();
+    return object is _OriginOpacity && object.attached ? object : null;
+  }
+
+  bool get _motionAllowed =>
+      !flight._reduced &&
+      !SemanticsBinding.instance.disableAnimations &&
+      !(navigator?.context
+              .getInheritedWidgetOfExactType<MediaQuery>()
+              ?.data
+              .disableAnimations ??
+          false);
+
+  @override
+  Duration get transitionDuration =>
+      flight._reduced ? Duration.zero : _PageSpring.openDuration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      flight._reduced ? Duration.zero : _PageSpring.closeDuration;
+
+  @override
+  Simulation? createSimulation({required bool forward}) {
+    if (!_motionAllowed) return null;
+    final current = controller!;
+    final end = forward ? 1.0 : 0.0;
+    if (current.value == end) return null;
+    return _PageSpring(
+      current.value,
+      end,
+      current.velocity,
+      omega: forward ? _PageSpring.openRate : _PageSpring.closeRate,
+    );
+  }
+
+  @override
+  void install() {
+    super.install();
+    final source = flight._source;
+    if (!flight._reduced && source is _OriginOpacity) {
+      _sourceWatch = source.watch(flight);
+    }
+    animation!.addStatusListener(_status);
+  }
+
+  void _setActive(bool active) {
+    if (_flightActive == active) return;
+    _flightActive = active;
+    CardFlight._setFlightActive(active);
+  }
+
+  void _status(AnimationStatus status) {
+    _setActive(
+      _motionAllowed &&
+          (status == AnimationStatus.forward || status == AnimationStatus.reverse),
+    );
+    if (status == AnimationStatus.reverse) {
+      _sourceOwner
+        ..returning = true
+        ..refresh();
+      _sourceWatch?.resolve();
+      _orphan = null;
+    }
+    if (status == AnimationStatus.completed) {
+      _hideInitialTarget = false;
+      _restoreTarget();
+      _lastRect = null;
+      _lastFace = null;
+      _geometry = null;
+      _correction = null;
+    }
+    if (status == AnimationStatus.dismissed) {
+      _hideInitialTarget = false;
+      _restoreTarget();
+      _restoreSource();
+    }
+  }
+
+  void _restoreTarget() {
+    final target = _target;
+    if (target != null &&
+        (target.activeFlight == null || target.activeFlight == _targetOwner)) {
+      target
+        ..activeFlight = null
+        ..opacity = 1;
+    }
+  }
+
+  void _restoreSource() {
+    final source = flight._source;
+    if (source is _OriginOpacity && source.activeFlight == _sourceOwner) {
+      source
+        ..activeFlight = null
+        ..opacity = 1;
+    }
+  }
+
+  _CardBounds? _pressedOrigin(RenderBox overlay, _OriginOpacity source) {
+    final raw = CardFlight._bounds(overlay, source, tracking: false);
+    if (raw == null) return null;
+    final scale = source._press?.scale ?? 1;
+    if (scale == 1) return raw;
+    final card = Rect.fromCenter(
+      center: raw.card.center,
+      width: raw.card.width * scale,
+      height: raw.card.height * scale,
+    );
+    return (
+      visible: raw.visible.intersect(card),
+      card: card,
+      placement: raw.placement,
+      width: raw.width,
+      height: raw.height,
+      viewportWidth: raw.viewportWidth,
+      viewportHeight: raw.viewportHeight,
+      tracking: false,
+    );
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (!_motionAllowed) {
+      _restoreTarget();
+      _restoreSource();
+      return child;
+    }
+
+    final overlay = navigator?.overlay?.context.findRenderObject();
+    final source = flight._source;
+    final moving = !animation.isCompleted && !animation.isDismissed;
+    if (!_capturedOrigin &&
+        overlay is RenderBox &&
+        overlay.hasSize &&
+        source is _OriginOpacity) {
+      _capturedOrigin = true;
+      _openingOrigin = _pressedOrigin(overlay, source);
+      _hideInitialTarget = _openingOrigin != null && !animation.isCompleted;
+    }
+
+    Widget scene({Widget? morph, double fade = 1}) => Stack(
+      fit: StackFit.expand,
+      children: [
+        _PreviewFlightScope(
+          route: this,
+          child: Opacity(
+            opacity: fade,
+            child: HeroMode(enabled: false, child: child),
+          ),
+        ),
+        if (morph != null) morph,
+      ],
+    );
+
+    if (!moving) {
+      _restoreTarget();
+      if (animation.isDismissed && _capturedOrigin) {
+        _restoreSource();
+      }
+      return scene();
+    }
+
+    final target = _target;
+    if (overlay is! RenderBox || !overlay.hasSize || target == null) {
+      // Its first route layout establishes the summary geometry. Leave the
+      // pressed source visible until that layout can supply the face.
+      return scene();
+    }
+    final destination = CardFlight._bounds(overlay, target, tracking: false);
+    if (destination == null || target.size.isEmpty) {
+      _restoreSource();
+      _restoreTarget();
+      return scene(fade: animation.value.clamp(0.0, 1.0));
+    }
+
+    final showing = animation.value.clamp(0.0, 1.0);
+    final returning = animation.status == AnimationStatus.reverse;
+    final opening = _openingOrigin;
+    if (!returning &&
+        opening != null &&
+        (opening.viewportWidth != overlay.size.width ||
+            opening.viewportHeight != overlay.size.height) &&
+        source is _OriginOpacity &&
+        source.attached) {
+      _openingOrigin = _pressedOrigin(overlay, source);
+    }
+    final anchor = source is _OriginOpacity && source.attached
+        ? (returning
+              ? CardFlight._bounds(overlay, source, tracking: false)
+              : _openingOrigin)
+        : null;
+    final haveSource = anchor != null && source is _OriginOpacity;
+    if (!haveSource && _lastRect == null) {
+      _restoreSource();
+      _restoreTarget();
+      return scene(fade: showing);
+    }
+
+    // A row can disappear on a refresh, selection or rotation. Keep the
+    // last presented pose and fade it rather than jumping to another card.
+    if (!haveSource) {
+      _orphan ??= (
+        rect: _lastRect!,
+        face: _lastFace ?? _lastRect!,
+        progress: showing,
+      );
+    }
+    final orphan = _orphan;
+    final Rect rect;
+    final Rect face;
+    final double incoming;
+    final double overlayOpacity;
+    if (orphan != null) {
+      if (returning) {
+        final left = orphan.progress <= 0
+            ? 0.0
+            : (showing / orphan.progress).clamp(0.0, 1.0);
+        rect = orphan.rect;
+        face = orphan.face;
+        incoming = 1;
+        overlayOpacity = left;
+      } else {
+        final travel = ((showing - orphan.progress) /
+                math.max(.001, 1 - orphan.progress))
+            .clamp(0.0, 1.0);
+        rect = Rect.lerp(orphan.rect, destination.visible, travel)!;
+        face = Rect.lerp(orphan.face, destination.card, travel)!;
+        incoming = 1;
+        overlayOpacity = 1;
+      }
+    } else {
+      final geometry = (
+        sourceClip: anchor!.visible,
+        sourceFace: anchor.card,
+        targetClip: destination.visible,
+        targetFace: destination.card,
+        returning: returning,
+      );
+      final desiredRect = Rect.lerp(
+        geometry.sourceClip, geometry.targetClip, showing,
+      )!;
+      final desiredFace = Rect.lerp(
+        geometry.sourceFace, geometry.targetFace, showing,
+      )!;
+      final old = _geometry;
+      if (old != null && old != geometry) {
+        // Keep the same presented position as layout changes. Corrections
+        // decay on the remaining spring progress, so a reflow or rotation
+        // cannot snap the panel and its final endpoint stays exact.
+        final previousRect = _correct(
+          Rect.lerp(old.sourceClip, old.targetClip, showing)!,
+          showing,
+          face: false,
+        );
+        final previousFace = _correct(
+          Rect.lerp(old.sourceFace, old.targetFace, showing)!,
+          showing,
+          face: true,
+        );
+        _correction = (
+          clipDelta: _delta(previousRect, desiredRect),
+          faceDelta: _delta(previousFace, desiredFace),
+          at: showing,
+          returning: returning,
+        );
+      }
+      _geometry = geometry;
+      rect = _correct(desiredRect, showing, face: false);
+      face = _correct(desiredFace, showing, face: true);
+      final mix = ((showing - .08) / .36).clamp(0.0, 1.0);
+      incoming = mix * mix * (3 - 2 * mix);
+      overlayOpacity = 1;
+    }
+    _lastRect = rect;
+    _lastFace = face;
+
+    if (haveSource &&
+        source is _OriginOpacity &&
+        source.activeFlight != _sourceOwner) {
+      source
+        .._stopPress()
+        ..activeFlight = _sourceOwner
+        ..opacity = 0;
+    }
+    if (target.activeFlight != _targetOwner) {
+      target
+        ..activeFlight = _targetOwner
+        ..opacity = 0;
+      _targetFlight = CardFlight._(target, null, flight._reduced);
+    }
+    final targetFlight = _targetFlight;
+    _sourceOwner.projectedFace = face;
+    _targetOwner.projectedFace = face;
+    final radius = 12 + 12 * showing;
+    return scene(
+      morph: Positioned.fromRect(
+        rect: rect,
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: overlayOpacity,
+            child: ClipRRect(
+              key: const ValueKey('card-flight-preview-morph'),
+              borderRadius: BorderRadius.circular(
+                math.min(radius, rect.shortestSide / 2),
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (haveSource && source is _OriginOpacity && incoming < 1)
+                    _PreviewFace(
+                      flight: flight,
+                      owner: _sourceOwner,
+                      natural: source.size,
+                      projected: face,
+                      clip: rect,
+                    ),
+                  if (targetFlight != null && incoming > 0)
+                    Opacity(
+                      opacity: incoming,
+                      child: _PreviewFace(
+                        flight: targetFlight,
+                        owner: _targetOwner,
+                        natural: target.size,
+                        projected: face,
+                        clip: rect,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _openDetails(Future<void> Function() action) {
+    if (_openingPage || !isCurrent || animation?.isCompleted != true) {
+      // A repeat or a tap during entry is consumed, not a fallback close.
+      return true;
+    }
+    final target = _target;
+    if (target == null || !target.hasSize || !_motionAllowed) return false;
+    _openingPage = true;
+    final pageFlight = CardFlight._(target, flight.identity, flight._reduced)
+      .._previewArrival = _adoptLanding;
+    final launch = _Launch(pageFlight);
+    void failed(Object error, StackTrace stack) {
+      _openingPage = false;
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          context: ErrorDescription('opening details from CardFlight preview'),
+        ),
+      );
+    }
+
+    final Future<void> result;
+    try {
+      result = runZoned(action, zoneValues: {CardFlight: launch});
+    } catch (error, stack) {
+      failed(error, stack);
+      return true;
+    }
+    // If the route was not accepted, do not replay an asynchronous action.
+    unawaited(result.then<void>(
+      (_) {
+        _openingPage = false;
+      },
+      onError: failed,
+    ));
+    return true;
+  }
+
+  _SourceWatch? _adoptLanding(CardFlight pageFlight) {
+    _handedOff = true;
+    _sourceWatch?.resolve();
+    final source = flight._source;
+    pageFlight._box = source?.attached == true ? WeakReference(source!) : null;
+    _restoreSource();
+    final watch = _sourceWatch;
+    _sourceWatch = null;
+    if (watch != null) watch.flight = pageFlight;
+    final host = navigator;
+    // The arriving page is now opaque; removing this underlying PopupRoute
+    // is invisible, and leaves Back with the original catalogue slot.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (host?.mounted == true && isActive && _handedOff) {
+        host!.removeRoute(this);
+      }
+    });
+    return watch;
+  }
+
+  @override
+  void dispose() {
+    _setActive(false);
+    animation?.removeStatusListener(_status);
+    _sourceWatch?.close();
+    _restoreSource();
+    _restoreTarget();
+    super.dispose();
+  }
+}
+
+class _PreviewFace extends StatelessWidget {
+  const _PreviewFace({
+    required this.flight,
+    required this.owner,
+    required this.natural,
+    required this.projected,
+    required this.clip,
+  });
+
+  final CardFlight flight;
+  final _FlightOwner owner;
+  final Size natural;
+  final Rect projected;
+  final Rect clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = math.max(
+      projected.width / natural.width,
+      projected.height / natural.height,
+    );
+    return Transform.translate(
+      offset: projected.center - clip.center,
+      child: Transform.scale(
+        scale: scale,
+        child: OverflowBox(
+          minWidth: natural.width,
+          maxWidth: natural.width,
+          minHeight: natural.height,
+          maxHeight: natural.height,
+          child: _LiftedCard(flight, owner),
+        ),
+      ),
+    );
+  }
 }

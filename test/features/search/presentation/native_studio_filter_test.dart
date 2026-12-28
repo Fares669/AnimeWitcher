@@ -13,6 +13,7 @@ import 'package:animewitcher/features/search/presentation/search_domain.dart';
 import 'package:animewitcher/features/search/presentation/search_provider.dart';
 import 'package:animewitcher/features/search/presentation/search_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/native_details_warmup.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -215,6 +216,17 @@ Future<ProviderContainer> _pumpSearch(
       extensionManagerProvider.overrideWith(() => _Extensions(native)),
       storageServiceProvider.overrideWithValue(fixture.storage),
       deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+      // The studio chip geometry/filter assertions do not exercise Details
+      // metadata. Keep that independent background read inert here; the
+      // search handoff and warmup integration fixtures cover its real transport.
+      nativeDetailsWarmupCoordinatorProvider.overrideWith((ref) {
+        final coordinator = NativeDetailsWarmupCoordinator(
+          prefetch: (_) async {},
+          isReady: (_) => true,
+        );
+        ref.onDispose(coordinator.dispose);
+        return coordinator;
+      }),
     ],
   );
   addTearDown(container.dispose);
