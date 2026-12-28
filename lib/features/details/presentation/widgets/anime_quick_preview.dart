@@ -138,11 +138,6 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                 width * 9 / 16,
                 math.max(84.0, constraints.maxHeight * 0.44),
               );
-              // The separate glass menu stays narrower than the full
-              // landscape summary, with a physical right edge in Arabic.
-              final menuWidth = MediaQuery.textScalerOf(context).scale(14) > 22
-                  ? width
-                  : math.min(width, math.max(240.0, width * 0.70));
               void dismiss() => Navigator.of(context).pop(false);
               return Center(
                 child: Padding(
@@ -192,12 +187,10 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                                         onTap: dismiss,
                                       ),
                                     ),
-                                    SizedBox(
-                                      width: menuWidth,
-                                      child: _ActionPanel(
-                                        child: AnimePreviewActions(item: shown),
-                                      ),
-                                    ),
+                                    // The pill and heart paint their own
+                                    // theme surfaces, as on full Details.
+                                    // The inline chooser owns its panel too.
+                                    AnimePreviewActions(item: shown),
                                   ],
                                 ),
                               ),
@@ -551,28 +544,6 @@ class _PreviewPosterFallback extends StatelessWidget {
                 );
               },
             ),
-    );
-  }
-}
-
-class _ActionPanel extends StatelessWidget {
-  const _ActionPanel({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: colors.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(
-          color: colors.outlineVariant.withValues(alpha: 0.4),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: child,
     );
   }
 }

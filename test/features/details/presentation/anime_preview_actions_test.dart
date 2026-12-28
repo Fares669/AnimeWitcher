@@ -15,6 +15,8 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_quick_preview.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_hero_library_actions.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
@@ -335,7 +337,8 @@ void main() {
     fixture.library.operation = () async => throw StateError('fixture failed');
     await t.tap(_favorite);
     await t.pumpAndSettle();
-    expect(find.text('إزالة من المفضلة'), findsOneWidget);
+    expect(find.byTooltip('إزالة من المفضلة'), findsOneWidget);
+    expect(t.widget<DetailsHeroFavoriteButton>(_favorite).favorite, isTrue);
     expect(fixture.notifications.toasts.single.type, ToastType.error);
     fixture.notifications.clearToasts();
   });
@@ -368,6 +371,13 @@ void main() {
 
   testWidgets('list choices expand under the preview actions without a new dialog', (t) async {
     final fixture = await _open(t);
+    // The actual Details hero controls share the same RTL action row.
+    expect(find.byType(DetailsHeroActionRow), findsOneWidget);
+    expect(t.widget<DetailsHeroFavoriteButton>(_favorite).favorite, isTrue);
+    expect(t.widget<DetailsHeroPill>(_chooseList).selected, isTrue);
+    expect(t.getCenter(_chooseList).dx, greaterThan(t.getCenter(_favorite).dx));
+    expect(t.getSize(_favorite).width, kDetailsHeroActionHeight);
+    expect(t.getSize(_favorite).height, kDetailsHeroActionHeight);
     expect(_inlineLists, findsNothing);
     await t.tap(_chooseList);
     await t.pumpAndSettle();
@@ -386,6 +396,19 @@ void main() {
     expect(_inlineLists, findsNothing);
     expect(fixture.library.edits, isEmpty);
     expect(fixture.customReads, isEmpty);
+  });
+
+  testWidgets('unlisted preview uses the same labeled bookmark and circular heart', (t) async {
+    final fixture = await _open(t, membership: _empty);
+    final pill = t.widget<DetailsHeroPill>(_chooseList);
+    final heart = t.widget<DetailsHeroFavoriteButton>(_favorite);
+    expect(pill.label, 'أضف لقائمة');
+    expect(pill.icon, Icons.bookmark_border_rounded);
+    expect(pill.selected, isFalse);
+    expect(heart.favorite, isFalse);
+    expect(t.getCenter(_chooseList).dx, greaterThan(t.getCenter(_favorite).dx));
+    expect(find.byTooltip('إضافة إلى المفضلة'), findsOneWidget);
+    expect(fixture.library.edits, isEmpty);
   });
 
   test('native add guard never sends a delayed local edit as a new account', () async {

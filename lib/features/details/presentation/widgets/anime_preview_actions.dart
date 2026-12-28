@@ -12,6 +12,7 @@ import '../../../../shared/widgets/account_avatar_button.dart';
 import '../../../library/presentation/library_auth.dart';
 import '../../../library/presentation/library_provider.dart';
 import '../details_library_membership.dart';
+import 'details_hero_actions.dart';
 import 'details_hero_library_actions.dart';
 
 /// The native anime quick-preview actions, using the same remote membership
@@ -283,57 +284,74 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
     final unavailable = account.isSignedIn &&
         libraryReadState == DetailsLibraryReadState.unavailable;
     final disabled = loading || _busy;
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final fallbackColor =
+        theme.brightness == Brightness.dark ? Colors.black45 : Colors.white54;
     final category = membership.category;
     final expandedOwner = _expandedOwner;
+    final addToList = appText(
+      context,
+      english: 'Add to list',
+      arabic: 'أضف لقائمة',
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListTile(
-          key: const ValueKey('anime-preview-favorite'),
-          dense: true,
-          contentPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 0),
-          leading: Icon(
-            membership.favorite ? Icons.favorite : Icons.favorite_border,
-            color: membership.favorite ? colors.error : null,
-          ),
-          title: Text(
-            membership.favorite
-                ? appText(context, english: 'Remove favorite', arabic: 'إزالة من المفضلة')
-                : appText(context, english: 'Add to favorites', arabic: 'إضافة إلى المفضلة'),
-          ),
-          onTap: disabled ? null : _toggleFavorite,
-        ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
-        ListTile(
-          key: const ValueKey('anime-preview-choose-list'),
-          dense: true,
-          contentPadding: const EdgeInsetsDirectional.fromSTEB(16, 0, 16, 0),
-          leading: Icon(
-            category == null
-                ? Icons.bookmark_add_outlined
-                : _menu.iconFor(category),
-          ),
-          title: Text(
-            appText(context, english: 'Add to list', arabic: 'إضافة إلى قائمة'),
-          ),
-          subtitle: category == null ? null : Text(_menu.labelFor(context, category)),
-          trailing: loading || _editing
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : AnimatedRotation(
-                  turns: expandedOwner == null ? 0 : 0.5,
-                  duration: MediaQuery.disableAnimationsOf(context)
-                      ? Duration.zero
-                      : const Duration(milliseconds: 200),
-                  child: const Icon(Icons.keyboard_arrow_down_rounded),
-                ),
-          onTap: _busy || (loading && expandedOwner == null)
-              ? null
-              : _chooseList,
+        DetailsHeroActionRow(
+          readablePrimaryLabels: [
+            addToList,
+            for (final category in LibraryCategory.primaryValues)
+              _menu.labelFor(context, category),
+          ],
+          children: [
+            DetailsHeroPill(
+              key: const ValueKey('anime-preview-choose-list'),
+              readableLabel: true,
+              label: category == null
+                  ? addToList
+                  : _menu.labelFor(context, category),
+              icon: category == null
+                  ? Icons.bookmark_border_rounded
+                  : _menu.iconFor(category),
+              selected: category != null,
+              tooltip: appText(
+                context,
+                english: 'Choose list',
+                arabic: 'اختر قائمة',
+              ),
+              fallbackColor: fallbackColor,
+              trailing: loading || _editing
+                  ? SizedBox.square(
+                      dimension: kDetailsHeroPillTrailingSize,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colors.onSurface,
+                      ),
+                    )
+                  : AnimatedRotation(
+                      turns: expandedOwner == null ? 0 : 0.5,
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 200),
+                      child: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: kDetailsHeroPillTrailingSize,
+                      ),
+                    ),
+              onPressed: _busy || (loading && expandedOwner == null)
+                  ? null
+                  : _chooseList,
+            ),
+            DetailsHeroFavoriteButton(
+              key: const ValueKey('anime-preview-favorite'),
+              favorite: membership.favorite,
+              foregroundColor: colors.onSurface,
+              fallbackColor: fallbackColor,
+              onPressed: disabled ? null : _toggleFavorite,
+            ),
+          ],
         ),
         AnimatedSize(
           duration: MediaQuery.disableAnimationsOf(context)
@@ -407,10 +425,15 @@ class _InlinePreviewLists extends ConsumerWidget {
     final colors = Theme.of(context).colorScheme;
     return Padding(
       key: const ValueKey('anime-preview-inline-lists'),
-      padding: const EdgeInsetsDirectional.fromSTEB(12, 0, 12, 10),
+      padding: const EdgeInsets.only(top: 8),
       child: Material(
-        color: colors.surfaceContainerLow.withValues(alpha: 0.65),
-        borderRadius: BorderRadius.circular(12),
+        color: colors.surfaceContainerHigh,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: colors.outlineVariant.withValues(alpha: 0.4),
+          ),
+        ),
         clipBehavior: Clip.antiAlias,
         child: active
             ? Column(
