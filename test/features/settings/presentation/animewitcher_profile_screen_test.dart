@@ -688,7 +688,7 @@ void main() {
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(service.favoriteQueries, hasLength(4));
+    expect(service.favoriteQueries, hasLength(3));
     final lockedFavorites = find.ancestor(
       of: find.text('المفضلة'),
       matching: find.byType(ListTile),

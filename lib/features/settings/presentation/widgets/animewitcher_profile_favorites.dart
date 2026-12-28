@@ -68,13 +68,15 @@ class _ProfileFavorites extends ConsumerWidget {
                   onTap: () => unawaited(() async {
                     await Navigator.of(context).push<void>(
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            _ProfileFavoritesScreen(profileId: profileId),
+                        builder: (_) => _ProfileFavoritesScreen(
+                          profileId: profileId,
+                          onDenied: page.dropRows,
+                        ),
                       ),
                     );
                     // Access may have changed while viewing the collection.
                     // Refresh the old preview on return, not a stale cursor.
-                    if (page.mounted) await page.refresh();
+                    if (page.mounted && !page.isPrivate) await page.refresh();
                   }()),
                 ),
           children: [
@@ -206,9 +208,13 @@ class _FavoritesRail extends StatelessWidget {
 /// rather than borrowing a prior viewer's preview, and always asks the
 /// authorized account service to recheck visibility before each page.
 class _ProfileFavoritesScreen extends ConsumerWidget {
-  const _ProfileFavoritesScreen({required this.profileId});
+  const _ProfileFavoritesScreen({
+    required this.profileId,
+    required this.onDenied,
+  });
 
   final String profileId;
+  final ValueChanged<Object> onDenied;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -239,6 +245,7 @@ class _ProfileFavoritesScreen extends ConsumerWidget {
       key: ValueKey((profileId, viewer, service)),
       profileId: profileId,
       service: service,
+      onDenied: onDenied,
     );
   }
 }
@@ -273,10 +280,12 @@ class _ProfileFavoritesCatalog extends StatefulWidget {
     super.key,
     required this.profileId,
     required this.service,
+    required this.onDenied,
   });
 
   final String profileId;
   final AnimeWitcherAccountService service;
+  final ValueChanged<Object> onDenied;
 
   @override
   State<_ProfileFavoritesCatalog> createState() =>
@@ -286,7 +295,7 @@ class _ProfileFavoritesCatalog extends StatefulWidget {
 class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
   final _scroll = ScrollController();
   final _items = <MultimediaItem>[];
-  final _seen = <Object>{};
+  final _seen = <String>{};
   final _seenCursors = <String>{};
   FirestoreDocument? _cursor;
   bool _hasMore = true;
@@ -343,7 +352,7 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
       setState(() {
         final count = _items.length;
         for (final item in page.items) {
-          if (_seen.add(multimediaCardFlightIdentity(item))) _items.add(item);
+          if (_seen.add(item.url)) _items.add(item);
         }
         _emptyPages = count == _items.length ? _emptyPages + 1 : 0;
         _cursor = page.cursor;
@@ -368,6 +377,7 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
         _loading = false;
         _error = error;
       });
+      if (_private) widget.onDenied(error);
     }
   }
 

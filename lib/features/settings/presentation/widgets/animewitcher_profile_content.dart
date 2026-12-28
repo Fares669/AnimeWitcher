@@ -179,6 +179,20 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
 
   Future<void> refresh() => _load(reset: true);
 
+  /// A separate catalogue can discover that this still-mounted preview has
+  /// lost access. Drop it before the back transition reveals the profile.
+  void dropRows(Object failure) {
+    if (!mounted) return;
+    _generation++;
+    setState(() {
+      items = [];
+      _cursor = null;
+      hasMore = false;
+      loading = false;
+      error = failure;
+    });
+  }
+
   Future<void> more() async {
     if (loading || !hasMore) return;
     await _load(reset: false);
