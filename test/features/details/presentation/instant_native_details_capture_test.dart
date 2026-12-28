@@ -527,8 +527,9 @@ final class _VideoFrames {
     expect(bounds.bottom, lessThanOrEqualTo(_viewport.height + 1));
   }
 
-  Future<void> finish() async {
-    await File('${directory.path}/phases.json').writeAsString(
+  void finish() {
+    // Metadata is tiny; avoid awaiting real file IO in the widget fake clock.
+    File('${directory.path}/phases.json').writeAsStringSync(
       const JsonEncoder.withIndent('  ').convert({
         'fps': 30,
         'frames': frame,
@@ -1120,7 +1121,7 @@ void main() {
       await recorder.record(18);
       expect(tester.takeException(), isNull);
       expect(account.edits, hasLength(2));
-      await recorder.finish();
+      recorder.finish();
       await tester.pumpWidget(const SizedBox.shrink());
     },
     skip: !videoEnabled,
