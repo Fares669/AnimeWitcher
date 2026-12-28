@@ -10,6 +10,7 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/animewitcher_discussion_report.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/interface_effects_provider.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -24,6 +25,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/catalog_page.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/interface_effects_scope.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
@@ -32,6 +34,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/memory_storage_service.dart';
 
@@ -266,6 +269,7 @@ AnimeWitcherPublicFavoritesPage _fixtureFavorites(
   String documentId,
   FirestoreDocument? cursor, {
   int total = 50,
+  List<String> posterUrls = const [],
 }) {
   final start = cursor?.fields['offset'] as int? ?? 0;
   final end = (start + 12).clamp(start, total).toInt();
@@ -275,7 +279,7 @@ AnimeWitcherPublicFavoritesPage _fixtureFavorites(
         MultimediaItem(
           title: 'عمل رقم ${i + 1}',
           url: 'https://animewitcher.com/watch/favorite-$i',
-          posterUrl: '',
+          posterUrl: posterUrls.isEmpty ? '' : posterUrls[i % posterUrls.length],
           contentType: MultimediaContentType.anime,
           provider: animeWitcherNativeProviderId,
         ),
@@ -553,8 +557,15 @@ void main() {
     await _mount(tester, service, profileId: _visitor, size: const Size(320, 830), scale: 2);
     await tester.pumpAndSettle();
     final comments = find.byKey(const ValueKey('profile-comments'));
-    await tester.ensureVisible(comments);
+    // At 2x text size the activity section may start beyond the ListView's
+    // build cache. Scroll the actual profile viewport until its tile exists.
+    final scrollable = find.descendant(
+      of: find.byKey(const ValueKey('profile-scroll')),
+      matching: find.byType(Scrollable),
+    ).first;
+    await tester.scrollUntilVisible(comments, 220, scrollable: scrollable);
     await tester.pumpAndSettle();
+    expect(comments.hitTestable(), findsOneWidget);
     await tester.tap(comments);
     await tester.pumpAndSettle();
     final card = tester.getRect(find.byType(AnimeWitcherAccountActivityCard).first);
@@ -721,9 +732,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(reviews.hitTestable(), findsOneWidget);
     await tester.tap(reviews);
-    await tester.pump(const Duration(milliseconds: 350));
+    // Start the pushed route on its first frame, then finish the iOS page
+    // transition. pumpAndSettle cannot be used with a live held shimmer.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
     expect(service.activityQueries, [AnimeWitcherSocialKind.reviews]);
-    final skeleton = tester.widget<CommentListSkeleton>(find.byType(CommentListSkeleton));
+    final loading = find.byType(CommentListSkeleton);
+    expect(loading, findsOneWidget);
+    final skeleton = tester.widget<CommentListSkeleton>(loading);
     expect(skeleton.topInset, closeTo(tester.getRect(find.byType(AppPageAppBar)).bottom, 1));
 
     service.activityOverride = () async => const AnimeWitcherPublicActivityPage(
@@ -775,6 +792,8 @@ void main() {
 
   testWidgets('capture actual Arabic favorites loading, rail and View All', (tester) async {
     final directory = Directory(capturePath!)..createSync(recursive: true);
+    final posters = (await tester.runAsync(_cacheFavoriteCapturePosters))!;
+    addTearDown(posters.dispose);
     final pending = Completer<AnimeWitcherPublicFavoritesPage>();
     final service = _FixtureProfiles(MemoryStorageService())..shared = true;
     service.favoritesOverride = (id, cursor) => pending.future;
@@ -787,19 +806,26 @@ void main() {
     await _capture(tester, directory, '07-profile-favorites-loading.png');
 
     service.favoritesOverride = (id, cursor) async =>
-        _fixtureFavorites(id, cursor, total: 16);
-    pending.complete(_fixtureFavorites(_visitor, null, total: 16));
-    await tester.pumpAndSettle();
+        _fixtureFavorites(id, cursor, total: 16, posterUrls: posters.urls);
+    pending.complete(
+      _fixtureFavorites(_visitor, null, total: 16, posterUrls: posters.urls),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
     final all = find.byKey(const ValueKey('profile-favorites-view-all'));
     await tester.ensureVisible(all);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(all.hitTestable(), findsOneWidget);
+    await _waitForFavoriteCapturePosters(tester, minimum: 3);
     await _capture(tester, directory, '08-profile-favorites-rail.png');
     await tester.tap(all);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(CatalogPage), findsOneWidget);
+    await _waitForFavoriteCapturePosters(tester, minimum: 6);
     await _capture(tester, directory, '09-profile-favorites-view-all.png');
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   }, skip: capturePath == null);
 
   testWidgets('capture actual Arabic Flutter social profile screens', (tester) async {
@@ -1043,4 +1069,112 @@ Future<Uint8List> _drawImage(int width, int height, void Function(Canvas, Rect) 
     image.dispose();
     picture.dispose();
   }
+}
+
+class _FavoriteCapturePaths extends PathProviderPlatform {
+  _FavoriteCapturePaths(this.root);
+
+  final String root;
+
+  @override
+  Future<String?> getTemporaryPath() async => root;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+}
+
+typedef _FavoriteCapturePosters = ({
+  List<String> urls,
+  Future<void> Function() dispose,
+});
+
+const _favoriteArtPrefix = 'https://favorites-fixture.invalid/poster-';
+
+Future<_FavoriteCapturePosters> _cacheFavoriteCapturePosters() async {
+  final directory = await Directory.systemTemp.createTemp('profile-posters-');
+  final previousPaths = PathProviderPlatform.instance;
+  PathProviderPlatform.instance = _FavoriteCapturePaths(directory.path);
+  Future<void> dispose() async {
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+    await posterCacheManager.dispose();
+    PathProviderPlatform.instance = previousPaths;
+    await directory.delete(recursive: true);
+  }
+
+  try {
+    // Same local cache initialization as the instant-Details capture. Only
+    // mock URLs backed by the repository's existing artwork are ever shown.
+    await posterCacheManager.config.repo.open();
+    await posterCacheManager.config.repo.close();
+    await posterCacheManager.config.fileSystem.createFile('initialization');
+    final codec = await ui.instantiateImageCodec(
+      await File('assets/images/anime4k_sample.jpg').readAsBytes(),
+    );
+    final source = (await codec.getNextFrame()).image;
+    final urls = <String>[];
+    try {
+      for (var i = 0; i < 3; i++) {
+        final width = source.height * (2 / 3);
+        final crop = Rect.fromLTWH(
+          (source.width - width) * i / 2,
+          0,
+          width,
+          source.height.toDouble(),
+        );
+        final bytes = await _drawImage(360, 540, (canvas, rect) {
+          canvas.drawImageRect(
+            source,
+            crop,
+            rect,
+            Paint()..filterQuality = FilterQuality.high,
+          );
+        });
+        final url = '$_favoriteArtPrefix$i.png';
+        urls.add(url);
+        await posterCacheManager.putFile(
+          url,
+          bytes,
+          fileExtension: 'png',
+          maxAge: const Duration(hours: 1),
+        );
+      }
+    } finally {
+      source.dispose();
+      codec.dispose();
+    }
+    return (urls: urls, dispose: dispose);
+  } catch (_) {
+    await dispose();
+    rethrow;
+  }
+}
+
+Future<void> _waitForFavoriteCapturePosters(
+  WidgetTester tester, {
+  required int minimum,
+}) async {
+  final decoded = find.byElementPredicate((element) {
+    final widget = element.widget;
+    return widget is RawImage &&
+        widget.image != null &&
+        (element.findAncestorWidgetOfExactType<FallbackPosterImage>()
+                ?.imageUrl
+                .startsWith(_favoriteArtPrefix) ??
+            false);
+  });
+  for (var i = 0; i < 160; i++) {
+    if (decoded.evaluate().length >= minimum &&
+        imageCache.pendingImageCount == 0) {
+      break;
+    }
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 25));
+  }
+  expect(decoded.evaluate().length, greaterThanOrEqualTo(minimum));
+  await tester.pump(const Duration(milliseconds: 200));
+  expect(decoded.evaluate().length, greaterThanOrEqualTo(minimum));
 }
