@@ -199,7 +199,7 @@ class _OpeningKeyReleaseGuard extends StatefulWidget {
 }
 
 class _OpeningKeyReleaseGuardState extends State<_OpeningKeyReleaseGuard> {
-  static const _activationKeys = {
+  static final _activationKeys = <LogicalKeyboardKey>{
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.enter,
     LogicalKeyboardKey.space,

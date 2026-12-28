@@ -253,16 +253,21 @@ class NativeDetailsWarmup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (nativeDetailsWarmupId(item) == null) return child;
-    final scope = context
-        .getInheritedWidgetOfExactType<UncontrolledProviderScope>();
-    if (scope == null) return child;
+    final ProviderContainer container;
+    try {
+      // Riverpod owns the scope implementation. Plain card widgets can also
+      // be rendered without Riverpod (e.g. a standalone preview or test).
+      container = ProviderScope.containerOf(context, listen: false);
+    } on StateError {
+      return child;
+    }
     final route = ModalRoute.of(context);
     final ticker = TickerMode.getNotifier(context);
     return _WarmupMarker(
       item: item,
       group: group,
       nearbyItems: nearbyItems,
-      container: scope.container,
+      container: container,
       route: route,
       ticker: ticker,
       child: child,
