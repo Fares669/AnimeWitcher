@@ -213,6 +213,18 @@ final class _Native extends AnimeWitcherNativeProvider {
   }
 
   @override
+  Future<AnimeWitcherCastPage> getAnimeCharacterPage(
+    String animeId, {
+    String? role,
+    AnimeWitcherCastCursor? cursor,
+    bool forceRefresh = false,
+  }) async => AnimeWitcherCastPage(
+    items: role == null
+        ? await getAnimeCharacters(animeId)
+        : await getAnimeCharactersByRole(animeId, role),
+  );
+
+  @override
   Future<AnimeWitcherCharacterDocument?> getCharacterDocument(String id) async {
     requests.add('doc:$id');
     return const AnimeWitcherCharacterDocument(

@@ -298,6 +298,15 @@ _RecordedDio _stubDio({
           data = searchService ?? _searchServiceDocument();
         } else if (path.contains('Settings/constants')) {
           data = _constantsDocument();
+        } else if (path.endsWith(':batchGet')) {
+          final payload = options.data as Map;
+          data = [
+            for (final name in payload['documents'] as List)
+              if ((name as String).endsWith('/characters_list/417'))
+                {'found': characterDocument ?? _characterDocument()}
+              else
+                {'missing': name},
+          ];
         } else if (path.contains('characters_list/417')) {
           data = characterDocument ?? _characterDocument();
         } else if (host.contains('algolia.net')) {

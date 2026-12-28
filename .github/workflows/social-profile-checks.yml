@@ -5,11 +5,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: social-profile-checks-${{ github.ref }}
+  group: social-profile-checks-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   verify:
-    if: github.repository == 'Fares669/AnimeWitcher'
+    if: github.repository == 'Fares669/AnimeWitcher' && !contains(github.event.head_commit.message, '[character-cast]')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -78,3 +78,35 @@ jobs:
           dart run build_runner build
       - name: Reproduce schedule failure on unchanged base
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/more/presentation/native_schedule_revision_work_test.dart
+
+  character-cast:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[character-cast]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev
+          flutter pub get
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Analyze
+        run: flutter analyze --no-fatal-warnings --no-fatal-infos
+      - name: Test native cast metadata and character routes
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            test/core/extensions/providers/animewitcher_cast_batch_test.dart \
+            test/core/extensions/providers/animewitcher_characters_test.dart \
+            test/features/characters/presentation \
+            test/features/details/presentation/widgets/details_character_rails_round3_test.dart \
+            test/features/details/presentation/widgets/details_character_preview_limit_test.dart \
+            test/features/search/presentation/search_character_preview_isolation_test.dart

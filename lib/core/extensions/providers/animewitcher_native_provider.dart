@@ -31,6 +31,8 @@ import 'server_extraction_utils.dart';
 import 'witanime_playback.dart';
 import 'witanime_transport.dart';
 
+part 'animewitcher_native_cast.dart';
+
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
   const AnimeWitcherSeasonConfig({
     required super.past,
@@ -5014,171 +5016,50 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return value > 0 ? value : 0;
   }
 
-  String _characterRole(dynamic raw) {
-    if (_text(raw).toUpperCase() == 'BACKGROUND') {
-      return 'شخصية ثانوية';
-    }
-    return animeWitcherCharacterRoleLabel(raw);
-  }
+  // Cast metadata is public and independent of account preferences. Scope
+  // cache and requests to this native provider instance, never account data.
+  final _castCache = _AnimeWitcherCastCache();
 
-  Future<List<_AnimeWitcherCharacterRef>> _animeWitcherCharacterRefsForRole(
-    String animeId,
-    String role, {
-    int? limit = animeWitcherAnimeCastStripFetchLimit,
-  }) async {
-    final raw = await _firestoreRestRunQuery(<String, dynamic>{
-      'from': const <Map<String, dynamic>>[
-        <String, dynamic>{'collectionId': 'characters'},
-      ],
-      'where': <String, dynamic>{
-        'fieldFilter': <String, dynamic>{
-          'field': const <String, dynamic>{'fieldPath': 'role'},
-          'op': 'EQUAL',
-          'value': <String, dynamic>{'stringValue': role},
-        },
-      },
-      'limit': ?limit,
-    }, parent: 'anime_list/$animeId');
-    final output = <_AnimeWitcherCharacterRef>[];
-    for (final rowRaw in raw) {
-      final document = _map(_map(rowRaw)['document']);
-      var characterId = _text(document['name']);
-      if (characterId.isNotEmpty) characterId = characterId.split('/').last;
-      if (characterId.isEmpty) continue;
-      output.add(_AnimeWitcherCharacterRef(characterId, role));
-    }
-    return output;
-  }
-
-  Future<List<_AnimeWitcherCharacterRef>> _animeWitcherCharacterRefs(
-    String animeId, {
-    int limit = animeWitcherAnimeCastStripFetchLimit,
-  }) async {
-    final cleanId = animeId.trim();
-    if (cleanId.isEmpty) return const <_AnimeWitcherCharacterRef>[];
-    final groups = await Future.wait(<Future<List<_AnimeWitcherCharacterRef>>>[
-      _animeWitcherCharacterRefsForRole(cleanId, 'Main', limit: limit),
-      _animeWitcherCharacterRefsForRole(cleanId, 'Supporting', limit: limit),
-    ]);
-    return <_AnimeWitcherCharacterRef>[...groups[0], ...groups[1]];
-  }
-
-  Future<_AnimeWitcherCharacter?> _animeWitcherCharacter(
-    _AnimeWitcherCharacterRef reference,
-  ) async {
-    final fields = await _firestoreDocumentFields(
-      'characters_list/${reference.id}',
-    );
-    if (fields.isEmpty) return null;
-    final data = _map(fields['data']);
-    final name = _text(data['name'] ?? fields['name']);
-    if (name.isEmpty) return null;
-
-    final images = _map(data['images'] ?? fields['images']);
-    final jpg = _map(images['jpg']);
-    final webp = _map(images['webp']);
-    var image = _text(
-      jpg['image_url'] ??
-          jpg['large_image_url'] ??
-          webp['image_url'] ??
-          webp['large_image_url'] ??
-          fields['image'],
-    );
-    if (image ==
-        'https://cdn.myanimelist.net/img/sp/icon/apple-touch-icon-256.png') {
-      image = '';
-    }
-
-    return _AnimeWitcherCharacter(
-      actor: Actor(
-        id: reference.id,
-        name: name,
-        image: image.isEmpty ? null : image,
-        role: _characterRole(reference.role),
-        likes: _positiveInt(fields['likes']),
-      ),
-      role: reference.role,
-      likes: _positiveInt(fields['likes']),
-    );
-  }
-
-  Future<List<Actor>> _animeWitcherServerCast(
-    String animeId, {
-    int limit = animeWitcherAnimeCastStripFetchLimit,
-  }) async {
-    final references = await _animeWitcherCharacterRefs(animeId, limit: limit);
-    if (references.isEmpty) return const <Actor>[];
-
-    final characters = await Future.wait(
-      references.map(_animeWitcherCharacter),
-    );
-    final main =
-        characters
-            .whereType<_AnimeWitcherCharacter>()
-            .where((item) => item.role == 'Main')
-            .toList()
-          ..sort((a, b) => b.likes.compareTo(a.likes));
-    final supporting =
-        characters
-            .whereType<_AnimeWitcherCharacter>()
-            .where((item) => item.role == 'Supporting')
-            .toList()
-          ..sort((a, b) => b.likes.compareTo(a.likes));
-    final output = <Actor>[
-      ...main.map((item) => item.actor),
-      ...supporting.map((item) => item.actor),
-    ];
-    return output;
-  }
-
+  /// Legacy bounded/full-list callers retain their contract. The catalogue
+  /// screen uses the cursor-paged API below, so it needn't fetch a full role.
   Future<List<Actor>> getAnimeCharacters(
     String animeId, {
     int limit = 50,
     String? role,
-  }) async {
-    final characterType = role?.trim();
-    if (characterType != null && characterType.isNotEmpty) {
-      return _animeWitcherServerCastForRole(
-        animeId,
-        characterType,
-        limit: limit,
-      );
-    }
-    return _animeWitcherServerCast(animeId, limit: limit);
-  }
+  }) => _castCache.readCast(this, animeId, role: role, limit: limit);
 
-  Future<List<Actor>> getAnimeCharactersByRole(
-    String animeId,
-    String role,
-  ) async {
-    return _animeWitcherServerCastForRole(animeId, role);
-  }
+  Future<List<Actor>> getAnimeCharactersByRole(String animeId, String role) =>
+      _castCache.readCast(this, animeId, role: role, limit: null);
 
-  Future<List<Actor>> _animeWitcherServerCastForRole(
-    String animeId,
-    String role, {
-    int? limit,
-  }) async {
-    final cleanId = animeId.trim();
-    if (cleanId.isEmpty) return const <Actor>[];
-    final references = await _animeWitcherCharacterRefsForRole(
-      cleanId,
-      role,
-      limit: limit,
-    );
-    if (references.isEmpty) return const <Actor>[];
-    final characters = await Future.wait(
-      references.map(_animeWitcherCharacter),
-    );
-    final output = characters.whereType<_AnimeWitcherCharacter>().toList()
-      ..sort((a, b) => b.likes.compareTo(a.likes));
-    return output.map((item) => item.actor).toList(growable: false);
-  }
+  /// Twenty-four references per requested role, matching the APK's page.
+  /// A null role keeps the two native role groups rather than mixing their
+  /// offsets. Cursor boundaries follow the underlying Firestore document IDs,
+  /// not the locally likes-sorted presentation or any missing summary.
+  Future<AnimeWitcherCastPage> getAnimeCharacterPage(
+    String animeId, {
+    String? role,
+    AnimeWitcherCastCursor? cursor,
+    bool forceRefresh = false,
+  }) => _castCache.readPage(
+    this,
+    animeId,
+    role: role,
+    cursor: cursor,
+    forceRefresh: forceRefresh,
+  );
+
+  /// A warm strip can be painted immediately while page one is loading.
+  List<Actor> cachedAnimeCharacterPreview(String animeId, {String? role}) =>
+      _castCache.cachedPreview(animeId, role: role);
 
   @override
   Future<List<Actor>> getCast(String url) async {
     final route = _parseAnimeUrl(url);
-    return _animeWitcherServerCast(route.animeId);
+    return _castCache.readCast(
+      this,
+      route.animeId,
+      limit: animeWitcherAnimeCastStripFetchLimit,
+    );
   }
 
   String _youtubeId(dynamic raw) {
@@ -7258,23 +7139,6 @@ class _MangaCatalogFilter {
     final tags = genreKeys.toSet();
     return _genres.every(tags.contains);
   }
-}
-
-class _AnimeWitcherCharacterRef {
-  const _AnimeWitcherCharacterRef(this.id, this.role);
-  final String id;
-  final String role;
-}
-
-class _AnimeWitcherCharacter {
-  const _AnimeWitcherCharacter({
-    required this.actor,
-    required this.role,
-    required this.likes,
-  });
-  final Actor actor;
-  final String role;
-  final int likes;
 }
 
 class _RelatedCandidate {
