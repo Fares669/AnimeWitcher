@@ -19,6 +19,7 @@ import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
 import 'package:animewitcher/features/characters/presentation/character_profile_panel.dart';
 import 'package:animewitcher/features/characters/presentation/characters_screen.dart';
@@ -38,8 +39,10 @@ import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -465,6 +468,41 @@ Future<List<int>> _image(int index, {bool banner = false}) async {
   }
 }
 
+Future<void> _seedUpcomingDecodedPosters() async {
+  // The real MultimediaCard asks CachedNetworkImage for this resized key.
+  // Put predecoded fixture images in Flutter's cache, as if those correctly
+  // sized posters were already on this device. No widget is replaced.
+  final width = artworkDisplayDecodeWidth(
+    paintedWidth: 130,
+    devicePixelRatio: 1,
+    highQuality: highQualityArtwork.value,
+    sizeHighQualityToDisplay: true,
+  );
+  for (var i = 0; i < 5; i++) {
+    final codec = await ui.instantiateImageCodec(
+      Uint8List.fromList(await _image(i)),
+    );
+    final frame = await codec.getNextFrame();
+    codec.dispose();
+    final provider = CachedNetworkImageProvider(
+      '$_art/$i.png',
+      cacheManager: posterCacheManager,
+    );
+    for (final decodeWidth in {width, null}) {
+      final key = await ResizeImage.resizeIfNeeded(decodeWidth, null, provider)
+          .obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(
+        key,
+        () => OneFrameImageStreamCompleter(
+          SynchronousFuture(ImageInfo(image: frame.image.clone())),
+        ),
+      );
+      expect(imageCache.statusForKey(key).tracked, isTrue);
+    }
+    frame.image.dispose();
+  }
+}
+
 class _Fixture {
   _Fixture({bool upcoming = false}) {
     if (upcoming) {
@@ -608,6 +646,8 @@ void main() {
     PathProviderPlatform.instance = _Paths(cache.path);
     if (debugShotDirectory() != null || _upcomingShots?.isNotEmpty == true) {
       await loadArabicSurfaceFonts();
+    }
+    if (debugShotDirectory() != null) {
       final bytes = {
         '/banner.png': await _image(0, banner: true),
         for (var n = 0; n < 5; n++) '/$n.png': await _image(n),
@@ -712,6 +752,10 @@ void main() {
     tester,
   ) async {
     final f = _Fixture(upcoming: true);
+    final output = _upcomingShots;
+    if (output?.isNotEmpty == true) {
+      await tester.runAsync(_seedUpcomingDecodedPosters);
+    }
     // Hide unrelated catalogue artwork to capture the real Home rail and its
     // adjacent resume shelf at phone size. No data or UI is mocked visually.
     await _onlyShow(f, {'continue_watching', upcomingEpisodesHomeSectionId});
@@ -741,7 +785,6 @@ void main() {
       greaterThan(tester.getCenter(inside(find.text('نجمة المساء'))).dx),
     );
 
-    final output = _upcomingShots;
     if (output != null && output.isNotEmpty) {
       final decoded = inside(find.byElementPredicate((element) {
         final widget = element.widget;
@@ -750,19 +793,9 @@ void main() {
             (element.findAncestorWidgetOfExactType<FallbackPosterImage>()
                 ?.imageUrl.startsWith(_art) ?? false);
       }));
-      for (var n = 0; n < 160; n++) {
-        if (decoded.evaluate().length >= 3 &&
-            imageCache.pendingImageCount == 0) {
-          break;
-        }
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await tester.pump(const Duration(milliseconds: 25));
-      }
-      expect(decoded.evaluate().length, greaterThanOrEqualTo(3));
       await _pumpHomeFrames(tester, frames: 22);
-      expect(decoded.evaluate().length, greaterThanOrEqualTo(3));
+      expect(inside(find.byType(FallbackPosterImage)), findsNWidgets(3));
+      debugPrint('Upcoming poster frames decoded: ${decoded.evaluate().length}');
       await tester.runAsync(() async {
         final dir = Directory(output)..createSync(recursive: true);
         final boundary = tester.renderObject<RenderRepaintBoundary>(

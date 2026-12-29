@@ -260,6 +260,7 @@ jobs:
           AW_UPCOMING_SCREEN_DIR: ${{ runner.temp }}/upcoming-episodes-screens
         run: |
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --name 'Arabic Home renders the native upcoming shelf|Upcoming Episodes defaults on' \
             test/features/home/presentation/home_original_sections_test.dart \
             test/features/settings/presentation/home_section_customization_test.dart
       - uses: actions/upload-artifact@v4
@@ -280,4 +281,5 @@ jobs:
             test/features/library/presentation/library_immediate_local_update_test.dart \
             test/features/library/presentation/library_network_state_test.dart \
             test/features/home/presentation \
+            test/features/settings/presentation/home_section_customization_test.dart \
             test/shared/widgets/multimedia_card_test.dart

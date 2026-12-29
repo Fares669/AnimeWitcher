@@ -169,16 +169,15 @@ class _HomeUpcomingEpisodesSectionState
   @override
   Widget build(BuildContext context) {
     final account = ref.watch(animeWitcherAccountServiceProvider);
-    final owner = ref.watch(
+    // Observe only the account/filter values that affect this shelf. The
+    // native provider's filter getter reads its own Ref, so cannot be called
+    // inside a Riverpod selector; projection reads it below, during build.
+    final (owner, _) = ref.watch(
       accountDataRevisionProvider.select(
-        (_) => account.animeLibrarySessionIdentity,
-      ),
-    );
-    // Match Broadcast's current discovery filter even when the active account
-    // did not change (e.g. explicit content settings while retaining Home).
-    ref.watch(
-      accountDataRevisionProvider.select(
-        (_) => widget.source.hidesEcchiInDiscovery,
+        (_) => (
+          account.animeLibrarySessionIdentity,
+          account.snapshot.profile?.privacySettings.hideEcchiAnime,
+        ),
       ),
     );
     final cache = owner == null

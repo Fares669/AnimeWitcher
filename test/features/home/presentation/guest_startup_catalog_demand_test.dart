@@ -553,6 +553,22 @@ class _AccountCloud extends FirestoreRestClient {
   final bool hideEcchi;
 
   @override
+  Future<List<FirestoreDocument>> queryLibraryDocumentsPage(
+    String collectionPath,
+    String idToken, {
+    String? type,
+    FirestoreDocument? startAfter,
+    int limit = 30,
+  }) async => const [];
+
+  @override
+  Future<int> countLibraryDocuments(
+    String collectionPath,
+    String idToken, {
+    String? type,
+  }) async => 0;
+
+  @override
   Future<List<FirestoreDocument>> queryByStringField({
     required String collectionId,
     required String field,
