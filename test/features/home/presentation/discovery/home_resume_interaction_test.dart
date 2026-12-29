@@ -470,6 +470,40 @@ void main() {
     },
   );
   testWidgets(
+    'Home resume: Narrow preview menus wrap large accessibility labels without losing any action',
+    (t) async {
+      final h = _Rail([_history(name: 'المدينة', subtitle: 'اللقاء')]);
+      await h.start(t, width: 320, scale: 2.5);
+      await h.actions(t);
+      final artwork = t.getRect(find.byKey(const ValueKey('continue-preview-episode-art')));
+      final menu = t.getRect(find.byKey(const ValueKey('continue-preview-actions')));
+      expect(menu.right, closeTo(artwork.right, .1));
+      expect(menu.width, lessThanOrEqualTo(artwork.width + .1));
+      expect(menu.bottom, lessThan(844));
+      var wraps = false;
+      for (final label in ['فتح الحلقة', 'عرض التفاصيل', _remove]) {
+        final finder = find.text(label).hitTestable();
+        expect(finder, findsOneWidget);
+        final paragraph = t.renderObject<RenderParagraph>(finder);
+        final painter = TextPainter(
+          text: paragraph.text,
+          textDirection: paragraph.textDirection,
+          textScaler: paragraph.textScaler,
+          textAlign: paragraph.textAlign,
+        )..layout(maxWidth: paragraph.size.width);
+        try {
+          expect(paragraph.didExceedMaxLines, isFalse);
+          expect(paragraph.size.height + 1, greaterThanOrEqualTo(painter.height));
+          wraps = wraps || painter.computeLineMetrics().length > 1;
+        } finally {
+          painter.dispose();
+        }
+      }
+      expect(wraps, isTrue);
+      expect(t.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'Home resume: The removal action names the affected title and does not target a sibling',
     (t) async {
       final h = _Rail(_series(2));

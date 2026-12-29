@@ -218,6 +218,72 @@ class _ContinueWatchingPreviewState
   static const _removeDuration = Duration(milliseconds: 220);
   static const _actionGap = 10.0;
 
+  Widget _actionMenu(
+    BuildContext context,
+    _ResumeMenuLayout layout,
+    List<String> labels,
+    String queue,
+  ) => CardFlightPreviewReveal(
+    child: Stack(
+      children: [
+        // The narrow menu leaves part of the preview column empty. Treat
+        // that space just like the surrounding dismissible backdrop.
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: _dismiss,
+            excludeFromSemantics: true,
+            behavior: HitTestBehavior.opaque,
+          ),
+        ),
+        Align(
+          alignment: AlignmentDirectional.topStart,
+          child: SizedBox(
+            key: const ValueKey('continue-preview-actions'),
+            width: layout.width,
+            child: Material(
+              color: Theme.of(context).colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(20),
+              elevation: 5,
+              clipBehavior: Clip.antiAlias,
+              surfaceTintColor: Colors.transparent,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ActionRow(
+                    icon: Icons.play_arrow_rounded,
+                    label: labels[0],
+                    height: layout.rowHeights[0],
+                    onTap: () => _open(ContinueWatchingPreviewAction.episode),
+                  ),
+                  const Divider(height: 1),
+                  _ActionRow(
+                    icon: Icons.info_outline_rounded,
+                    label: labels[1],
+                    height: layout.rowHeights[1],
+                    onTap: () => _open(ContinueWatchingPreviewAction.details),
+                  ),
+                  const Divider(height: 1),
+                  _ActionRow(
+                    icon: Icons.delete_outline_rounded,
+                    label: labels[2],
+                    semanticsLabel: appText(
+                      context,
+                      english: 'Remove ${widget.title} from $queue',
+                      arabic: 'حذف ${widget.title} من $queue',
+                    ),
+                    height: layout.rowHeights[2],
+                    destructive: true,
+                    onTap: () => unawaited(_remove()),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final blur = InterfaceEffectsScope.blurEnabledOf(context);
@@ -228,6 +294,15 @@ class _ContinueWatchingPreviewState
     final isMovie = widget.history.item.contentType ==
         MultimediaContentType.movie;
     final motion = !MediaQuery.disableAnimationsOf(context);
+    final labels = [
+      isLive
+          ? appText(context, english: 'Open stream', arabic: 'فتح البث')
+          : isMovie
+              ? appText(context, english: 'Open movie', arabic: 'فتح الفيلم')
+              : appText(context, english: 'Open episode', arabic: 'فتح الحلقة'),
+      l10n.viewDetails,
+      appText(context, english: 'Remove from $queue', arabic: 'حذف من $queue'),
+    ];
     final panel = Stack(
       fit: StackFit.expand,
       children: [
@@ -260,9 +335,11 @@ class _ContinueWatchingPreviewState
                   math.max(1.0, bounds.maxWidth - margin * 2));
               final edge = math.min(18.0, bounds.maxHeight * .06);
               final usable = math.max(0.0, bounds.maxHeight - edge * 2);
-              final rowHeight = math.max(50.0,
-                MediaQuery.textScalerOf(context).scale(14) * 1.4 + 22);
-              final actions = rowHeight * 3 + _actionGap + 2;
+              final menu = _measureResumeMenu(context, labels, width);
+              final actions = menu.rowHeights.fold<double>(
+                _actionGap + 2,
+                (total, height) => total + height,
+              );
               final artHeight = math.min(width * 9 / 16,
                 math.max(100.0, usable - actions - math.min(36.0, usable * .05)));
               final panelHeight = artHeight + actions;
@@ -326,61 +403,7 @@ class _ContinueWatchingPreviewState
                                       behavior: HitTestBehavior.opaque,
                                       child: const SizedBox(height: _actionGap),
                                     ),
-                                    CardFlightPreviewReveal(
-                                      child: Material(
-                                        color: Theme.of(context)
-                                            .colorScheme.surfaceContainerLow,
-                                        borderRadius: BorderRadius.circular(20),
-                                        elevation: 5,
-                                        clipBehavior: Clip.antiAlias,
-                                        surfaceTintColor: Colors.transparent,
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            _ActionRow(
-                                              icon: Icons.play_arrow_rounded,
-                                              label: isLive
-                                                  ? appText(context,
-                                                      english: 'Open stream',
-                                                      arabic: 'فتح البث')
-                                                  : isMovie
-                                                      ? appText(context,
-                                                          english: 'Open movie',
-                                                          arabic: 'فتح الفيلم')
-                                                      : appText(context,
-                                                          english: 'Open episode',
-                                                          arabic: 'فتح الحلقة'),
-                                              height: rowHeight,
-                                              onTap: () => _open(
-                                                ContinueWatchingPreviewAction.episode,
-                                              ),
-                                            ),
-                                            const Divider(height: 1),
-                                            _ActionRow(
-                                              icon: Icons.info_outline_rounded,
-                                              label: l10n.viewDetails,
-                                              height: rowHeight,
-                                              onTap: () => _open(
-                                                ContinueWatchingPreviewAction.details,
-                                              ),
-                                            ),
-                                            const Divider(height: 1),
-                                            _ActionRow(
-                                              icon: Icons.delete_outline_rounded,
-                                              label: appText(context,
-                                                english: 'Remove from $queue',
-                                                arabic: 'حذف من $queue'),
-                                              semanticsLabel: appText(context,
-                                                english: 'Remove ${widget.title} from $queue',
-                                                arabic: 'حذف ${widget.title} من $queue'),
-                                              height: rowHeight,
-                                              destructive: true,
-                                              onTap: () => unawaited(_remove()),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
+                                    _actionMenu(context, menu, labels, queue),
                                   ],
                                 ),
                               ),
@@ -407,6 +430,60 @@ class _ContinueWatchingPreviewState
   }
 }
 
+typedef _ResumeMenuLayout = ({double width, List<double> rowHeights});
+
+// Keep the full artwork width independent of this directionally-aligned menu.
+// Measure using the same real fonts, locale, accessibility scaler and chrome
+// as the action rows. Only a genuinely constrained viewport wraps labels.
+_ResumeMenuLayout _measureResumeMenu(
+  BuildContext context,
+  List<String> labels,
+  double available,
+) {
+  var style = DefaultTextStyle.of(context).style.merge(
+    _ActionRow.labelStyle(context),
+  );
+  if (MediaQuery.boldTextOf(context)) {
+    style = style.merge(const TextStyle(fontWeight: FontWeight.bold));
+  }
+  final painters = [
+    for (final label in labels)
+      TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: Directionality.of(context),
+        locale: Localizations.maybeLocaleOf(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(),
+  ];
+  try {
+    final longest = painters.fold<double>(
+      0,
+      (width, painter) => math.max(width, painter.width),
+    );
+    // Four spare logical pixels prevent a fractional glyph/paint width
+    // rounding difference from wrapping an otherwise single-line label.
+    final width = math.min(
+      available,
+      longest.ceilToDouble() + _ActionRow.chromeWidth + 4,
+    );
+    final textWidth = math.max(1.0, width - _ActionRow.chromeWidth);
+    return (
+      width: width,
+      rowHeights: [
+        for (final painter in painters)
+          math.max(
+            50.0,
+            (painter..layout(maxWidth: textWidth)).height.ceilToDouble() + 22,
+          ),
+      ],
+    );
+  } finally {
+    for (final painter in painters) {
+      painter.dispose();
+    }
+  }
+}
+
 class _ActionRow extends StatelessWidget {
   const _ActionRow({required this.icon, required this.label, required this.height,
     required this.onTap, this.semanticsLabel, this.destructive = false});
@@ -418,6 +495,17 @@ class _ActionRow extends StatelessWidget {
   final VoidCallback onTap;
   final bool destructive;
 
+  static const _horizontalPadding = 14.0;
+  static const _iconSize = 22.0;
+  static const _iconGap = 11.0;
+  static const chromeWidth = 2 * _horizontalPadding + _iconSize + _iconGap;
+
+  static TextStyle labelStyle(BuildContext context) =>
+      (Theme.of(context).textTheme.labelLarge ?? const TextStyle()).copyWith(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+      );
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -428,18 +516,18 @@ class _ActionRow extends StatelessWidget {
         child: SizedBox(
           height: height,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14),
+            padding: const EdgeInsets.symmetric(horizontal: _horizontalPadding),
             child: Row(
               children: [
-                Icon(icon, size: 22,
+                Icon(icon, size: _iconSize,
                     color: destructive ? colors.error : colors.primary),
-                const SizedBox(width: 11),
+                const SizedBox(width: _iconGap),
                 Expanded(
-                  child: Text(label, semanticsLabel: semanticsLabel,
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
-                      color: color, fontSize: 14, fontWeight: FontWeight.w600,
-                    ),
+                  child: Text(
+                    label,
+                    semanticsLabel: semanticsLabel,
+                    softWrap: true,
+                    style: labelStyle(context).copyWith(color: color),
                   ),
                 ),
               ],

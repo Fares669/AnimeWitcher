@@ -34,7 +34,7 @@ import 'package:flutter/foundation.dart'
     show SynchronousFuture, defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show OffsetLayer, RenderOpacity, RenderRepaintBoundary, RenderTransform;
+    show OffsetLayer, RenderOpacity, RenderParagraph, RenderRepaintBoundary, RenderTransform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -214,6 +214,7 @@ class _Journey {
     WidgetTester t, {
     bool reduced = false,
     TargetPlatform platform = TargetPlatform.iOS,
+    Locale locale = const Locale('ar'),
   }) async {
     t.view.physicalSize = _phone;
     t.view.devicePixelRatio = 1;
@@ -270,7 +271,7 @@ class _Journey {
             routerConfig: router,
             theme: AppTheme.createPaletteTheme(AppTheme.amberPalette)
                 .copyWith(platform: platform),
-            locale: const Locale('ar'),
+            locale: locale,
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
             builder: (context, child) => MediaQuery(
@@ -378,6 +379,9 @@ enum _SlotChange {
 void main() {
   final preview = find.byKey(const ValueKey('continue-watching-preview'));
   final artwork = find.byKey(const ValueKey('continue-preview-episode-art'));
+  final menu = find.byKey(const ValueKey('continue-preview-actions'));
+  const arabicLabels = ['فتح الحلقة', 'عرض التفاصيل', 'حذف من أكمل المشاهدة'];
+  const englishLabels = ['Open episode', 'View details', 'Remove from Continue watching'];
   Finder option(String title) => find.descendant(
     of: preview, matching: find.text(title),
   );
@@ -397,14 +401,69 @@ void main() {
     );
     expect(face.hitTestable(at: at), findsOneWidget);
   }
-  Future<void> holdResume(WidgetTester t, String title) async {
+  Future<void> holdResume(
+    WidgetTester t,
+    String title, {
+    List<String> labels = arabicLabels,
+  }) async {
     final slot = t.getRect(_face(title)).intersect(Offset.zero & _phone);
     await t.longPressAt(slot.center);
     await t.pumpAndSettle();
     expect(preview, findsOneWidget);
-    expect(option('فتح الحلقة').hitTestable(), findsOneWidget);
-    expect(option('عرض التفاصيل').hitTestable(), findsOneWidget);
-    expect(option('حذف من أكمل المشاهدة').hitTestable(), findsOneWidget);
+    for (final label in labels) {
+      expect(option(label).hitTestable(), findsOneWidget);
+    }
+  }
+
+  void expectCompactMenu(WidgetTester t, List<String> labels, {required bool rtl}) {
+    final face = t.getRect(artwork);
+    final actions = t.getRect(menu);
+    expect(actions.width, lessThan(face.width - 16));
+    expect(actions.top, closeTo(face.bottom + 10, .1));
+    expect(actions.bottom, lessThan(_phone.height));
+    expect(rtl ? actions.right : actions.left,
+        closeTo(rtl ? face.right : face.left, .1));
+    expect(face.width, closeTo(_phone.width - 36, .1));
+    var longest = 0.0;
+    for (final label in labels) {
+      final paragraph = t.renderObject<RenderParagraph>(option(label));
+      final painter = TextPainter(
+        text: paragraph.text,
+        textDirection: paragraph.textDirection,
+        textScaler: paragraph.textScaler,
+        textAlign: paragraph.textAlign,
+      )..layout(maxWidth: paragraph.size.width);
+      try {
+        expect(paragraph.didExceedMaxLines, isFalse);
+        expect(painter.computeLineMetrics(), hasLength(1));
+        expect(paragraph.size.height + 1, greaterThanOrEqualTo(painter.height));
+        if (painter.maxIntrinsicWidth > longest) longest = painter.maxIntrinsicWidth;
+      } finally {
+        painter.dispose();
+      }
+    }
+    // The remaining width is the icon, its gap and two useful paddings,
+    // not unused space spanning the whole landscape card.
+    expect(actions.width - longest, inInclusiveRange(60.0, 72.0));
+  }
+
+  for (final (locale, labels) in [
+    (const Locale('ar'), arabicLabels),
+    (const Locale('en'), englishLabels),
+  ]) {
+    testWidgets('Continue Watching menu fits full localized labels and aligns to the leading card edge ($locale)', (t) async {
+      await _Journey().mount(t, locale: locale);
+      await holdResume(t, _title, labels: labels);
+      final rtl = locale.languageCode == 'ar';
+      expectCompactMenu(t, labels, rtl: rtl);
+      final rect = t.getRect(menu);
+      // The unoccupied width beside the compact menu is a dismiss target.
+      await t.tapAt(Offset(rtl ? rect.left - 10 : rect.right + 10, rect.center.dy));
+      await t.pumpAndSettle();
+      expect(preview, findsNothing);
+      expectReturnedCard(t, _title);
+      expect(t.takeException(), isNull);
+    });
   }
 
   for (final (label, destination) in [
@@ -522,6 +581,7 @@ void main() {
       _entry('الجسر', episode: 7, poster: source),
     ]).mount(t);
     await holdResume(t, _title);
+    expectCompactMenu(t, arabicLabels, rtl: true);
     final loaded = find.descendant(of: artwork, matching: find.byWidgetPredicate(
       (widget) => widget is RawImage && widget.image != null,
     ));
