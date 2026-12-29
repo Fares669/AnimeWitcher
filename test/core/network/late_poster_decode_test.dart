@@ -149,6 +149,69 @@ void main() {
     });
   }
 
+  for (final (status, samePath) in [(304, true), (200, true), (304, false)]) {
+    test('a static refresh only reuses confirmed unchanged pixels '
+        '(status: $status, same path: $samePath)', () async {
+      final cache = _LocalFixtureCache();
+      const url = 'https://fixture.invalid/revalidated-poster';
+      final provider = QueuedPosterImageProvider.withCache(
+        url,
+        cacheManager: cache,
+        reportProgress: false,
+      );
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final bytes = await _fixture();
+      final fs = MemoryFileSystem();
+      final cached = _LateFile(fs.file('/cached')..writeAsBytesSync(bytes));
+      final refreshed = _LateFile(
+        fs.file(samePath ? '/cached' : '/replacement')
+          ..writeAsBytesSync(bytes),
+      );
+      var decodes = 0;
+      final completer = provider.loadImage(key, (buffer, {getTargetSize}) {
+        decodes++;
+        return ui.instantiateImageCodecFromBuffer(buffer);
+      });
+      final frames = <(int, int)>[];
+      final first = Completer<void>();
+      final second = Completer<void>();
+      final listener = ImageStreamListener((info, _) {
+        frames.add((info.image.width, info.image.height));
+        info.dispose();
+        if (frames.length == 1) first.complete();
+        if (frames.length == 2) second.complete();
+      });
+      completer.addListener(listener);
+      addTearDown(() => completer.removeListener(listener));
+      cache.responses.add(
+        FileInfo(cached, FileSource.Cache, DateTime(2000), url),
+      );
+      await first.future.timeout(const Duration(seconds: 8));
+      expect(cached.reads, 1);
+      expect(decodes, 1);
+
+      cache.responses.add(
+        FileInfo(
+          refreshed,
+          FileSource.Online,
+          DateTime(2099),
+          url,
+          statusCode: status,
+        ),
+      );
+      final unchanged = status == 304 && samePath;
+      if (!unchanged) {
+        await second.future.timeout(const Duration(seconds: 8));
+      }
+      await cache.responses.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.deliveredFiles, 2, reason: 'disk refresh is drained');
+      expect(refreshed.reads, unchanged ? 0 : 1);
+      expect(decodes, unchanged ? 1 : 2);
+      expect(frames, unchanged ? [(2, 3)] : [(2, 3), (2, 3)]);
+    });
+  }
+
   for (final readInProgress in [false, true]) {
     test(
       'discarded refresh failure preserves a newer same-key poster '

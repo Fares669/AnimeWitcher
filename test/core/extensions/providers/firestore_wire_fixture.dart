@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,7 +9,7 @@ import 'package:dio/dio.dart';
 class FirestoreWireAdapter implements HttpClientAdapter {
   FirestoreWireAdapter(this.respond);
 
-  final ResponseBody Function(RequestOptions) respond;
+  final FutureOr<ResponseBody> Function(RequestOptions) respond;
   final requests = <RequestOptions>[];
 
   @override

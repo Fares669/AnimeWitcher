@@ -82,7 +82,7 @@ class TizenAvPlayVideoController extends vv.VideoController {
   int? _textureId;
   int? _pendingSeekMs;
   bool _initialized = false;
-  bool _pollingPosition = false;
+  int? _pollingPositionGeneration;
   bool _disposed = false;
   bool _autoPlay = false;
   bool _looping = false;
@@ -457,23 +457,35 @@ class TizenAvPlayVideoController extends vv.VideoController {
     if (_positionTimer != null || _positionPollInterval <= Duration.zero) {
       return;
     }
-    _positionTimer = Timer.periodic(_positionPollInterval, (_) {
-      if (!_isActiveGeneration(generation, playerId) || _pollingPosition) {
+    _positionTimer = Timer.periodic(_positionPollInterval, (timer) {
+      if (!_isActiveGeneration(generation, playerId) ||
+          _pollingPositionGeneration == generation) {
         return;
       }
-      _pollingPosition = true;
+      _pollingPositionGeneration = generation;
       unawaited(
-        _pollPositionOnce(generation, playerId).whenComplete(() {
-          _pollingPosition = false;
+        _pollPositionOnce(generation, playerId, timer).whenComplete(() {
+          // A retiring source may complete after the next source has
+          // started polling. It must not release that source's request.
+          if (_pollingPositionGeneration == generation) {
+            _pollingPositionGeneration = null;
+          }
         }),
       );
     });
   }
 
-  Future<void> _pollPositionOnce(int generation, int playerId) async {
+  Future<void> _pollPositionOnce(
+    int generation,
+    int playerId,
+    Timer timer,
+  ) async {
     try {
       final current = await _platform.getPosition(playerId);
-      if (!_isActiveGeneration(generation, playerId)) return;
+      if (!_isActiveGeneration(generation, playerId) ||
+          !identical(_positionTimer, timer)) {
+        return;
+      }
       final ms = current.inMilliseconds;
       position.value = ms < 0 ? 0 : ms;
     } catch (err) {
@@ -486,7 +498,9 @@ class TizenAvPlayVideoController extends vv.VideoController {
   void _stopPositionPolling() {
     _positionTimer?.cancel();
     _positionTimer = null;
-    _pollingPosition = false;
+    // Cancel future polls, not an already-started native platform call.
+    // Resume waits for that same source's call to drain; a different
+    // source can poll independently without waiting for the old player.
   }
 
   void _reportFatalError(String message) {

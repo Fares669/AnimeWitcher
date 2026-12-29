@@ -113,9 +113,11 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
   ) {
     final chunks = reportProgress ? StreamController<ImageChunkEvent>() : null;
     var disposed = false;
+    var hasFrame = false;
 
     Stream<Codec> codecs() async* {
       var seenFile = false;
+      String? staticCachedPath;
       try {
         await for (final response in manager.getFileStream(
           url,
@@ -134,18 +136,37 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
               ),
             );
           } else if (response is FileInfo) {
+            // The cache manager yields an online FileInfo for HTTP 304
+            // without writing new bytes. Keep an already decoded static
+            // frame instead of reopening and decoding the identical file.
+            // A pending/failed frame, changed path or animated source still
+            // takes the normal refresh route.
+            if (hasFrame &&
+                response.source == FileSource.Online &&
+                response.statusCode == 304 &&
+                staticCachedPath == response.file.path) {
+              continue;
+            }
+            staticCachedPath = null;
             // Capture eligibility for this file, not a later refresh event.
             final mayQueue =
                 _queueFreshFirstFrame &&
                 _canQueueFile(response, seenFile: seenFile);
+            final initialCache =
+                !seenFile && response.source == FileSource.Cache;
             seenFile = true;
             final buffer = await _openPosterBuffer(response.file);
             if (disposed) {
               buffer.dispose();
               continue;
             }
-            final codec = decode(buffer);
-            yield await (mayQueue ? _queued(codec) : codec);
+            final pendingCodec = decode(buffer);
+            final codec =
+                await (mayQueue ? _queued(pendingCodec) : pendingCodec);
+            if (initialCache && codec.frameCount == 1) {
+              staticCachedPath = response.file.path;
+            }
+            yield codec;
           }
         }
       } on Object catch (error, stack) {
@@ -166,6 +187,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 
     return _LocalPosterCompleter(
       onDispose: () => disposed = true,
+      onFirstFrame: () => hasFrame = true,
       codec: codecs(),
       scale: key.scale,
       debugLabel: key.url,
@@ -231,14 +253,23 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 class _LocalPosterCompleter extends MultiImageStreamCompleter {
   _LocalPosterCompleter({
     required this.onDispose,
+    required VoidCallback onFirstFrame,
     required super.codec,
     required super.scale,
     super.debugLabel,
     super.chunkEvents,
     super.informationCollector,
-  });
+  }) : _onFirstFrame = onFirstFrame;
 
   final VoidCallback onDispose;
+  VoidCallback? _onFirstFrame;
+
+  @override
+  void setImage(ImageInfo image) {
+    _onFirstFrame?.call();
+    _onFirstFrame = null;
+    super.setImage(image);
+  }
 
   @override
   void onDisposed() {

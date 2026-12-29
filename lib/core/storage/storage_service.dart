@@ -69,9 +69,16 @@ typedef RecentHistoryUpdate = ({
 
 class StorageService {
   StorageService({DownloadPersistenceWorker? downloadPersistenceWorker})
-    : _providedDownloadWorker = downloadPersistenceWorker;
+    : _providedDownloadWorker = downloadPersistenceWorker,
+      _beforeOpenBoxForTest = null;
+
+  @visibleForTesting
+  StorageService.test({required Future<void> Function(String) beforeOpenBox})
+    : _providedDownloadWorker = null,
+      _beforeOpenBoxForTest = beforeOpenBox;
 
   final DownloadPersistenceWorker? _providedDownloadWorker;
+  final Future<void> Function(String)? _beforeOpenBoxForTest;
   Future<DownloadPersistenceWorker>? _downloadPersistenceWorker;
 
   Future<DownloadPersistenceWorker> _prepareDownloadMetadataWorker() async {
@@ -115,16 +122,31 @@ class StorageService {
     final supportDir = await initializeApplicationSupport();
     Hive.init(supportDir.path);
 
-    _openedLibraryBox = await _safeOpenBox(kLibraryBox);
-    _settingsBox = await _safeOpenBox(kSettingsBox);
+    // Hive locks individual box names, so overlap independent disk opens in
+    // pairs. Keep the two potentially large history stores in separate waves
+    // to avoid loading both sets of frames at once on low-memory devices.
+    // Future.wait drains both operations even if one fails, and migrations
+    // still run only once their input boxes have opened (and recovered).
+    final initialBoxes = await Future.wait<Box<dynamic>>([
+      _safeOpenBox(kLibraryBox),
+      _safeOpenBox(kSettingsBox),
+    ]);
+    _openedLibraryBox = initialBoxes[0];
+    _settingsBox = initialBoxes[1];
     await _migrateDownloadParallelPartsPreference();
-    _extensionsBox = await _safeOpenBox(kExtensionsBox);
-    await initHistory();
+    await Future.wait<void>([
+      _safeOpenBox(kExtensionsBox).then<void>((box) {
+        _extensionsBox = box;
+      }),
+      initHistory(),
+    ]);
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
     await _migrateContinueWatchingStorage();
   }
 
   Future<Box<dynamic>> _safeOpenBox(String boxName) async {
+    final beforeOpenBox = _beforeOpenBoxForTest;
+    if (beforeOpenBox != null) await beforeOpenBox(boxName);
     try {
       return await Hive.openBox<dynamic>(boxName);
     } catch (e) {

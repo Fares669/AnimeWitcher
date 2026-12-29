@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -19,6 +20,9 @@ const String _episodeStill =
 const String _latestSectionTitle = 'الحلقات الجديدة';
 const String _posterDocumentName =
     'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/one_piece';
+const String _otherPosterDocumentName =
+    'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/other';
+const String _otherLargePoster = 'https://cdn.animewitcher.com/large/other.jpg';
 
 class _PosterQualitySettingsRepository extends SettingsRepository {
   _PosterQualitySettingsRepository({this.highQuality = true})
@@ -45,22 +49,25 @@ Map<String, dynamic> _algoliaHit({Map<String, dynamic>? poster}) {
   };
 }
 
-List<Map<String, dynamic>> get _batchGetResponse => <Map<String, dynamic>>[
-  <String, dynamic>{
-    'found': <String, dynamic>{
-      'name': _posterDocumentName,
-      'fields': <String, dynamic>{
-        'poster': <String, dynamic>{
-          'mapValue': <String, dynamic>{
-            'fields': <String, dynamic>{
-              'large': <String, dynamic>{'stringValue': _largePoster},
-              'medium': <String, dynamic>{'stringValue': _smallPoster},
+Map<String, dynamic> _posterRow(String document, String largePoster) =>
+    <String, dynamic>{
+      'found': <String, dynamic>{
+        'name': document,
+        'fields': <String, dynamic>{
+          'poster': <String, dynamic>{
+            'mapValue': <String, dynamic>{
+              'fields': <String, dynamic>{
+                'large': <String, dynamic>{'stringValue': largePoster},
+                'medium': <String, dynamic>{'stringValue': _smallPoster},
+              },
             },
           },
         },
       },
-    },
-  },
+    };
+
+List<Map<String, dynamic>> get _batchGetResponse => <Map<String, dynamic>>[
+  _posterRow(_posterDocumentName, _largePoster),
 ];
 
 Map<String, dynamic> _recentAlgoliaHit({
@@ -142,7 +149,8 @@ List<String> _batchGetDocumentIds(RequestOptions request) {
   Map<String, dynamic> algoliaPayload, {
   Map<String, dynamic>? homeSections,
   List<Map<String, dynamic>>? batchGetResponse,
-  ResponseBody Function(RequestOptions)? batchGetWire,
+  FutureOr<ResponseBody> Function(RequestOptions)? batchGetWire,
+  Map<String, dynamic> Function(RequestOptions)? algoliaPayloadForRequest,
 }) {
   final requests = <RequestOptions>[];
   final dio = Dio();
@@ -165,7 +173,7 @@ List<String> _batchGetDocumentIds(RequestOptions request) {
         } else if (path.contains('Settings/home_sections')) {
           data = homeSections ?? const <String, dynamic>{};
         } else if (url.contains('algolia.net')) {
-          data = algoliaPayload;
+          data = algoliaPayloadForRequest?.call(options) ?? algoliaPayload;
         }
         handler.resolve(
           Response<dynamic>(
@@ -191,6 +199,147 @@ Iterable<RequestOptions> _batchGets(List<RequestOptions> requests) =>
     requests.where((r) => r.uri.toString().contains('documents:batchGet'));
 
 void main() {
+  for (final denied in [false, true]) {
+    test(
+      'overlapping Recent pages share only pending titles (denied=$denied)',
+      () async {
+        final firstStarted = Completer<void>();
+        final releaseFirst = Completer<void>();
+        final otherStarted = Completer<void>();
+        final firstPayload = _recentAlgoliaHit();
+        final otherPayload = _recentAlgoliaHit(
+          objectId: 'other_episode',
+          animeId: 'other',
+        );
+        final combinedPayload = <String, dynamic>{
+          'hits': [
+            ...(firstPayload['hits'] as List<dynamic>),
+            ...(otherPayload['hits'] as List<dynamic>),
+          ],
+          'nbPages': 1,
+        };
+        final stub = _stubDio(
+          firstPayload,
+          homeSections: _recentHomeSectionsDocument(),
+          algoliaPayloadForRequest: (request) =>
+              _algoliaQueryParams(request)['hitsPerPage'] == '10'
+                  ? firstPayload
+                  : combinedPayload,
+          batchGetWire: (request) async {
+            final documents = _batchGetDocumentIds(request);
+            if (!firstStarted.isCompleted) {
+              firstStarted.complete();
+              await releaseFirst.future;
+              if (denied) {
+                return firestoreNdjson([
+                  ..._batchGetResponse,
+                  {'error': {'code': 7, 'status': 'PERMISSION_DENIED'}},
+                ]);
+              }
+            }
+            if (documents.contains(_otherPosterDocumentName) &&
+                !otherStarted.isCompleted) {
+              otherStarted.complete();
+            }
+            return firestoreNdjson([
+              for (final document in documents)
+                _posterRow(
+                  document,
+                  document == _posterDocumentName
+                      ? _largePoster
+                      : _otherLargePoster,
+                ),
+            ]);
+          },
+        );
+        addTearDown(stub.dio.close);
+        final provider = _provider(stub.dio);
+        final first = provider.getHomeSectionPage(_latestSectionTitle, limit: 10);
+        await firstStarted.future.timeout(const Duration(seconds: 5));
+        final repeated = denied
+            ? null
+            : provider.getHomeSectionPage(_latestSectionTitle, limit: 10);
+        final second = provider.getHomeSectionPage(_latestSectionTitle);
+        // B starts before A completes, proving the overlap without depending
+        // on scheduler delays to decide when to release the first request.
+        try {
+          await otherStarted.future.timeout(const Duration(seconds: 5));
+        } finally {
+          releaseFirst.complete();
+        }
+        final pages = await Future.wait([
+          first,
+          second,
+          if (repeated != null) repeated,
+        ]);
+        expect(
+          _batchGets(stub.requests).map(_batchGetDocumentIds),
+          [
+            [_posterDocumentName],
+            [_otherPosterDocumentName],
+          ],
+        );
+        final firstPoster = denied ? _aniListPoster : _largePoster;
+        expect(pages.first.items.single.posterUrl, firstPoster);
+        expect(
+          pages[1].items.map((item) => item.posterUrl),
+          [firstPoster, _otherLargePoster],
+        );
+        if (repeated != null) {
+          expect(pages[2].items.single.posterUrl, _largePoster);
+        }
+
+        final warm = await provider.getHomeSectionPage(_latestSectionTitle);
+        expect(warm.items.map((item) => item.posterUrl), [
+          _largePoster,
+          _otherLargePoster,
+        ]);
+        expect(_batchGets(stub.requests), hasLength(denied ? 3 : 2));
+        if (denied) {
+          expect(_batchGetDocumentIds(_batchGets(stub.requests).last), [
+            _posterDocumentName,
+          ]);
+        }
+      },
+    );
+  }
+
+  test('pending Recent poster reads belong to their provider instance', () async {
+    final firstStarted = Completer<void>();
+    final releaseFirst = Completer<void>();
+    final stub = _stubDio(
+      _recentAlgoliaHit(),
+      homeSections: _recentHomeSectionsDocument(),
+      batchGetWire: (_) async {
+        if (!firstStarted.isCompleted) {
+          firstStarted.complete();
+          await releaseFirst.future;
+          return firestoreNdjson(_batchGetResponse);
+        }
+        return firestoreNdjson([
+          _posterRow(_posterDocumentName, _otherLargePoster),
+        ]);
+      },
+    );
+    addTearDown(stub.dio.close);
+    final older = _provider(stub.dio);
+    final newer = _provider(stub.dio);
+    final first = older.getHomeSectionPage(_latestSectionTitle);
+    await firstStarted.future.timeout(const Duration(seconds: 5));
+    try {
+      final page = await newer
+          .getHomeSectionPage(_latestSectionTitle)
+          .timeout(const Duration(seconds: 5));
+      expect(page.items.single.posterUrl, _otherLargePoster);
+    } finally {
+      releaseFirst.complete();
+    }
+    expect((await first).items.single.posterUrl, _largePoster);
+    final warm = await newer.getHomeSectionPage(_latestSectionTitle);
+    expect(warm.items.single.posterUrl, _otherLargePoster);
+    expect(_batchGets(stub.requests), hasLength(2));
+  });
+
   test('streamed HQ poster fields hydrate on the first read and are reused', () async {
     final stub = _stubDio(
       _recentAlgoliaHit(),

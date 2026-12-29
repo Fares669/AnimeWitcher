@@ -187,6 +187,11 @@ jobs:
           mapfile -t tests < <({
             git diff --name-only --diff-filter=ACM f34ec66468b52208ec07601c2a886a1670bc372f HEAD -- test | grep '_test.dart$'
             find test/features/details/presentation test/features/manga/presentation test/features/search/presentation test/features/home/presentation test/core/router test/shared/widgets -name '*_test.dart'
+            if [[ "$(git log -1 --format=%B)" == *'[performance-cycle]'* ]]; then
+              find test/core/storage test/core/network test/core/services/gopeed -name '*_test.dart'
+              printf '%s\n' test/core/extensions/providers/animewitcher_{cast_batch,details_seed,poster_quality,characters,upcoming_airing}_test.dart
+              printf '%s\n' test/features/player/presentation/tizen_video_backend_test.dart
+            fi
           } | sort -u)
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}"
 
@@ -332,3 +337,38 @@ jobs:
           path: ${{ runner.temp }}/compact-preview/
           if-no-files-found: error
           retention-days: 7
+
+  hero-scroll-baseline:
+    # Compare the exact pre-optimization app code with the same candidate
+    # fixture, not wall-clock timings from unrelated hosted runner hardware.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[hero-scroll-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 710ad17a41bd39a4c4a0533e99d10150a4bd1f6c
+          persist-credentials: false
+      - name: Copy the identical Hero counter fixture from the candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          path=test/features/home/presentation/home_hero_banner_lifecycle_test.dart
+          git show "$GITHUB_SHA:$path" > "$path"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Count the pre-optimization Hero layout and paint work
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=HERO_SCROLL_BASELINE_REPORT_ONLY=true \
+            --plain-name 'counts Hero parallax work across a ten-second Arabic scroll trace' \
+            test/features/home/presentation/home_hero_banner_lifecycle_test.dart

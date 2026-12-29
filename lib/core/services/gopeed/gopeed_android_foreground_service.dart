@@ -111,6 +111,7 @@ final class GopeedAndroidForegroundService {
   bool _initialized = false;
   int _lastActiveCount = 0;
   DateTime? _lastUpdateAt;
+  String? _lastNotificationText;
   Future<void> _serial = Future<void>.value();
 
   bool get _isAndroid {
@@ -183,6 +184,7 @@ final class GopeedAndroidForegroundService {
         if (normalizedCount == 0) {
           _lastActiveCount = 0;
           _lastUpdateAt = null;
+          _lastNotificationText = null;
           if (running) {
             await _adapter.stopService();
           }
@@ -196,7 +198,7 @@ final class GopeedAndroidForegroundService {
         );
         final now = _now();
         if (!running) {
-          await _adapter.startService(
+          final result = await _adapter.startService(
             serviceId: serviceId,
             serviceTypes: const <ForegroundServiceTypes>[
               ForegroundServiceTypes.dataSync,
@@ -206,6 +208,7 @@ final class GopeedAndroidForegroundService {
           );
           _lastActiveCount = normalizedCount;
           _lastUpdateAt = now;
+          _lastNotificationText = result is ServiceRequestSuccess ? text : null;
           return;
         }
 
@@ -216,15 +219,23 @@ final class GopeedAndroidForegroundService {
         if (!countChanged && !throttleElapsed) {
           return;
         }
-        await _adapter.updateService(
+        // Progress events can carry identical displayed text (for example
+        // with speed hidden or rounded to the same value). Avoid republishing
+        // it, but keep the native running-service check on every event so a
+        // stopped service is still restarted, even with unchanged text.
+        if (text == _lastNotificationText) return;
+        final result = await _adapter.updateService(
           notificationTitle: notificationTitle,
           notificationText: text,
         );
         _lastActiveCount = normalizedCount;
         _lastUpdateAt = now;
+        _lastNotificationText = result is ServiceRequestSuccess ? text : null;
       } on MissingPluginException {
+        _lastNotificationText = null;
         // Ignore in headless/test hosts without Android plugin registration.
       } on PlatformException {
+        _lastNotificationText = null;
         // Never allow foreground-service quirks to break download execution.
       }
     });

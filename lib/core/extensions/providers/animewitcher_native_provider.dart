@@ -1,4 +1,4 @@
-import 'dart:async' show TimeoutException;
+import 'dart:async' show Completer, TimeoutException;
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -252,6 +252,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<String, Map<String, dynamic>> _posterFieldsCache =
       <String, Map<String, dynamic>>{};
   final Map<String, DateTime> _posterFieldsExpiresAt = <String, DateTime>{};
+  final _posterFieldsRequests = <String, Future<Map<String, dynamic>?>>{};
   final Map<String, Map<String, dynamic>> _detailSourceCache =
       <String, Map<String, dynamic>>{};
   final Map<String, DateTime> _detailSourceExpiresAt = <String, DateTime>{};
@@ -2279,8 +2280,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   /// Gives recent/latest-episode hits the poster the details page would show.
   ///
   /// The recent Algolia index often stores only the small `poster_uri` (and
-  /// optional `poster_url_aniList`). One masked `anime_list` batch read per
-  /// page — cached per title, and skipped when the hits already carry
+  /// optional `poster_url_aniList`). Masked `anime_list` batch reads are shared
+  /// and cached per title, and skipped when the hits already carry
   /// `poster.large` — fills cards at full quality. Search/catalog indexes
   /// already include `poster.large`, so they must not call this.
   Future<void> _fillLargePosters(List<Map<String, dynamic>> hits) async {
@@ -2298,50 +2299,75 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     if (pending.isEmpty) return;
 
-    final ids = pending.keys.toList(growable: false);
-    final chunks = <List<String>>[
-      for (var start = 0; start < ids.length; start += _posterBatchSize)
-        ids.sublist(
-          start,
-          start + _posterBatchSize > ids.length
-              ? ids.length
-              : start + _posterBatchSize,
-        ),
-    ];
-    final results =
-        await BoundedBatchScheduler.mapOrdered<
-          List<String>,
-          Map<String, Map<String, dynamic>?>?
-        >(
-          chunks,
-          maxConcurrent: _homeSectionConcurrency,
-          mapper: _fetchPosterFields,
-          onError: (chunk, error, stackTrace) {
+    final reads = <String, Future<Map<String, dynamic>?>>{};
+    final newReads = <String, Completer<Map<String, dynamic>?>>{};
+    for (final id in pending.keys) {
+      final active = _posterFieldsRequests[id];
+      if (active != null) {
+        reads[id] = active;
+        continue;
+      }
+      final ready = Completer<Map<String, dynamic>?>();
+      newReads[id] = ready;
+      reads[id] = _posterFieldsRequests[id] = ready.future;
+    }
+
+    if (newReads.isNotEmpty) {
+      // Reserve each public catalogue ID before starting async work. Another
+      // Recent rail/page joins only matching IDs, not every batch in this page.
+      final ids = newReads.keys.toList(growable: false);
+      final chunks = <List<String>>[
+        for (var start = 0; start < ids.length; start += _posterBatchSize)
+          ids.sublist(
+            start,
+            (start + _posterBatchSize).clamp(0, ids.length).toInt(),
+          ),
+      ];
+      await BoundedBatchScheduler.mapOrdered<
+        List<String>,
+        Map<String, Map<String, dynamic>?>?
+      >(
+        chunks,
+        maxConcurrent: _homeSectionConcurrency,
+        mapper: (chunk) async {
+          Map<String, Map<String, dynamic>?>? fetched;
+          try {
+            fetched = await _fetchPosterFields(chunk);
+          } catch (error) {
             if (kDebugMode) {
               debugPrint(
                 '[AnimeWitcher] Poster batch failed (${chunk.length} ids): $error',
               );
             }
-            return null;
-          },
-        );
+          }
+          final expiresAt = DateTime.now().add(_posterFieldsTtl);
+          for (final id in chunk) {
+            final ready = newReads[id]!;
+            // null = unresolved (failed/omitted); {} = confirmed missing.
+            final fields = fetched?.containsKey(id) == true
+                ? fetched![id] ?? const <String, dynamic>{}
+                : null;
+            if (identical(_posterFieldsRequests[id], ready.future)) {
+              if (fields != null) {
+                _posterFieldsCache[id] = fields;
+                _posterFieldsExpiresAt[id] = expiresAt;
+              }
+              _posterFieldsRequests.remove(id);
+            }
+            // A waiting smaller page need not wait for unrelated later chunks.
+            ready.complete(fields);
+          }
+          return fetched;
+        },
+      );
+    }
 
-    final expiresAt = DateTime.now().add(_posterFieldsTtl);
-    for (var index = 0; index < chunks.length; index++) {
-      final fetched = results[index];
-      // A failed batch must not be cached as "no large poster" or cards stay
-      // soft for the full poster TTL.
-      if (fetched == null) continue;
-      for (final entry in fetched.entries) {
-        final id = entry.key;
-        final fields = entry.value ?? const <String, dynamic>{};
-        // Cache explicit misses too, but don't cache an omitted row.
-        _posterFieldsCache[id] = fields;
-        _posterFieldsExpiresAt[id] = expiresAt;
-        if (fields.isEmpty) continue;
-        for (final hit in pending[id] ?? const <Map<String, dynamic>>[]) {
-          _applyPosterFields(hit, fields);
-        }
+    final results = await Future.wait(reads.values);
+    for (final (index, id) in reads.keys.indexed) {
+      final fields = results[index];
+      if (fields == null || fields.isEmpty) continue;
+      for (final hit in pending[id]!) {
+        _applyPosterFields(hit, fields);
       }
     }
   }
