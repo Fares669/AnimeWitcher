@@ -55,7 +55,7 @@ void main() {
                         },
                       }
                     : {
-                        for (final entry in vars.entries)
+                        for (final entry in vars.cast<String, String>().entries)
                           entry.key: {
                             'media': [
                               if (entry.value != title(2))

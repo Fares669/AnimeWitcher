@@ -57,11 +57,9 @@ void main() {
         'animeWitcherSyncedUid': owner,
       };
       const episodeKey = 'EP_https://fixture.invalid/episode';
-      const episodeResume = <String, dynamic>{
-        ...resume,
-        'position': 90,
-        'episode': 2,
-      };
+      final episodeResume = Map<String, dynamic>.of(resume)
+        ..['position'] = 90
+        ..['episode'] = 2;
       final library = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
       await library.put(url, <String, dynamic>{
         'title': 'Fixture',
