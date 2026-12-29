@@ -8,6 +8,7 @@ import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/library_repository.dart';
@@ -25,6 +26,7 @@ import 'package:animewitcher/features/settings/presentation/account_screen.dart'
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -42,6 +44,14 @@ final _inlineLists = find.byKey(const ValueKey('anime-preview-inline-lists'));
 const _initial = (category: LibraryCategory.watching, favorite: true);
 const _empty = (category: null, favorite: false);
 const _captureBanner = 'https://artwork.fixture.invalid/preview-list-banner.jpg';
+
+class _OfflineMangaArtwork extends ArtworkFallbackService {
+  _OfflineMangaArtwork(MemoryStorageService storage) : super(Dio(), storage);
+
+  @override
+  ({String? cover, String? banner})? cachedManga(int? malId, String title) =>
+      (cover: null, banner: null);
+}
 
 class _CapturePaths extends PathProviderPlatform {
   _CapturePaths(this.root);
@@ -64,6 +74,12 @@ MultimediaItem _anime({ShowStatus status = ShowStatus.completed}) =>
       status: status,
     );
 
+MultimediaItem _manga() => _anime(status: ShowStatus.ongoing).copyWith(
+  title: 'رحلة قارئة النجوم',
+  url: 'https://animewitcher.com/manga/preview-manga-fixture',
+  contentType: MultimediaContentType.manga,
+);
+
 class _Account extends AnimeWitcherAccountService {
   _Account(MemoryStorageService storage, {required this.signedIn})
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
@@ -73,6 +89,7 @@ class _Account extends AnimeWitcherAccountService {
   int generation = 0;
   LibraryMembership? remoteMembership = _initial;
   int reads = 0;
+  int mangaReads = 0;
   int cloudWrites = 0;
 
   @override
@@ -106,6 +123,15 @@ class _Account extends AnimeWitcherAccountService {
   }
 
   @override
+  Future<LibraryMembership?> fetchMangaLibraryMembership(
+    MultimediaItem item,
+  ) async {
+    expect(item.contentType, MultimediaContentType.manga);
+    mangaReads++;
+    return remoteMembership;
+  }
+
+  @override
   Future<void> saveLibraryField(
     MultimediaItem item,
     LibraryMembership membership, {
@@ -123,6 +149,7 @@ class _Controller extends AnimeWitcherAccountController {
 
 class _Library extends Library {
   final edits = <({LibraryMembership previous, LibraryMembership next})>[];
+  final mangaEdits = <({LibraryMembership previous, LibraryMembership next})>[];
   Future<void> Function()? operation;
 
   @override
@@ -138,6 +165,19 @@ class _Library extends Library {
   }) async {
     expect(isCurrent(), isTrue);
     edits.add((previous: previous, next: next));
+    await operation?.call();
+  }
+
+  @override
+  Future<void> editNativeMangaPreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    expect(item.contentType, MultimediaContentType.manga);
+    expect(isCurrent(), isTrue);
+    mangaEdits.add((previous: previous, next: next));
     await operation?.call();
   }
 }
@@ -161,6 +201,7 @@ class _Fixture {
 Future<_Fixture> _open(
   WidgetTester t, {
   bool signedIn = true,
+  bool manga = false,
   ShowStatus status = ShowStatus.completed,
   LibraryMembership? membership = _initial,
   bool captureArtwork = false,
@@ -170,10 +211,12 @@ Future<_Fixture> _open(
   t.view.physicalSize = viewport;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.reset);
-  final card = _anime(status: status);
-  final item = captureArtwork
-      ? card.copyWith(bannerUrl: _captureBanner)
-      : card;
+  final card = manga ? _manga() : _anime(status: status);
+  final item = !captureArtwork
+      ? card
+      : manga
+      ? card.copyWith(posterUrl: _captureBanner)
+      : card.copyWith(bannerUrl: _captureBanner);
   final storage = MemoryStorageService();
   final account = _Account(storage, signedIn: signedIn)
     ..remoteMembership = membership;
@@ -197,6 +240,10 @@ Future<_Fixture> _open(
         throw StateError('Quick preview must not load custom named lists.');
       }),
       notificationServiceProvider.overrideWithValue(notifications),
+      if (manga)
+        artworkFallbackServiceProvider.overrideWithValue(
+          _OfflineMangaArtwork(storage),
+        ),
       nativeQuickPreviewSeedProvider(item).overrideWith((ref) => item),
     ],
   );
@@ -279,6 +326,55 @@ class _HeldStorage extends MemoryStorageService {
 }
 
 void main() {
+  testWidgets('manga preview confirms and edits only reading lists and manga favorite', (t) async {
+    final fixture = await _open(t, manga: true);
+    expect(fixture.account.mangaReads, 1);
+    expect(fixture.account.reads, 0);
+    expect(t.widget<DetailsHeroPill>(_chooseList).label, 'أقرأها حاليًا');
+
+    await _pick(t, 'تمت قراءتها');
+    expect(fixture.library.mangaEdits.single.next, (
+      category: LibraryCategory.completed,
+      favorite: true,
+    ));
+    await t.ensureVisible(_favorite);
+    await t.tap(_favorite);
+    await t.pumpAndSettle();
+    expect(fixture.library.mangaEdits.last.next, (
+      category: LibraryCategory.completed,
+      favorite: false,
+    ));
+    await _pick(t, 'إزالة من القائمة');
+    expect(fixture.library.mangaEdits.last.next, _empty);
+    expect(fixture.library.edits, isEmpty);
+    expect(fixture.customReads, isEmpty);
+    expect(fixture.account.cloudWrites, 0);
+  });
+
+  testWidgets('manga preview cannot edit without a confirmed current account', (t) async {
+    final fixture = await _open(t, manga: true, membership: null);
+    expect(fixture.account.mangaReads, 1);
+    await t.tap(_favorite);
+    await t.pumpAndSettle();
+    expect(fixture.account.mangaReads, 2);
+    expect(fixture.library.mangaEdits, isEmpty);
+
+    fixture.account.remoteMembership = _initial;
+    await t.tap(_chooseList);
+    await t.pumpAndSettle();
+    await t.tap(_chooseList);
+    await t.pumpAndSettle();
+    expect(_inlineLists, findsOneWidget);
+    fixture.account.owner = 'replacement';
+    fixture.account.generation++;
+    fixture.container.read(accountDataRevisionProvider.notifier).bump();
+    await t.pumpAndSettle();
+    expect(find.text('تمت قراءتها'), findsNothing);
+    expect(fixture.library.mangaEdits, isEmpty);
+    expect(fixture.library.edits, isEmpty);
+    expect(fixture.account.reads, 0);
+  });
+
   testWidgets('quick preview changes and removes native membership fields independently', (t) async {
     final fixture = await _open(t);
     expect(fixture.library.edits, isEmpty);
@@ -415,7 +511,7 @@ void main() {
       matching: find.byType(BlurredMenuPanel),
     );
     final menu = t.widget<BlurredMenuPanel>(sharedMenu);
-    expect(menu.opaqueSurface, isTrue);
+    expect(menu.opaqueSurface, isFalse);
     expect(menu.wrapLabels, isTrue);
     expect(menu.selectedValue, LibraryCategory.watching.storageKey);
     expect(menu.items.first.icon, Icons.play_circle_fill_rounded);
@@ -511,42 +607,49 @@ void main() {
         PathProviderPlatform.instance = oldPaths;
         await artDirectory.delete(recursive: true);
       });
-      final fixture = await _open(t, captureArtwork: true);
-      await t.tap(_chooseList);
-      await t.pumpAndSettle();
-      expect(_inlineLists, findsOneWidget);
-      expect(find.byType(AlertDialog), findsNothing);
-      final banner = find.byElementPredicate((element) {
-        final widget = element.widget;
-        return widget is RawImage &&
-            widget.image != null &&
-            element.findAncestorWidgetOfExactType<FallbackPosterImage>()?.imageUrl ==
-                _captureBanner;
-      });
-      for (var i = 0; i < 160 && banner.evaluate().isEmpty; i++) {
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await t.pump(const Duration(milliseconds: 25));
-      }
-      expect(banner, findsWidgets);
-      await t.pumpAndSettle();
-      expect(find.text('قوائمي المخصصة'), findsNothing);
-      expect(fixture.library.edits, isEmpty);
-      expect(fixture.customReads, isEmpty);
-      final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
-      await t.runAsync(() async {
-        final dir = Directory(captureDir!)..createSync(recursive: true);
-        final image = await boundary.toImage(pixelRatio: 2);
-        try {
-          final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
-          await File('${dir.path}/instant-list-picker.png').writeAsBytes(
-            png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+      for (final manga in [false, true]) {
+        final fixture = await _open(t, captureArtwork: true, manga: manga);
+        await t.tap(_chooseList);
+        await t.pumpAndSettle();
+        expect(_inlineLists, findsOneWidget);
+        expect(find.byType(AlertDialog), findsNothing);
+        final banner = find.byElementPredicate((element) {
+          final widget = element.widget;
+          return widget is RawImage &&
+              widget.image != null &&
+              element.findAncestorWidgetOfExactType<FallbackPosterImage>()?.imageUrl ==
+                  _captureBanner;
+        });
+        for (var i = 0; i < 160 && banner.evaluate().isEmpty; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
           );
-        } finally {
-          image.dispose();
+          await t.pump(const Duration(milliseconds: 25));
         }
-      });
+        expect(banner, findsWidgets);
+        await t.pumpAndSettle();
+        expect(find.text('قوائمي المخصصة'), findsNothing);
+        expect(fixture.library.edits, isEmpty);
+        expect(fixture.customReads, isEmpty);
+        final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
+        await t.runAsync(() async {
+          final dir = Directory(captureDir!)..createSync(recursive: true);
+          final image = await boundary.toImage(pixelRatio: 2);
+          try {
+            final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+            final filename = manga
+                ? 'manga-preview-list-picker.png'
+                : 'instant-list-picker.png';
+            await File('${dir.path}/$filename').writeAsBytes(
+              png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+            );
+          } finally {
+            image.dispose();
+          }
+        });
+        Navigator.of(t.element(_inlineLists)).pop();
+        await t.pumpAndSettle();
+      }
     },
     skip: captureDir == null,
   );

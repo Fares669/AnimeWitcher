@@ -64,6 +64,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
+import '../../../support/haptic_probe.dart';
 import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
@@ -2801,9 +2802,11 @@ void main() {
       final art = find.byType(CachedNetworkImage);
       final prior = tester.widget<CachedNetworkImage>(art);
       expect(prior.memCacheWidth, 384);
+      final haptics = recordHapticVibrations();
       await tester.longPress(find.byType(EpisodeCard));
       await tester.pumpAndSettle();
       expect(container.read(provider).selectedEpisodeKeys, hasLength(1));
+      expect(haptics, [mediumLongPressImpact]);
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
       expect(tester.widget<CachedNetworkImage>(art), same(prior));
 

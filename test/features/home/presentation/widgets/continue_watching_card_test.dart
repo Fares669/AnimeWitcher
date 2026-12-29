@@ -554,7 +554,7 @@ void main() {
   );
 
   testWidgets(
-    'UI566 duplicate long-press callbacks cannot stack Continue Watching action sheets',
+    'UI566 duplicate long-press callbacks cannot stack Continue Watching previews',
     (t) async {
       final n = _FakeContinueWatching();
       await mount(t, n, section: false);
@@ -562,7 +562,7 @@ void main() {
       card.onLongPress!();
       card.onLongPress!();
       await t.pumpAndSettle();
-      await t.tap(find.text('إلغاء').hitTestable());
+      await t.tap(find.byTooltip('إلغاء').hitTestable());
       await t.pumpAndSettle();
       expect(find.text('عرض التفاصيل'), findsNothing);
       expect(n.removed, isEmpty);

@@ -15,9 +15,13 @@ import '../../core/extensions/extension_manager.dart';
 import '../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../core/utils/safe_uri.dart';
 
-/// Only the built-in anime catalogue participates. In particular a foreign
-/// provider may not be resolved to a native document just because IDs overlap.
+/// Only the built-in catalogue participates. A foreign provider may not
+/// resolve to a native document, and manga/anime IDs occupy separate lanes.
 String? nativeDetailsWarmupId(MultimediaItem item) {
+  if (item.contentType == MultimediaContentType.manga) {
+    final id = AnimeWitcherSyncIds.nativePreviewMangaId(item);
+    return id == null ? null : 'manga:$id';
+  }
   final provider = item.provider?.trim();
   if ((provider != animeWitcherNativeProviderId && provider != 'AnimeWitcher') ||
       !const {
@@ -52,11 +56,17 @@ final nativeDetailsWarmupCoordinatorProvider =
           .whereType<AnimeWitcherNativeProvider>()
           .firstOrNull;
       final coordinator = NativeDetailsWarmupCoordinator(
-        prefetch: native == null
-            ? (_) async {}
-            : native.prefetchDetailsSeeds,
-        isReady: (item) =>
-            native == null || native.cachedDetailsSeed(item) != null,
+        prefetch: (items) async {
+          if (native == null) return;
+          await Future.wait([
+            native.prefetchDetailsSeeds(items),
+            native.prefetchMangaPreviewSeeds(items),
+          ]);
+        },
+        isReady: (item) => native == null ||
+            (item.contentType == MultimediaContentType.manga
+                ? native.cachedMangaPreview(item) != null
+                : native.cachedDetailsSeed(item) != null),
       );
       // Account revisions are an existing in-memory invalidation signal.
       // Do not restore/read a session or perform account-specific I/O just
@@ -143,6 +153,7 @@ class NativeDetailsWarmupCoordinator {
     bool Function() isCurrent, {
     required bool visible,
   }) {
+    if (!visible && item.contentType == MultimediaContentType.manga) return;
     final id = nativeDetailsWarmupId(item);
     if (id == null || _recent[id]?.isAfter(_now()) == true) return;
     final previous = _pending[id];

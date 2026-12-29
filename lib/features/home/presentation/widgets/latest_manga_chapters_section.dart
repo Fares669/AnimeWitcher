@@ -107,6 +107,7 @@ class LatestMangaChapterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final manga = entry.manga;
     return MultimediaCard(
+      previewItem: manga,
       imageUrl: AppImageFallbacks.poster(manga.posterUrl),
       title: catalogDisplayTitle(context, manga),
       episodeBadge: _chapterBadge(context, entry.chapter),

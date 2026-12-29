@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -14,6 +15,7 @@ import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
@@ -26,8 +28,10 @@ import 'package:animewitcher/features/settings/presentation/player_settings_prov
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
+import 'package:flutter/foundation.dart'
+    show SynchronousFuture, defaultTargetPlatform, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show OffsetLayer, RenderOpacity, RenderRepaintBoundary, RenderTransform;
@@ -36,6 +40,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../support/arabic_surface_capture.dart';
+import '../../../support/haptic_probe.dart';
 import '../../../support/memory_storage_service.dart';
 
 class _Local extends MemoryStorageService {
@@ -72,11 +77,20 @@ class _Catalogue extends HomeData {
 class _Resume extends ContinueWatchingNotifier {
   _Resume(this.rows);
   final List<HistoryItem> rows;
+  final removedUrls = <String>[];
+  Completer<void>? removal;
 
   @override
   List<HistoryItem> build() => rows;
 
   void publish(List<HistoryItem> rows) => state = rows;
+
+  @override
+  Future<void> removeForItem(MultimediaItem item) async {
+    removedUrls.add(item.url);
+    await removal?.future;
+    state = state.where((row) => row.item.url != item.url).toList();
+  }
 }
 
 class _Files extends DownloadedFiles {
@@ -134,6 +148,17 @@ class _Video extends PlayerRoute {
   );
 }
 
+class _Details extends DetailsRoute {
+  const _Details({required super.$extra});
+
+  @override
+  Widget build(BuildContext context, GoRouterState state) => Scaffold(
+    key: const ValueKey('fixture-resume-details'),
+    appBar: AppBar(),
+    body: Center(child: Text($extra!.item.title)),
+  );
+}
+
 HistoryItem _entry(
   String title, {
   int episode = 9,
@@ -141,12 +166,13 @@ HistoryItem _entry(
   int position = 20,
   String? url,
   String? tracking,
+  String poster = '',
   String provider = animeWitcherNativeProviderId,
 }) => HistoryItem(
   item: MultimediaItem(
     title: title,
     url: url ?? 'https://animewitcher.com/watch/$title',
-    posterUrl: '',
+    posterUrl: poster,
     provider: provider,
     contentType: MultimediaContentType.anime,
   ),
@@ -201,6 +227,10 @@ class _Journey {
     final router = GoRouter(
       routes: [
         GoRoute(path: '/', pageBuilder: const HomeRoute().buildPage),
+        GoRoute(path: '/details', pageBuilder: (context, state) =>
+          _Details($extra: state.extra as DetailsRouteExtra)
+              .buildPage(context, state),
+        ),
         GoRoute(
           path: '/player',
           pageBuilder: (context, state) =>
@@ -346,6 +376,143 @@ enum _SlotChange {
 }
 
 void main() {
+  final preview = find.byKey(const ValueKey('continue-watching-preview'));
+  final artwork = find.byKey(const ValueKey('continue-preview-episode-art'));
+  Finder option(String title) => find.descendant(
+    of: preview, matching: find.text(title),
+  );
+  Future<void> holdResume(WidgetTester t, String title) async {
+    final slot = t.getRect(_face(title)).intersect(Offset.zero & _phone);
+    await t.longPressAt(slot.center);
+    await t.pumpAndSettle();
+    expect(preview, findsOneWidget);
+    expect(option('فتح الحلقة').hitTestable(), findsOneWidget);
+    expect(option('عرض التفاصيل').hitTestable(), findsOneWidget);
+    expect(option('حذف من أكمل المشاهدة').hitTestable(), findsOneWidget);
+  }
+
+  for (final (label, destination) in [
+    ('فتح الحلقة', find.byType(EpisodeWatchPage)),
+    ('عرض التفاصيل', find.byKey(const ValueKey('fixture-resume-details'))),
+  ]) {
+    testWidgets('Continue Watching preview expands directly to $label and flies back to its shelf slot', (t) async {
+      final journey = _Journey();
+      await journey.mount(t);
+      await holdResume(t, _title);
+      final width = t.getSize(artwork).width;
+      expect(width, greaterThan(t.getSize(_face(_title)).width));
+      await t.tap(option(label));
+      await t.idle();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 35));
+      expect(destination, findsOneWidget);
+      expect(CardFlight.isFlightRoute(ModalRoute.of(t.element(destination))), isTrue);
+      expect(_clip(t)?.width, greaterThanOrEqualTo(width - 1));
+      await t.pumpAndSettle();
+      expect(preview, findsNothing);
+      GoRouter.of(t.element(destination)).pop();
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(_clip(t), isNotNull);
+      expect(preview, findsNothing);
+      await t.pumpAndSettle();
+      expect(_face(_title).hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Continue Watching hold gives one impact; outside dismissal restores its card', (t) async {
+    final haptics = recordHapticVibrations();
+    await _Journey().mount(t);
+    await holdResume(t, _title);
+    expect(haptics, [mediumLongPressImpact]);
+    final bottom = t.getBottomLeft(preview).dy;
+    await t.tapAt(Offset(10, (bottom + _phone.height) / 2));
+    await t.pumpAndSettle();
+    expect(preview, findsNothing);
+    expect(_face(_title).hitTestable(), findsOneWidget);
+    expect(haptics, [mediumLongPressImpact]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
+
+  testWidgets('Continue Watching removal holds the face until save, then shrinks it without returning to a deleted card', (t) async {
+    final journey = _Journey();
+    final gate = journey.feed.removal = Completer<void>();
+    await journey.mount(t);
+    await holdResume(t, _title);
+    final remove = option('حذف من أكمل المشاهدة');
+    await t.tap(remove);
+    await t.pump();
+    expect(journey.feed.removedUrls, [_target.item.url]);
+    final removal = find.byKey(const ValueKey('continue-preview-removal'));
+    expect(t.widget<AnimatedScale>(removal).scale, 1);
+    gate.complete();
+    await t.pump();
+    expect(t.widget<AnimatedScale>(removal).scale, lessThan(1));
+    expect(preview, findsOneWidget);
+    await t.pumpAndSettle();
+    expect(preview, findsNothing);
+    expect(_face(_title), findsNothing);
+    expect(_face(_neighbor.item.title).hitTestable(), findsOneWidget);
+  });
+
+  testWidgets('capture actual Arabic Continue Watching long-press preview', (t) async {
+    const source = 'https://fixture.invalid/continue-preview-episode.jpg';
+    t.view.physicalSize = _phone;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    addTearDown(() {
+      imageCache.clear();
+      imageCache.clearLiveImages();
+    });
+    await t.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(
+        await File('assets/images/anime4k_sample.jpg').readAsBytes(),
+      );
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      final provider = CachedNetworkImageProvider(source);
+      for (final decodeWidth in <int?>{
+        null,
+        for (final width in [280.0, _phone.width - 36])
+          for (final highQuality in [false, true])
+            artworkDisplayDecodeWidth(
+              paintedWidth: width, devicePixelRatio: 1,
+              highQuality: highQuality, sizeHighQualityToDisplay: true,
+            ),
+      }) {
+        final key = await ResizeImage.resizeIfNeeded(decodeWidth, null, provider)
+            .obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(
+          SynchronousFuture(ImageInfo(image: frame.image.clone())),
+        ));
+      }
+      frame.image.dispose();
+    });
+    await _Journey([
+      _entry(_title, poster: source),
+      _entry('الجسر', episode: 7, poster: source),
+    ]).mount(t);
+    await holdResume(t, _title);
+    final loaded = find.descendant(of: artwork, matching: find.byWidgetPredicate(
+      (widget) => widget is RawImage && widget.image != null,
+    ));
+    expect(loaded, findsWidgets);
+    final output = Platform.environment['AW_INSTANT_CAPTURE_DIR'];
+    if (output == null) return;
+    final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_screen));
+    await t.runAsync(() async {
+      final image = await boundary.toImage(pixelRatio: 2);
+      try {
+        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        await Directory(output).create(recursive: true);
+        await File('$output/continue-watching-preview-ar.png')
+            .writeAsBytes(png.buffer.asUint8List());
+      } finally {
+        image.dispose();
+      }
+    });
+  });
+
   // The feed can move the tapped episode beyond the live sliver before a
   // covered Home page pauses its provider. Reconciliation then takes place in
   // the first frame of Back, not necessarily before Navigator starts popping.

@@ -563,11 +563,16 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
     _syncSelectionSurface();
   }
 
-  void _beginSelection(MangaChapter chapter) {
-    if (widget.loading || !(widget.ownsSelection?.call() ?? true)) return;
+  bool _beginSelection(MangaChapter chapter) {
+    if (widget.loading ||
+        !(widget.ownsSelection?.call() ?? true) ||
+        _selectedChapterIds.contains(chapter.id)) {
+      return false;
+    }
     if (!_selecting) _selectionSession++;
     setState(() => _selectedChapterIds.add(chapter.id));
     _syncSelectionSurface();
+    return true;
   }
 
   void _clearSelection() {

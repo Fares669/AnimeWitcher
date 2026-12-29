@@ -6334,12 +6334,9 @@ class AnimeWitcherAccountService {
       return null;
     }
     final raw = segments.last.trim();
-    if (raw.isEmpty) return null;
-    try {
-      return Uri.decodeComponent(raw);
-    } catch (_) {
-      return raw;
-    }
+    // pathSegments already decoded this ID. Decoding it twice would send
+    // a category removal to a different manga document for literal '%20'.
+    return raw.isEmpty ? null : raw;
   }
 
   String _cloudType(LibraryCategory category) => switch (category) {

@@ -1215,7 +1215,6 @@ class Library extends _$Library {
 
   /// Uses the same native shelf mutations as Details, but binds a quick
   /// preview's confirmed, single-field change to the owner that chose it.
-  /// This path does not apply to third-party or manga titles.
   Future<void> editNativeAnimePreviewMembership(
     MultimediaItem item, {
     required LibraryMembership previous,
@@ -1226,6 +1225,41 @@ class Library extends _$Library {
     if (AnimeWitcherSyncIds.nativePreviewAnimeId(item) == null) {
       throw ArgumentError.value(item.url, 'item', 'Not a native anime.');
     }
+    await _editNativePreviewMembership(
+      item,
+      manga: false,
+      previous: previous,
+      next: next,
+      isCurrent: isCurrent,
+    );
+  }
+
+  Future<void> editNativeMangaPreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return;
+    if (AnimeWitcherSyncIds.nativePreviewMangaId(item) == null) {
+      throw ArgumentError.value(item.url, 'item', 'Not a native manga.');
+    }
+    await _editNativePreviewMembership(
+      item,
+      manga: true,
+      previous: previous,
+      next: next,
+      isCurrent: isCurrent,
+    );
+  }
+
+  Future<void> _editNativePreviewMembership(
+    MultimediaItem item, {
+    required bool manga,
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
     final categoryChanged = next.category != previous.category;
     final favoriteChanged = next.favorite != previous.favorite;
     if (categoryChanged && favoriteChanged) {
@@ -1243,14 +1277,17 @@ class Library extends _$Library {
     } else if (next.category == null) {
       await _clearNativeCategory(
         item.url,
-        manga: false,
+        manga: manga,
         previousCategory: previous.category,
         isCurrent: isCurrent,
       );
     } else {
       final category = next.category!;
-      if (!LibraryCategory.assignmentValuesFor(item).contains(category)) {
-        throw ArgumentError('List is unavailable for this anime.');
+      final categories = manga
+          ? LibraryCategory.primaryValues
+          : LibraryCategory.assignmentValuesFor(item);
+      if (!categories.contains(category)) {
+        throw ArgumentError('List is unavailable for this title.');
       }
       await _addNativeItem(
         item,

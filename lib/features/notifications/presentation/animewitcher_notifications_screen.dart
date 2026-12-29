@@ -16,6 +16,7 @@ import '../../../shared/widgets/account_notifications_button.dart';
 import '../../../shared/widgets/animewitcher_profile_link.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
+import '../../../shared/widgets/touch_long_press_feedback.dart';
 import '../../comments/presentation/animewitcher_replies_screen.dart';
 
 // The inbox only needs to know whether the signed-in owner changed.
@@ -346,15 +347,16 @@ class _NotificationsState
     }
   }
 
-  void _beginSelection(AnimeWitcherNotification item) {
+  bool _beginSelection(AnimeWitcherNotification item) {
     if (!_inFront ||
         _loading ||
         _selected != null ||
         _pending.isNotEmpty ||
         !_items.contains(item)) {
-      return;
+      return false;
     }
     setState(() => _selected = {item.path});
+    return true;
   }
 
   void _endSelection() {
@@ -910,7 +912,7 @@ class _NotificationRow extends StatefulWidget {
   final AnimeWitcherNotification item;
   final bool busy;
   final bool? selected;
-  final VoidCallback? onStartSelection;
+  final bool Function()? onStartSelection;
   final VoidCallback? onToggleSelection;
   final void Function(AnimeWitcherNotification item, String action)? onAction;
 
@@ -1003,7 +1005,7 @@ class _NotificationRowState extends State<_NotificationRow> {
           ? colors.surfaceContainerLow
           : colors.primaryContainer.withValues(alpha: 0.25),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: TouchLongPressInkWell(
         onTap: busy
             ? null
             : selected != null

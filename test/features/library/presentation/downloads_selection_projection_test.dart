@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
+import '../../../support/haptic_probe.dart';
 
 const _entry = 'فتح التنزيلات';
 const _firstMeasuredTailIndex = 120;
@@ -150,9 +151,11 @@ void main() {
       expect(_row(_rowCount - 1), findsNothing);
       probe.tailReads = 0;
 
+      final haptics = recordHapticVibrations();
       await t.longPress(find.text('العنوان 0').hitTestable());
       await t.pumpAndSettle();
       expect(find.text('1 محدد').hitTestable(), findsOneWidget);
+      expect(haptics, [mediumLongPressImpact]);
       expect(_clear.hitTestable(), findsOneWidget);
       final entering = probe.tailReads;
       probe.tailReads = 0;

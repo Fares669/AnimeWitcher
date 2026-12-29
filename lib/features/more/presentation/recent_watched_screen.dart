@@ -349,9 +349,8 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
                 openLibraryItem(context, item);
               }
             },
-            onLongPress: () {
-              if (ownsRow() && context.mounted) controls.toggle(item);
-            },
+            onSelectionLongPress: () =>
+                ownsRow() && context.mounted && controls.toggle(item),
           );
         },
       ),

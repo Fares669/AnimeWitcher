@@ -27,6 +27,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/debug_shots.dart';
+import '../../../support/haptic_probe.dart';
 import '../../../support/memory_storage_service.dart';
 
 const _ui = ValueKey('batch-library-fixture');
@@ -322,6 +323,25 @@ Future<FocusNode> _tabTo(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  testWidgets('each successful Library selection hold emits one medium impact', (
+    tester,
+  ) async {
+    await _open(tester);
+    final haptics = recordHapticVibrations();
+    await _hold(tester, _a);
+    expect(tester.widget<MultimediaCard>(_card(_a)).selection, isTrue);
+    expect(haptics, [mediumLongPressImpact]);
+
+    await _hold(tester, _b);
+    expect(tester.widget<MultimediaCard>(_card(_b)).selection, isTrue);
+    expect(haptics, [mediumLongPressImpact, mediumLongPressImpact]);
+
+    await _hold(tester, _a);
+    expect(tester.widget<MultimediaCard>(_card(_a)).selection, isFalse);
+    expect(haptics, List.filled(3, mediumLongPressImpact));
+    expect(tester.takeException(), isNull);
+  }, variant: _ios);
+
   for (final (label, locale, kind, item, shortcut, shifted) in [
     (
       'Context Menu',

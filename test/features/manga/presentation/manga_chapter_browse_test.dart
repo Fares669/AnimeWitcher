@@ -11,6 +11,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../support/haptic_probe.dart';
+
 final class _Storage extends StorageService {
   final Map<String, String> values = <String, String>{};
   final Map<String, Object?> playerSettings = <String, Object?>{};
@@ -438,14 +440,21 @@ void main() {
       );
     });
 
-    testWidgets('selection clears when another route opens', (tester) async {
+    testWidgets('chapter selection confirms once and clears on route changes', (tester) async {
       await tester.pumpWidget(_app(await _readUpTo(0)));
 
-      await tester.longPress(
-        find.byKey(const ValueKey<String>('manga-chapter-row-c120')),
-      );
+      final haptics = recordHapticVibrations();
+      final row = find.byKey(const ValueKey<String>('manga-chapter-row-c120'));
+      await tester.longPress(row);
       await tester.pumpAndSettle();
       expect(find.text('تم تحديد 1'), findsOneWidget);
+      expect(haptics, [mediumLongPressImpact]);
+
+      // A repeated hold on the already selected chapter changes nothing.
+      await tester.longPress(row);
+      await tester.pumpAndSettle();
+      expect(find.text('تم تحديد 1'), findsOneWidget);
+      expect(haptics, [mediumLongPressImpact]);
 
       final navigator = tester.state<NavigatorState>(find.byType(Navigator));
       navigator.push<void>(
@@ -458,7 +467,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('تم تحديد 1'), findsNothing);
-    });
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 
     testWidgets('the current chapter is not tinted differently', (
       tester,

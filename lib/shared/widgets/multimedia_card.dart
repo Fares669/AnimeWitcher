@@ -27,6 +27,7 @@ import 'card_flight.dart';
 import 'cards_wrapper.dart';
 import 'fallback_poster_image.dart';
 import 'thumbnail_error_placeholder.dart';
+import 'touch_long_press_feedback.dart';
 
 /// Shared poster + caption metrics so rails and grids reserve the same space.
 /// Hero tag for a card keyed by the item's url:
@@ -319,6 +320,10 @@ class MultimediaCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
+  /// Changes selection, returning false if the action is no longer allowed.
+  /// Only a genuine accepted touchscreen action earns a physical impact.
+  final bool Function()? onSelectionLongPress;
+
   /// Non-null while selecting titles. Taps then toggle selection rather than
   /// opening details, and semantics report selected and unselected states.
   final bool? selection;
@@ -384,6 +389,7 @@ class MultimediaCard extends StatelessWidget {
     required this.title,
     required this.onTap,
     this.onLongPress,
+    this.onSelectionLongPress,
     this.selection,
     required this.heroTag,
     this.isPortrait = true,
@@ -400,12 +406,13 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
     this.isCurrentWork = false,
+    MultimediaItem? previewItem,
   }) : enableKeyboardSelection = false,
        _englishTitle = null,
        _publishedAt = null,
        _isProviderCard = false,
        _flightIdentity = null,
-       _previewItem = null,
+       _previewItem = previewItem,
        flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
@@ -416,6 +423,7 @@ class MultimediaCard extends StatelessWidget {
     required this.heroTag,
     required this.onTap,
     this.onLongPress,
+    this.onSelectionLongPress,
     this.selection,
     this.enableKeyboardSelection = false,
     this.focusNode,
@@ -608,17 +616,33 @@ class MultimediaCard extends StatelessWidget {
     }
 
     // Existing selection/long-press menus own their gestures. Only an
-    // ordinary native anime card gets the catalogue's default quick preview.
+    // ordinary native title card gets the catalogue's default quick preview.
     final preview = item != null &&
             selection == null &&
             onLongPress == null &&
+            onSelectionLongPress == null &&
             canOpenAnimeQuickPreview(item)
         ? item
         : null;
     final defaultPreview = preview != null;
-    final effectiveLongPress = preview == null
-        ? onLongPress
+    final select = onSelectionLongPress;
+    final VoidCallback? effectiveLongPress = preview == null
+        ? select ?? onLongPress
         : () => unawaited(_openQuickPreview(context, preview));
+    final VoidCallback? touchLongPress;
+    if (select != null) {
+      touchLongPress = () {
+        if (select() && context.mounted) {
+          TouchLongPressFeedback.confirm(context);
+        }
+      };
+    } else {
+      touchLongPress = preview == null
+          ? null
+          : () => unawaited(
+              _openQuickPreview(context, preview, touchLongPress: true),
+            );
+    }
 
     // A card can move while open. Detach the captured box if another title
     // recycles its slot, but retain focus when only the index changes.
@@ -643,11 +667,7 @@ class MultimediaCard extends StatelessWidget {
           child: CardsWrapper(
             onTap: onTap,
             onLongPress: effectiveLongPress,
-            onTouchLongPress: preview == null
-                ? null
-                : () => unawaited(
-                    _openQuickPreview(context, preview, touchLongPress: true),
-                  ),
+            onTouchLongPress: touchLongPress,
             onSecondaryTap: defaultPreview ? effectiveLongPress : null,
             onKeyboardContextAction: defaultPreview || enableKeyboardSelection
                 ? effectiveLongPress

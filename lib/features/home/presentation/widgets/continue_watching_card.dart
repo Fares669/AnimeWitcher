@@ -18,11 +18,10 @@ import 'package:animewitcher/core/utils/layout_constants.dart';
 
 import '../../../../core/extensions/extension_manager.dart';
 import '../../../../shared/widgets/card_flight.dart'
-    show CardFlightSourceRegistry;
+    show CardFlight, CardFlightSourceRegistry;
 import '../../../../shared/widgets/cards_wrapper.dart';
 import '../../../../shared/widgets/loading_dialog.dart';
 
-import 'package:animewitcher/shared/widgets/taskbar_visibility.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 
@@ -32,11 +31,13 @@ import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/core/utils/episode_label.dart';
 
+import 'continue_watching_preview.dart';
 import 'resume_history_owner.dart';
 
 class ContinueWatchingCard extends ConsumerStatefulWidget {
   final HistoryItem historyItem;
   final Future<void> Function(BuildContext, HistoryItem)? onResume;
+  final Future<void> Function(BuildContext, HistoryItem)? onPreviewResume;
   final double width;
   final bool isLarge;
   final CardFlightSourceRegistry? flightSourceRegistry;
@@ -46,6 +47,7 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
     super.key,
     required this.historyItem,
     this.onResume,
+    this.onPreviewResume,
     this.flightSourceRegistry,
     this.flightSourceIdentity,
     this.width = 280,
@@ -56,8 +58,6 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
   ConsumerState<ContinueWatchingCard> createState() =>
       _ContinueWatchingCardState();
 }
-
-enum _ContinueWatchingAction { details, remove }
 
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   bool _isHovered = false;
@@ -200,113 +200,137 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
         : alternate;
   }
 
-  Future<void> _openActions(MultimediaItem item) async {
+  static Object _resumeIdentity(HistoryItem history) => (
+    history.item.provider,
+    history.item.url,
+    history.item.contentType,
+    history.item.isDubbed,
+    history.lastEpisodeUrl?.trim(),
+    history.season,
+    history.episode,
+  );
+
+  Future<void> _openActions(
+    HistoryItem history, {
+    bool touchLongPress = false,
+  }) async {
     if (_showingActions || _openingCount != 0) return;
     _showingActions = true;
-    final title = _displayTitle(item);
-    final queue = AppLocalizations.of(context)!.continueWatching;
-    final route = ModalRoute.of(context);
+    final item = history.item;
+    final identity = _resumeIdentity(history);
+    final slot = widget.flightSourceIdentity;
+    final hostRoute = ModalRoute.of(context);
     final owner = ResumeHistoryOwner(ref);
+    bool ownsPreview() => mounted && owner.current &&
+        widget.flightSourceIdentity == slot &&
+        _resumeIdentity(widget.historyItem) == identity;
     try {
-      final action = await showModalOverTaskbar<_ContinueWatchingAction>(
-        context: context,
-        isScrollControlled: true,
-        builder: (sheetContext) => SafeArea(
-          child: SingleChildScrollView(
-            primary: false,
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    title,
-                    textDirection: catalogTextDirection(
-                      title,
-                      fallback: Directionality.of(sheetContext),
-                    ),
-                    textAlign: TextAlign.start,
-                    style: Theme.of(sheetContext).textTheme.titleLarge,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                ListTile(
-                  leading: const Icon(Icons.info_outline),
-                  title: Text(AppLocalizations.of(sheetContext)!.viewDetails),
-                  onTap: () => Navigator.pop(
-                    sheetContext,
-                    _ContinueWatchingAction.details,
-                  ),
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.delete_outline,
-                    color: Theme.of(sheetContext).colorScheme.error,
-                  ),
-                  title: Text(
-                    appText(
-                      sheetContext,
-                      english: 'Remove from $queue',
-                      arabic: 'حذف من $queue',
-                    ),
-                    semanticsLabel: appText(
-                      sheetContext,
-                      english: 'Remove $title from $queue',
-                      arabic: 'حذف $title من $queue',
-                    ),
-                    style: TextStyle(
-                      color: Theme.of(sheetContext).colorScheme.error,
-                    ),
-                  ),
-                  onTap: () => Navigator.pop(
-                    sheetContext,
-                    _ContinueWatchingAction.remove,
-                  ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.close),
-                  title: Text(AppLocalizations.of(sheetContext)!.cancel),
-                  onTap: () => Navigator.pop(sheetContext),
-                ),
-              ],
-            ),
+      final action = await CardFlight.run(
+        context,
+        () => showContinueWatchingPreview(
+          context,
+          history: history,
+          title: _displayTitle(item),
+          sourceIsCurrent: ownsPreview,
+          openEpisode: (page) => _resume(
+            page, history, forPreview: true, canContinue: ownsPreview,
           ),
+          openDetails: (page) => item.openCatalogDetails(page),
+          touchLongPress: touchLongPress,
         ),
+        identity: slot,
       );
-      if (!mounted || !owner.current || action == null) return;
-      if (action == _ContinueWatchingAction.details) {
-        await item.openDetails(context);
+      if (action == null || !ownsPreview() || hostRoute?.isCurrent == false) {
         return;
       }
-      final notifier = ref.read(continueWatchingProvider.notifier);
-      final notifications = ref.read(notificationServiceProvider);
-      try {
-        await notifier.removeForItem(item);
-        if (mounted && owner.current && (route?.isCurrent ?? true)) {
-          notifications.showSuccess(
-            appText(
-              context,
-              english: 'Removed $title from $queue',
-              arabic: 'تم حذف $title من $queue',
-            ),
-          );
-        }
-      } catch (_) {
-        if (mounted && owner.current && (route?.isCurrent ?? true)) {
-          notifications.showError(
-            appText(
-              context,
-              english: 'Could not remove from $queue. Try again.',
-              arabic: 'تعذّر الحذف من $queue. حاول مجددًا.',
-            ),
-          );
-        }
-      }
+      // A regular dialog has already left the stack. Preserve the same
+      // guarded launch if CardFlight is disabled or its origin was absent.
+      await CardFlight.run(
+        context,
+        () => switch (action) {
+          ContinueWatchingPreviewAction.episode => _resume(
+            context, history, forPreview: true, canContinue: ownsPreview,
+          ),
+          ContinueWatchingPreviewAction.details => item.openCatalogDetails(context),
+        },
+        identity: slot,
+      );
     } finally {
       owner.close();
       _showingActions = false;
+    }
+  }
+
+  Future<void> _resume(
+    BuildContext launchContext,
+    HistoryItem history, {
+    bool forPreview = false,
+    bool Function()? canContinue,
+  }) async {
+    final item = history.item;
+    final isLivestream = item.contentType == MultimediaContentType.livestream;
+    final resume = forPreview ? widget.onPreviewResume : widget.onResume;
+    if (!launchContext.mounted || canContinue?.call() == false ||
+        (_showingActions && !forPreview) ||
+        (_openingCount != 0 && (forPreview || resume == null || isLivestream))) {
+      return;
+    }
+    final route = ModalRoute.of(launchContext);
+    _openingCount++;
+    try {
+      if (isLivestream) {
+        bool dialogDismissed = false;
+        bool canceled = false;
+        unawaited(
+          LoadingDialog.show(
+            launchContext,
+            message: AppLocalizations.of(launchContext)!.refreshingLiveStream,
+            onCancel: () {
+              canceled = true;
+              dialogDismissed = true;
+            },
+          ),
+        );
+        final refreshedItem = await _resolveFreshLiveItem(ref, item);
+        if (!launchContext.mounted || canceled) return;
+        if (!dialogDismissed) {
+          Navigator.of(launchContext, rootNavigator: true).pop();
+          dialogDismissed = true;
+        }
+        if (!launchContext.mounted || canceled || canContinue?.call() == false) {
+          return;
+        }
+        final liveItem = refreshedItem ?? item;
+        // The ordinary live tap deliberately consumes its queued bookmark.
+        // Keep a preview's live source until return so its flight owns it.
+        if (!forPreview) {
+          unawaited(
+            ref.read(continueWatchingProvider.notifier).removeForItem(item),
+          );
+        }
+        await PlayerRoute(
+          $extra: PlayerRouteExtra(item: liveItem, videoUrl: liveItem.url),
+        ).push<void>(launchContext);
+        return;
+      }
+      if (resume != null) {
+        await resume(launchContext, history);
+      } else {
+        await ref.read(playbackLauncherProvider).playFromContinueWatching(
+          launchContext, history, canContinue: canContinue,
+        );
+      }
+    } catch (_) {
+      if (launchContext.mounted && (route?.isCurrent ?? true) &&
+          canContinue?.call() != false && mounted) {
+        ref.read(notificationServiceProvider).showError(appText(
+          launchContext,
+          english: 'Unable to resume playback. Try again.',
+          arabic: 'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
+        ));
+      }
+    } finally {
+      _openingCount--;
     }
   }
 
@@ -341,74 +365,11 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
     final card = CardsWrapper(
       flightSourceRegistry: widget.flightSourceRegistry,
       flightSourceIdentity: widget.flightSourceIdentity,
-      onTap: () async {
-        final resume = widget.onResume;
-        // The shelf owns deduplication for its saved Play intent. A retained
-        // tile can receive a new tap after the prior Home visit was retired.
-        if (_showingActions ||
-            (_openingCount != 0 && (resume == null || isLivestream))) {
-          return;
-        }
-        final route = ModalRoute.of(context);
-        _openingCount++;
-        try {
-          if (isLivestream) {
-            bool dialogDismissed = false;
-            bool canceled = false;
-            unawaited(
-              LoadingDialog.show(
-                context,
-                message: AppLocalizations.of(context)!.refreshingLiveStream,
-                onCancel: () {
-                  canceled = true;
-                  dialogDismissed = true;
-                },
-              ),
-            );
-            final refreshedItem = await _resolveFreshLiveItem(ref, item);
-            if (!context.mounted || canceled) return;
-
-            if (!dialogDismissed) {
-              Navigator.of(context, rootNavigator: true).pop();
-              dialogDismissed = true;
-            }
-
-            final liveItem = refreshedItem ?? item;
-            if (!context.mounted || canceled) return;
-
-            unawaited(
-              ref.read(continueWatchingProvider.notifier).removeForItem(item),
-            );
-            await PlayerRoute(
-              $extra: PlayerRouteExtra(item: liveItem, videoUrl: liveItem.url),
-            ).push<void>(context);
-            return;
-          }
-
-          if (resume != null) {
-            await resume(context, history);
-          } else {
-            await ref
-                .read(playbackLauncherProvider)
-                .playFromContinueWatching(context, history);
-          }
-        } catch (_) {
-          if (context.mounted && (route?.isCurrent ?? true)) {
-            ref
-                .read(notificationServiceProvider)
-                .showError(
-                  appText(
-                    context,
-                    english: 'Unable to resume playback. Try again.',
-                    arabic: 'تعذّر استئناف المشاهدة. حاول مرة أخرى.',
-                  ),
-                );
-          }
-        } finally {
-          _openingCount--;
-        }
-      },
-      onLongPress: () => unawaited(_openActions(item)),
+      onTap: () => unawaited(_resume(context, history)),
+      onLongPress: () => unawaited(_openActions(history)),
+      onTouchLongPress: () => unawaited(_openActions(history, touchLongPress: true)),
+      onSecondaryTap: () => unawaited(_openActions(history)),
+      onKeyboardContextAction: () => unawaited(_openActions(history)),
       borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
       child: MouseRegion(
         onEnter: (_) => setState(() => _isHovered = true),

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -8,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/account/account_providers.dart';
 import '../../../../core/account/animewitcher_sync_ids.dart';
+import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/router/app_router.dart';
 import '../../../../core/extensions/native_provider_resolution.dart';
@@ -17,16 +17,17 @@ import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/catalog_vocabulary.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
-import '../../../../core/utils/responsive_breakpoints.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/interface_effects_scope.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
 import 'anime_preview_actions.dart';
 
-/// Native anime and movies only. Do not reinterpret another provider's URL
-/// or an arbitrary title as a native Firestore document.
+/// Native anime, movies and manga. Reuse the same story preview without
+/// reinterpreting a third-party URL as a native Firestore document.
 bool canOpenAnimeQuickPreview(MultimediaItem item) =>
-    AnimeWitcherSyncIds.nativePreviewAnimeId(item) != null;
+    AnimeWitcherSyncIds.nativePreviewAnimeId(item) != null ||
+    AnimeWitcherSyncIds.nativePreviewMangaId(item) != null;
 
 /// On-demand preview metadata. The native provider shares its already warmed
 /// projection with Details; no catalogue card watches this provider.
@@ -44,6 +45,11 @@ final nativeQuickPreviewSeedProvider = FutureProvider.autoDispose
       try {
         final provider = ref.nativeProvider;
         if (provider == null) return null;
+        if (item.contentType == MultimediaContentType.manga) {
+          final cached = provider.cachedMangaPreview(item);
+          if (cached != null) return cached;
+          return provider.loadMangaPreview(item);
+        }
         final cached = provider.cachedDetailsSeed(item);
         if (cached != null) return cached;
         return provider.loadDetailsSeed(item);
@@ -76,6 +82,7 @@ Future<bool> showAnimeQuickPreview(
     } on StateError {
       return false;
     }
+    final sourceY = CardFlight.previewSourceY(context);
     final route = CardFlight.previewRoute<bool>(
       context: context,
       themes: InheritedTheme.capture(
@@ -83,15 +90,13 @@ Future<bool> showAnimeQuickPreview(
         to: navigator.context,
       ),
       barrierColor: Colors.black.withValues(alpha: 0.43),
-      builder: (_) => AnimeQuickPreviewDialog(item: item),
+      builder: (_) => AnimeQuickPreviewDialog(item: item, sourceY: sourceY),
     );
     final pending = navigator.push<bool>(route);
     // Only a successfully opened phone preview earns a physical confirmation.
     // Remote select repeats, mouse/context gestures and semantic actions
     // take this same route without vibrating the device.
-    if (touchLongPress && context.isHandset && !context.isTv) {
-      unawaited(HapticFeedback.lightImpact());
-    }
+    if (touchLongPress) TouchLongPressFeedback.confirm(context);
     final result = await pending;
     await route.completed;
     return result == true;
@@ -101,9 +106,14 @@ Future<bool> showAnimeQuickPreview(
 }
 
 class AnimeQuickPreviewDialog extends ConsumerWidget {
-  const AnimeQuickPreviewDialog({super.key, required this.item});
+  const AnimeQuickPreviewDialog({
+    super.key,
+    required this.item,
+    this.sourceY,
+  });
 
   final MultimediaItem item;
+  final double? sourceY;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -143,20 +153,28 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                 horizontal ? 560.0 : 440.0,
                 math.max(1.0, constraints.maxWidth - margin * 2),
               );
-              final bannerHeight = math.min(
-                width * 9 / 16,
-                math.max(84.0, constraints.maxHeight * 0.44),
+              final placement = _previewPlacement(
+                context,
+                item: item,
+                width: width,
+                height: constraints.maxHeight,
+                sourceY: sourceY,
               );
               void dismiss() => Navigator.of(context).pop(false);
               return Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: margin,
-                  vertical: 18,
+                padding: EdgeInsets.fromLTRB(
+                  margin,
+                  placement.top,
+                  margin,
+                  placement.bottom,
                 ),
-                // Freeze the compact preview's top until viewport changes.
-                // Expanding the list uses the available space below it.
-                child: _StablePreviewAnchor(
+                child: Align(
+                  alignment: Alignment.topCenter,
                   child: SingleChildScrollView(
+                    key: const ValueKey('quick-preview-viewport'),
+                    physics: placement.needsScroll
+                        ? const ClampingScrollPhysics()
+                        : const NeverScrollableScrollPhysics(),
                     child: _OpeningKeyReleaseGuard(
                       child: FocusTraversalGroup(
                         child: SizedBox(
@@ -176,10 +194,12 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                                     key: const ValueKey('quick-preview-summary'),
                                     item: shown,
                                     width: width,
-                                    bannerHeight: bannerHeight,
+                                    bannerHeight: placement.bannerHeight,
                                     loading: seed.isLoading,
                                     confirmedArtwork: !seed.isLoading &&
-                                        seed.asData?.value != null,
+                                        (seed.asData?.value != null ||
+                                            shown.contentType ==
+                                                MultimediaContentType.manga),
                                   ),
                                 ),
                               ),
@@ -187,7 +207,7 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                                 behavior: HitTestBehavior.opaque,
                                 excludeFromSemantics: true,
                                 onTap: dismiss,
-                                child: const SizedBox(height: 10),
+                                child: const SizedBox(height: _actionGap),
                               ),
                               CardFlightPreviewReveal(
                                 child: Stack(
@@ -223,56 +243,57 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
   }
 }
 
-/// Center the collapsed preview once using its actual measured size. An
-/// expanded list must grow down (and scroll if required), not move the
-/// banner away from the user's finger. No fixed heights or guessed text size.
-class _StablePreviewAnchor extends StatefulWidget {
-  const _StablePreviewAnchor({required this.child});
+const _actionGap = 10.0;
+const _titleSize = 17.0;
+const _titleHeight = 1.2;
+const _bodySize = 12.0;
+const _storyHeight = 1.45;
+const _storyLines = 5;
+const _genreHeight = 1.4;
+const _genreLines = 2;
 
-  final Widget child;
+double _titleOverlap(TextScaler scaler) => scaler.scale(18) > 27 ? 12 : 24;
 
-  @override
-  State<_StablePreviewAnchor> createState() => _StablePreviewAnchorState();
-}
-
-class _StablePreviewAnchorState extends State<_StablePreviewAnchor> {
-  final _layout = _StablePreviewAnchorLayout();
-
-  @override
-  Widget build(BuildContext context) => CustomSingleChildLayout(
-    delegate: _layout,
-    child: widget.child,
+/// Budget for the largest expanded state up front, including the optional
+/// remove choice. Artwork may be more compact on short phones so that all
+/// choices remain tappable without shifting or scrolling the rectangle.
+({double top, double bottom, double bannerHeight, bool needsScroll})
+_previewPlacement(
+  BuildContext context, {
+  required MultimediaItem item,
+  required double width,
+  required double height,
+  required double? sourceY,
+}) {
+  final scaler = MediaQuery.textScalerOf(context);
+  final edge = math.min(18.0, height * .06);
+  final usable = math.max(0.0, height - edge * 2);
+  // Allow the full story and genres even if metadata is still pending. The
+  // result never depends on the panel being open or the seed being ready.
+  final summaryText = scaler.scale(_titleSize) * _titleHeight +
+      scaler.scale(_bodySize) *
+          (_storyLines * _storyHeight + _genreLines * _genreHeight) +
+      (8 + 6 + 16 + 10 + 5) - _titleOverlap(scaler);
+  final expandedBelowArt = summaryText +
+      _actionGap +
+      previewExpandedActionsHeight(context, item, width);
+  final preferredArt = math.min(width * 9 / 16, math.max(84.0, height * .44));
+  final liftRange = math.min(40.0, usable * .06);
+  final bannerHeight = math.min(
+    preferredArt,
+    math.max(84.0, usable - expandedBelowArt - liftRange),
   );
-}
-
-class _StablePreviewAnchorLayout extends SingleChildLayoutDelegate {
-  Size? _viewport;
-  double? _top;
-
-  @override
-  Size getSize(BoxConstraints constraints) => constraints.biggest;
-
-  @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    final viewport = constraints.biggest;
-    if (viewport != _viewport) {
-      _viewport = viewport;
-      _top = null;
-    }
-    return BoxConstraints(
-      maxWidth: viewport.width,
-      maxHeight: math.max(0.0, viewport.height - (_top ?? 0.0)),
-    );
-  }
-
-  @override
-  Offset getPositionForChild(Size size, Size childSize) {
-    _top ??= math.max(0.0, (size.height - childSize.height) / 2);
-    return Offset((size.width - childSize.width) / 2, _top!);
-  }
-
-  @override
-  bool shouldRelayout(_StablePreviewAnchorLayout oldDelegate) => false;
+  final fullHeight = expandedBelowArt + bannerHeight;
+  final bottomLimit = math.max(0.0, math.min(usable * .45, usable - fullHeight));
+  final position = (((sourceY ?? .5) - .14) / .56).clamp(0.0, 1.0);
+  return (
+    top: edge + bottomLimit * position,
+    bottom: edge,
+    bannerHeight: bannerHeight,
+    // Preserve scrolling for compact landscape or accessibility sizes
+    // where it is physically impossible to fit the expanded panel.
+    needsScroll: fullHeight > usable,
+  );
 }
 
 // A TV select-repeat opens the preview while Select is still physically held.
@@ -358,14 +379,12 @@ class _PreviewSummary extends StatelessWidget {
     final surface = colors.surfaceContainerLow;
     final title = catalogDisplayTitle(context, item);
     final story = _previewSynopsis(item);
-    final overlap = MediaQuery.textScalerOf(context).scale(18) > 27
-        ? 12.0
-        : 24.0;
+    final overlap = _titleOverlap(MediaQuery.textScalerOf(context));
     final titleStyle = theme.textTheme.titleMedium?.copyWith(
-      fontSize: 17,
+      fontSize: _titleSize,
       fontWeight: FontWeight.w800,
       color: colors.onSurface,
-      height: 1.2,
+      height: _titleHeight,
     );
 
     return Material(
@@ -457,11 +476,11 @@ class _PreviewSummary extends StatelessWidget {
                         Text(
                           story,
                           key: const ValueKey('quick-preview-synopsis'),
-                          maxLines: 5,
+                          maxLines: _storyLines,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
-                            height: 1.45,
+                            fontSize: _bodySize,
+                            height: _storyHeight,
                             color: colors.onSurfaceVariant,
                           ),
                         ),
@@ -522,7 +541,10 @@ class _PreviewGenres extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final english = appUsesEnglish(context);
-    final genres = (item.tags ?? const <String>[])
+    final tags = item.contentType == MultimediaContentType.manga
+        ? mangaGenreLabels(item.tags)
+        : item.tags ?? const <String>[];
+    final genres = tags
         .map((tag) => tag.trim())
         .where((tag) => tag.isNotEmpty)
         .toSet()
@@ -535,11 +557,11 @@ class _PreviewGenres extends StatelessWidget {
       child: Text(
         genres,
         key: const ValueKey('quick-preview-genres'),
-        maxLines: 2,
+        maxLines: _genreLines,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.bodySmall?.copyWith(
-          fontSize: 12,
-          height: 1.4,
+          fontSize: _bodySize,
+          height: _genreHeight,
           color: theme.colorScheme.onSurfaceVariant,
           fontWeight: FontWeight.w500,
         ),
@@ -564,6 +586,7 @@ class _PreviewArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final banner = AppImageFallbacks.optional(item.bannerUrl);
+    final manga = item.contentType == MultimediaContentType.manga;
     // An unknown URL while metadata is still loading is not evidence that
     // the title has no banner. Wait until the native seed has answered.
     if (banner == null && !confirmedArtwork) {
@@ -590,6 +613,23 @@ class _PreviewArtwork extends StatelessWidget {
             reuseDecodedCache: true,
             placeholder: (_) => const _PreviewBlankArtwork(),
             errorWidget: (_) => const _PreviewBlankArtwork(),
+          );
+        }
+        if (banner == null && manga) {
+          // Reuse Details' manga-only artwork resolver. No image or
+          // AniList resolution starts until this preview is actually open.
+          return FallbackPosterImage(
+            key: const ValueKey('quick-preview-manga-banner'),
+            imageUrl: '',
+            manga: true,
+            malId: item.artworkLookupMalId,
+            title: item.artworkLookupTitle,
+            preferBanner: true,
+            showLoadingWhileResolvingEmpty: true,
+            fit: BoxFit.cover,
+            memCacheWidth: decodeWidth,
+            placeholder: (_) => const _PreviewBlankArtwork(),
+            errorWidget: (_) => posterCrop(),
           );
         }
         if (banner == null) return posterCrop();

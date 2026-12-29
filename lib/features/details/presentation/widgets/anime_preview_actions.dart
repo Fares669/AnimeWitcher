@@ -13,13 +13,31 @@ import '../../../../core/storage/library_category.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/account_avatar_button.dart';
 import '../../../../shared/widgets/apple_liquid_glass.dart';
+import '../../../../shared/widgets/interface_effects_scope.dart';
 import '../../../library/presentation/library_auth.dart';
 import '../../../library/presentation/library_provider.dart';
 import '../details_library_membership.dart';
 import 'details_hero_actions.dart';
 import 'details_hero_library_actions.dart';
 
-/// The native anime quick-preview actions, using the same remote membership
+bool _isPreviewManga(MultimediaItem item) =>
+    item.contentType == MultimediaContentType.manga;
+
+bool _isSupportedPreviewItem(MultimediaItem item) =>
+    AnimeWitcherSyncIds.nativePreviewAnimeId(item) != null ||
+    AnimeWitcherSyncIds.nativePreviewMangaId(item) != null;
+
+DetailsLibraryMenuPresentation _previewMenuFor(MultimediaItem item) =>
+    _isPreviewManga(item)
+    ? DetailsLibraryMenuPresentation.manga
+    : DetailsLibraryMenuPresentation.anime;
+
+List<LibraryCategory> _previewCategoriesFor(MultimediaItem item) =>
+    _isPreviewManga(item)
+    ? LibraryCategory.primaryValues
+    : LibraryCategory.assignmentValuesFor(item);
+
+/// The native catalog quick-preview actions, using the same remote membership
 /// read, independent favorite/category fields, and library notifier as Details.
 class AnimePreviewActions extends ConsumerStatefulWidget {
   const AnimePreviewActions({super.key, required this.item});
@@ -41,15 +59,18 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
   bool _busy = false;
   bool _editing = false;
   _Owner? _expandedOwner;
-  static const _menu = DetailsLibraryMenuPresentation.anime;
+  DetailsLibraryMenuPresentation get _menu => _previewMenuFor(widget.item);
 
   @override
   MultimediaItem get libraryItem => widget.item;
 
   @override
+  bool get requireConfirmedMangaLibrary => true;
+
+  @override
   void initState() {
     super.initState();
-    if (AnimeWitcherSyncIds.nativePreviewAnimeId(widget.item) != null) {
+    if (_isSupportedPreviewItem(widget.item)) {
       scheduleLibraryRead();
     }
   }
@@ -58,9 +79,10 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
   void didUpdateWidget(covariant AnimePreviewActions oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.url != widget.item.url ||
-        oldWidget.item.provider != widget.item.provider) {
+        oldWidget.item.provider != widget.item.provider ||
+        oldWidget.item.contentType != widget.item.contentType) {
       _expandedOwner = null;
-      if (AnimeWitcherSyncIds.nativePreviewAnimeId(widget.item) != null) {
+      if (_isSupportedPreviewItem(widget.item)) {
         scheduleLibraryRead();
       }
     }
@@ -137,9 +159,12 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
     setState(() => _editing = true);
     // Details' edit helper preserves the other field, displays optimistic
     // local state, and rolls it back if the foreground operation fails.
+    final edit = _isPreviewManga(item)
+        ? library.editNativeMangaPreviewMembership
+        : library.editNativeAnimePreviewMembership;
     await editLibrary(
       next,
-      () => library.editNativeAnimePreviewMembership(
+      () => edit(
         item,
         previous: previous,
         next: next,
@@ -241,8 +266,7 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
       final membership = libraryMembership;
       if (membership.category != previous.category ||
           (category != null &&
-              !LibraryCategory.assignmentValuesFor(widget.item)
-                  .contains(category))) {
+              !_previewCategoriesFor(widget.item).contains(category))) {
         _showOwnerChanged();
         return;
       }
@@ -266,7 +290,7 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
 
   @override
   Widget build(BuildContext context) {
-    if (AnimeWitcherSyncIds.nativePreviewAnimeId(widget.item) == null) {
+    if (!_isSupportedPreviewItem(widget.item)) {
       return const SizedBox.shrink();
     }
     listenToLibraryAccount();
@@ -394,6 +418,65 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
   }
 }
 
+/// Space to reserve before opening the inline menu. A confirmed membership
+/// can add a sixth (remove) choice while the preview is already visible.
+double previewExpandedActionsHeight(
+  BuildContext context,
+  MultimediaItem item,
+  double width,
+) {
+  final menu = _previewMenuFor(item);
+  final style = Theme.of(context).textTheme.bodyMedium ??
+      const TextStyle(fontSize: 14);
+  final scaler = MediaQuery.textScalerOf(context);
+  final direction = Directionality.of(context);
+  final locale = Localizations.maybeLocaleOf(context);
+  double height(String label, double maxWidth, TextStyle textStyle) {
+    final painter = TextPainter(
+      text: TextSpan(text: label, style: textStyle),
+      textDirection: direction,
+      locale: locale,
+      textScaler: scaler,
+    )..layout(maxWidth: math.max(1.0, maxWidth));
+    final result = painter.height.ceilToDouble();
+    painter.dispose();
+    return result;
+  }
+
+  final categoryLabels = [
+    for (final category in LibraryCategory.primaryValues)
+      menu.labelFor(context, category),
+  ];
+  final removeLabel = buildDetailsRemoveFromListMenuItem(
+    context,
+    value: 'remove',
+  ).label;
+  // The actual menu may get wider, never narrower than 216 when that
+  // fits. Use its narrower bound to allow for wrapped labels at large
+  // text sizes, including the selected and destructive weights.
+  final panelInkWidth = math.min(width, 216.0) - 60;
+  final menuStyle = style.copyWith(fontWeight: FontWeight.w600);
+  var menuHeight = 8.0; // gap above the menu
+  for (final label in [...categoryLabels, removeLabel]) {
+    final ink = height(label, panelInkWidth, menuStyle);
+    // Same 44px minimum row, 10px vertical padding and 2px outer
+    // margin above and below as the shared Details glass menu.
+    menuHeight += math.max(44.0, 20 + ink) + 4;
+  }
+
+  var pillHeight = kDetailsHeroActionHeight;
+  final actionStyle = style.copyWith(fontSize: 14, fontWeight: FontWeight.w500);
+  for (final label in [
+    ...categoryLabels,
+    appText(context, english: 'Add to list', arabic: 'أضف لقائمة'),
+  ]) {
+    pillHeight = math.max(pillHeight, height(label, width - 94, actionStyle) + 12);
+  }
+  // With very little room the existing Details toolbar can stack.
+  final stacked = width < 144 || (width < 280 && scaler.scale(14) > 22);
+  return pillHeight + menuHeight + (stacked ? kDetailsHeroActionHeight + 8 : 0);
+}
+
 /// One explicit selection changes only the standard category membership.
 /// The quick preview does not initialize or display named custom lists.
 class _InlinePreviewLists extends ConsumerWidget {
@@ -414,7 +497,6 @@ class _InlinePreviewLists extends ConsumerWidget {
     MultimediaItem item,
     LibraryMembership membership,
   ) onPick;
-  static const _menu = DetailsLibraryMenuPresentation.anime;
   static const _removeValue = '__remove_from_preview_list__';
 
   double _panelWidth(
@@ -460,35 +542,37 @@ class _InlinePreviewLists extends ConsumerWidget {
     );
     final active = currentOwner();
     final colors = Theme.of(context).colorScheme;
-    final categories = LibraryCategory.assignmentValuesFor(item);
-    final items = _menu.items(
+    final items = _previewMenuFor(item).items(
       context,
-      categories,
+      _previewCategoriesFor(item),
       current: membership.category,
       removeValue: _removeValue,
     );
     final panel = active
-        ? BlurredMenuPanel(
-            items: items,
-            selectedValue: membership.category?.storageKey ?? '',
-            tint: colors.onSurface,
-            fallbackIcon: Icons.bookmark_border_rounded,
-            opaqueSurface: true,
-            wrapLabels: true,
-            rowsEnabled: enabled,
-            onPick: (value) {
-              if (!enabled || !currentOwner()) return;
-              if (value == _removeValue && membership.category != null) {
-                unawaited(onPick(null, item, membership));
-                return;
-              }
-              for (final category in categories) {
-                if (category.storageKey == value) {
-                  unawaited(onPick(category, item, membership));
+        ? Material(
+            type: MaterialType.transparency,
+            child: BlurredMenuPanel(
+              items: items,
+              selectedValue: membership.category?.storageKey ?? '',
+              tint: colors.onSurface,
+              fallbackIcon: Icons.bookmark_border_rounded,
+              opaqueSurface: !InterfaceEffectsScope.blurEnabledOf(context),
+              wrapLabels: true,
+              rowsEnabled: enabled,
+              onPick: (value) {
+                if (!enabled || !currentOwner()) return;
+                if (value == _removeValue && membership.category != null) {
+                  unawaited(onPick(null, item, membership));
                   return;
                 }
-              }
-            },
+                for (final category in categories) {
+                  if (category.storageKey == value) {
+                    unawaited(onPick(category, item, membership));
+                    return;
+                  }
+                }
+              },
+            ),
           )
         : Material(
             color: colors.surfaceContainerHighest,

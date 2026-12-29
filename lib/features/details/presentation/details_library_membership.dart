@@ -29,6 +29,10 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
     on ConsumerState<T> {
   MultimediaItem get libraryItem;
 
+  /// A quick preview needs a fresh owner-scoped answer before editing either
+  /// category or favorite. Full manga Details keeps its usual offline UI.
+  bool get requireConfirmedMangaLibrary => false;
+
   LibraryMembership? _serverMembership;
   AnimeLibraryCategoryAnswer? _serverCategory;
   AnimeLibraryCategoryAnswer? get knownLibraryCategory =>
@@ -148,14 +152,19 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
     final item = libraryItem;
     final owner = _libraryOwner;
     final hasRemote = _hasRemoteLibrary(item);
-    // WitAnime and Anime3rb have their own offline and pending-write behavior.
-    // Only the native anime list is strictly server-authoritative here.
-    final serverOnly =
+    // Native anime uses its dedicated read/cache. Manga previews require
+    // the same authority, but only from the manga shelf and favorites.
+    final manga = item.contentType == MultimediaContentType.manga;
+    final nativeAnimeRead =
         hasRemote &&
-        item.contentType != MultimediaContentType.manga &&
+        !manga &&
         item.provider != WitanimeProvider.id &&
         item.provider != Anime3rbProvider.id;
-    if (serverOnly) {
+    final serverOnly = nativeAnimeRead ||
+        (hasRemote &&
+            requireConfirmedMangaLibrary &&
+            AnimeWitcherSyncIds.nativePreviewMangaId(item) != null);
+    if (nativeAnimeRead) {
       _serverMembership = ref
           .read(animeWitcherAccountServiceProvider)
           .peekAnimeLibraryMembership(item.url);
@@ -172,7 +181,7 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
       if (!isCurrent()) return;
       LibraryMembership? remote;
       try {
-        final pageRead = serverOnly
+        final pageRead = nativeAnimeRead
             ? startPageRead?.call(item) ??
                   ref
                       .read(animeWitcherAccountServiceProvider)
@@ -221,7 +230,7 @@ mixin DetailsLibraryMembership<T extends ConsumerStatefulWidget>
         }
         if (pageRead == null && remote == null) {
           final account = ref.read(animeWitcherAccountServiceProvider);
-          remote = item.contentType == MultimediaContentType.manga
+          remote = manga
               ? await account.fetchMangaLibraryMembership(item)
               : await account.fetchAnimeLibraryMembership(item.url);
         }

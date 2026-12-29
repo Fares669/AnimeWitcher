@@ -6,6 +6,7 @@ import '../../../../core/utils/localized_text.dart';
 import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../shared/widgets/card_flight.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
 
 class MangaChapterRow extends StatelessWidget {
   const MangaChapterRow({
@@ -27,7 +28,7 @@ class MangaChapterRow extends StatelessWidget {
   final Widget? action;
   final VoidCallback? onTap;
   final FocusNode? focusNode;
-  final VoidCallback? onLongPress;
+  final bool Function()? onLongPress;
   final bool selected;
   final bool selecting;
 
@@ -72,7 +73,7 @@ class MangaChapterRow extends StatelessWidget {
         ),
         child: Semantics(
           selected: selecting || selected ? selected : null,
-          child: InkWell(
+          child: TouchLongPressInkWell(
             focusNode: focusNode,
             borderRadius: BorderRadius.circular(10),
             onTap: selecting || open == null

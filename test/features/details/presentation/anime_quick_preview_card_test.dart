@@ -4,16 +4,23 @@ import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
+import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/router/app_router.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_quick_preview.dart';
+import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
+import 'package:animewitcher/shared/widgets/interface_effects_scope.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +35,7 @@ import '../../../support/memory_storage_service.dart';
 const _preview = ValueKey('anime-quick-preview');
 const _synopsis = ValueKey('quick-preview-synopsis');
 const _fakeDetails = ValueKey('fixture-full-details');
+const _fakeMangaDetails = ValueKey('fixture-full-manga-details');
 const _morph = ValueKey('card-flight-preview-morph');
 const _summary = ValueKey('quick-preview-summary');
 
@@ -50,6 +58,59 @@ class _Guest extends AnimeWitcherAccountController {
       const AnimeWitcherAccountSnapshot();
 }
 
+class _PreviewOwner extends AnimeWitcherAccountService {
+  _PreviewOwner(StorageService storage, LibraryCategory category)
+    : membership = (category: category, favorite: false),
+      super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  final LibraryMembership membership;
+
+  @override
+  bool get isSignedIn => true;
+
+  @override
+  String get accountUid => 'anchored-preview-fixture';
+
+  @override
+  Object get animeLibrarySessionIdentity => accountUid;
+
+  @override
+  LibraryMembership? peekAnimeLibraryMembership(String url) => membership;
+
+  @override
+  AnimeLibraryRead startAnimeLibraryRead(String url) => (
+    category: Future.value((category: membership.category)),
+    membership: Future.value(membership),
+  );
+}
+
+class _PreviewMangaArtwork extends ArtworkFallbackService {
+  _PreviewMangaArtwork() : super(Dio(), MemoryStorageService());
+
+  final pending = Completer<({String? cover, String? banner})>();
+  final mangaReads = <int?>[];
+  int animeReads = 0;
+
+  @override
+  ({String? cover, String? banner})? cachedManga(int? malId, String title) =>
+      malId == null ? (cover: null, banner: null) : null;
+
+  @override
+  Future<({String? cover, String? banner})> mangaArtwork({
+    int? malId,
+    String title = '',
+  }) {
+    mangaReads.add(malId);
+    return pending.future;
+  }
+
+  @override
+  Future<String?> bannerFor(int malId) async {
+    animeReads++;
+    return null;
+  }
+}
+
 Future<void> _mount(
   WidgetTester tester, {
   required MultimediaItem item,
@@ -62,28 +123,57 @@ Future<void> _mount(
   double textScale = 1,
   NavigationMode? navigationMode,
   bool routeDetails = false,
+  bool latestManga = false,
+  ArtworkFallbackService? artwork,
+  Alignment cardAlignment = Alignment.center,
+  FakeViewPadding? safePadding,
+  LibraryCategory? initialCategory,
+  bool blurEnabled = true,
 }) async {
   final storage = MemoryStorageService();
-  final service = AnimeWitcherAccountService(
-    storage: storage,
-    secureStorage: SecureTokenStorage(storage),
-  );
+  if (!blurEnabled) await storage.setString('interface_blur', 'off');
+  final service = initialCategory == null
+      ? AnimeWitcherAccountService(
+          storage: storage,
+          secureStorage: SecureTokenStorage(storage),
+        )
+      : _PreviewOwner(storage, initialCategory);
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
+  if (safePadding != null) {
+    tester.view.padding = safePadding;
+    tester.view.viewPadding = safePadding;
+  }
   addTearDown(tester.view.reset);
   final home = Scaffold(
-    body: Center(
+    body: Align(
+      alignment: cardAlignment,
       child: SizedBox(
         width: 130,
         height: 250,
-        child: MultimediaCard.fromItem(
-          item: item,
-          heroTag: 'quick-preview-fixture',
-          onTap: onTap,
-          onLongPress: onLongPress,
-          selection: selection,
-          focusNode: focusNode,
-        ),
+        child: latestManga
+            ? LatestMangaChapterCard(
+                entry: MangaLatestChapter(
+                  manga: item,
+                  chapter: const MangaChapter(
+                    id: 'preview-chapter',
+                    mangaId: 'fixture-manga',
+                    url: 'https://example.invalid/chapter/preview',
+                    name: 'الفصل',
+                    number: 12,
+                  ),
+                ),
+                heroTag: 'quick-preview-fixture',
+                onTap: onTap,
+              )
+            : MultimediaCard.fromItem(
+                item: item,
+                heroTag: 'quick-preview-fixture',
+                onTap: onTap,
+                onLongPress: onLongPress,
+                selection: selection,
+                focusNode: focusNode,
+              ),
       ),
     ),
   );
@@ -91,6 +181,23 @@ Future<void> _mount(
       ? GoRouter(
           routes: [
             GoRoute(path: '/', builder: (_, _) => home),
+            GoRoute(
+              path: '/manga-details',
+              pageBuilder: (_, state) {
+                final extra = state.extra! as MangaDetailsRouteExtra;
+                final child = Scaffold(
+                  key: _fakeMangaDetails,
+                  body: Text(extra.item.title),
+                );
+                return extra.flight == null
+                    ? MaterialPage<void>(key: state.pageKey, child: child)
+                    : CardFlightPage<void>(
+                        key: state.pageKey,
+                        flight: extra.flight!,
+                        child: child,
+                      );
+              },
+            ),
             GoRoute(
               path: '/details',
               pageBuilder: (_, state) {
@@ -113,12 +220,14 @@ Future<void> _mount(
       : null;
   if (router != null) addTearDown(router.dispose);
   final theme = AppTheme.createDarkTheme(null);
-  Widget builder(BuildContext context, Widget? child) => MediaQuery(
-    data: MediaQuery.of(context).copyWith(
-      textScaler: TextScaler.linear(textScale),
-      navigationMode: navigationMode,
+  Widget builder(BuildContext context, Widget? child) => InterfaceEffectsScope(
+    child: MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        textScaler: TextScaler.linear(textScale),
+        navigationMode: navigationMode,
+      ),
+      child: child!,
     ),
-    child: child!,
   );
   await tester.pumpWidget(
     ProviderScope(
@@ -126,6 +235,8 @@ Future<void> _mount(
         storageServiceProvider.overrideWithValue(storage),
         animeWitcherAccountServiceProvider.overrideWithValue(service),
         animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
+        if (artwork != null)
+          artworkFallbackServiceProvider.overrideWithValue(artwork),
         nativeQuickPreviewSeedProvider.overrideWith(
           (ref, requested) => seed?.call(requested),
         ),
@@ -167,7 +278,7 @@ List<MethodCall> _recordHaptics() {
 }
 
 void main() {
-  test('only native anime and movies with canonical document links preview', () {
+  test('only native media with canonical document links preview', () {
     expect(canOpenAnimeQuickPreview(_item()), isTrue);
     expect(canOpenAnimeQuickPreview(_item(type: MultimediaContentType.movie)), isTrue);
     expect(canOpenAnimeQuickPreview(_item(type: MultimediaContentType.manga)), isFalse);
@@ -176,6 +287,103 @@ void main() {
     expect(canOpenAnimeQuickPreview(_item(provider: 'Local')), isFalse);
     expect(canOpenAnimeQuickPreview(_item(url: 'https://other.test/watch/fixture-show')), isFalse);
     expect(canOpenAnimeQuickPreview(_item(url: 'https://animewitcher.com/watch/a%2Fb')), isFalse);
+  });
+
+  test('manga preview rejects chapter paths and ambiguous or foreign IDs', () {
+    final manga = _item(
+      type: MultimediaContentType.manga,
+      url: 'https://animewitcher.com/manga/a%2520b',
+    );
+    expect(canOpenAnimeQuickPreview(manga), isTrue);
+    expect(canOpenAnimeQuickPreview(manga.copyWith(
+      syncData: {'mangaId': 'a%20b'},
+    )), isTrue);
+    for (final url in [
+      'https://animewitcher.com/manga/a%2Fb',
+      'https://animewitcher.com/manga/a%5Cb',
+      'https://animewitcher.com/manga/a%00b',
+      'https://animewitcher.com/manga/a/chapter-1',
+      'https://other.invalid/manga/a',
+    ]) {
+      expect(canOpenAnimeQuickPreview(manga.copyWith(url: url)), isFalse);
+    }
+    expect(canOpenAnimeQuickPreview(manga.copyWith(
+      syncData: {'mangaId': 'a b'},
+    )), isFalse);
+    expect(canOpenAnimeQuickPreview(manga.copyWith(provider: 'Remote')), isFalse);
+  });
+
+  testWidgets('latest manga chapter card previews, shrinks, and opens typed manga Details', (tester) async {
+    final pending = Completer<MultimediaItem?>();
+    final art = _PreviewMangaArtwork();
+    final manga = _item(
+      type: MultimediaContentType.manga,
+      url: 'https://animewitcher.com/manga/fixture-manga',
+    ).copyWith(title: 'أوراق النجوم');
+    var reads = 0;
+    var taps = 0;
+    await _mount(
+      tester,
+      item: manga,
+      latestManga: true,
+      routeDetails: true,
+      artwork: art,
+      onTap: () => taps++,
+      seed: (_) {
+        reads++;
+        return pending.future;
+      },
+    );
+    expect(reads, 0);
+    expect(art.mangaReads, isEmpty);
+    final card = find.byType(LatestMangaChapterCard);
+    final blank = find.byKey(const ValueKey('quick-preview-blank-artwork'));
+    final crop = find.byKey(const ValueKey('quick-preview-poster-crop'));
+    await tester.longPress(card);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(_preview), findsOneWidget);
+    expect(blank, findsOneWidget);
+    expect(crop, findsNothing);
+    expect(reads, 1);
+    expect(art.mangaReads, isEmpty);
+
+    pending.complete(manga.copyWith(
+      description: 'تتبع القارئة أثر المكتبة القديمة في السماء.',
+      tags: ['مغامرة، خيال'],
+      syncData: {'malId': '42'},
+    ));
+    await tester.pumpAndSettle();
+    expect(blank, findsOneWidget);
+    expect(crop, findsNothing);
+    expect(art.mangaReads, [42]);
+    expect(art.animeReads, 0);
+    expect(tester.widget<Text>(find.byKey(_synopsis)).maxLines, 5);
+    expect(find.text('مغامرة  •  خيال'), findsOneWidget);
+
+    art.pending.complete((cover: null, banner: null));
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 85));
+    expect(find.byKey(_morph), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_preview), findsNothing);
+    expect(taps, 0);
+
+    await tester.longPress(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(_synopsis).hitTestable());
+    await tester.pumpAndSettle();
+    final route = ModalRoute.of(tester.element(find.byKey(_fakeMangaDetails)));
+    expect(CardFlight.isFlightRoute(route), isTrue);
+    expect(find.byKey(_fakeDetails), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(card, findsOneWidget);
+    expect(find.byKey(_preview), findsNothing);
+    expect(find.byKey(_fakeMangaDetails), findsNothing);
+    expect(taps, 0);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('long press opens metadata lazily; dismiss never activates the card', (tester) async {
@@ -429,7 +637,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsOneWidget);
     expect(haptics.length, 1);
-    expect(haptics.single.arguments, 'HapticFeedbackType.lightImpact');
+    expect(haptics.single.arguments, 'HapticFeedbackType.mediumImpact');
     // Keeping the initiating finger down cannot replay the confirmation.
     await tester.pump(const Duration(seconds: 1));
     await touch.up();
@@ -469,6 +677,100 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.android}));
+
+  testWidgets(
+    'source height fixes the preview above the midpoint with every option visible',
+    (tester) async {
+      const viewportSize = Size(390, 844);
+      const safeTop = 47.0;
+      const safeBottom = 34.0;
+      const viewport = ValueKey('quick-preview-viewport');
+      const chooseList = ValueKey('anime-preview-choose-list');
+      final summary = find.byKey(_summary);
+      final panel = find.byType(BlurredMenuPanel);
+      final longStory = List.filled(
+        12,
+        'يحاول الفريق العثور على مدينة منسية في قلب الغابة القديمة تحت ضوء النجوم.',
+      ).join(' ');
+      final seed = _item().copyWith(
+        description: longStory,
+        status: ShowStatus.completed,
+        tags: [
+          'مغامرات ومطاردات في عالم خيالي واسع',
+          'أحداث وتحديات ما بين المدن والجبال',
+          'صداقة وأسرار تكتشف عند الرحيل',
+        ],
+      );
+
+      Future<double> openFrom(Alignment source, {required bool blur}) async {
+        final response = Completer<MultimediaItem?>();
+        await _mount(
+          tester,
+          item: _item(),
+          size: viewportSize,
+          safePadding: const FakeViewPadding(top: safeTop, bottom: safeBottom),
+          cardAlignment: source,
+          initialCategory: LibraryCategory.watching,
+          blurEnabled: blur,
+          onTap: () {},
+          seed: (_) => response.future,
+        );
+        await tester.longPress(find.byType(MultimediaCard));
+        await tester.pump(const Duration(milliseconds: 350));
+        final loadingTop = tester.getTopLeft(summary).dy;
+        response.complete(seed);
+        await tester.pumpAndSettle();
+        final top = tester.getTopLeft(summary).dy;
+        expect(top, closeTo(loadingTop, .01));
+        expect(top, greaterThanOrEqualTo(safeTop));
+        expect(top, lessThan(viewportSize.height / 2));
+        final scrollView = tester.widget<SingleChildScrollView>(
+          find.byKey(viewport),
+        );
+        expect(scrollView.physics, isA<NeverScrollableScrollPhysics>());
+
+        await tester.tap(find.byKey(chooseList));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(summary).dy, closeTo(top, .01));
+        expect(panel, findsOneWidget);
+        final chooser = tester.widget<BlurredMenuPanel>(panel);
+        expect(chooser.opaqueSurface, !blur);
+        expect(
+          find.descendant(of: panel, matching: find.byType(BackdropFilter)),
+          blur ? findsOneWidget : findsNothing,
+        );
+        expect(chooser.items, hasLength(6));
+        expect(
+          tester.getBottomRight(panel).dy,
+          lessThanOrEqualTo(viewportSize.height - safeBottom + .01),
+        );
+        for (final item in chooser.items) {
+          expect(
+            find.descendant(of: panel, matching: find.text(item.label))
+                .hitTestable(),
+            findsOneWidget,
+          );
+        }
+        await tester.drag(summary, const Offset(0, -180));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(summary).dy, closeTo(top, .01));
+        await tester.drag(panel, const Offset(0, 130));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(summary).dy, closeTo(top, .01));
+        await tester.tapAt(const Offset(4, 4));
+        await tester.pumpAndSettle();
+        expect(find.byKey(_preview), findsNothing);
+        expect(find.byType(MultimediaCard).hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        return top;
+      }
+
+      final high = await openFrom(Alignment.topCenter, blur: true);
+      final low = await openFrom(Alignment.bottomCenter, blur: false);
+      expect(low - high, greaterThan(8));
+    },
+  );
 
   testWidgets('narrow landscape and enlarged Arabic keep the actions reachable', (tester) async {
     await _mount(

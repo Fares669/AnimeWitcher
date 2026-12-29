@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../domain/entity/multimedia_item.dart';
 import '../utils/safe_uri.dart';
 import 'animewitcher_comment_models.dart';
@@ -51,6 +53,47 @@ class AnimeWitcherSyncIds {
           id == '.' ||
           id == '..' ||
           RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(rawId)) {
+        return null;
+      }
+      return id;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Exact native manga catalog identity. An alternate provider, chapter link,
+  /// or conflicting library metadata cannot authorize reads or mutations.
+  static String? nativePreviewMangaId(MultimediaItem item) {
+    final provider = item.provider?.trim();
+    if (item.contentType != MultimediaContentType.manga ||
+        (provider != animeWitcherNativeProviderId &&
+            provider != 'AnimeWitcher')) {
+      return null;
+    }
+    final uri = Uri.tryParse(item.url);
+    if (uri == null ||
+        !const {'https', 'http'}.contains(uri.scheme) ||
+        !const {'animewitcher.com', 'www.animewitcher.com'}.contains(uri.host) ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasPort ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      return null;
+    }
+    try {
+      final parts = uri.pathSegments;
+      if (parts.length != 2 || parts.first != 'manga') return null;
+      final id = parts.last;
+      if (id.isEmpty ||
+          id != id.trim() ||
+          id == '.' ||
+          id == '..' ||
+          utf8.encode(id).length > 1500 ||
+          RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id)) {
+        return null;
+      }
+      final syncedId = item.syncData?['mangaId']?.trim();
+      if (syncedId != null && syncedId.isNotEmpty && syncedId != id) {
         return null;
       }
       return id;

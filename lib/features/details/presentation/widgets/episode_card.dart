@@ -26,6 +26,7 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/shimmer_placeholder.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
 import '../../../library/presentation/history_provider.dart';
 import '../details_controller.dart';
 import 'episode_action_chip.dart';
@@ -463,20 +464,25 @@ class EpisodeCard extends HookConsumerWidget {
           : theme.colorScheme.onSurface,
     );
 
-    void updateSelection() {
-      HapticFeedback.selectionClick();
+    bool updateSelection() {
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
+        return false;
+      }
       final rowSelection = selection;
       if (rowSelection != null) {
         rowSelection.toggle();
       } else {
         ref.read(detailsProvider.notifier).toggleEpisodeSelection(episode);
       }
+      return true;
     }
 
-    void handleEpisodeTap() {
+    void handleEpisodeTap({bool tapFeedback = true}) {
       if (selection?.active ??
           ref.read(detailsProvider).selectedEpisodeKeys.isNotEmpty) {
-        updateSelection();
+        if (updateSelection() && tapFeedback) {
+          unawaited(HapticFeedback.selectionClick());
+        }
         return;
       }
       final play = onPlay;
@@ -553,7 +559,7 @@ class EpisodeCard extends HookConsumerWidget {
             } else if (event is KeyUpEvent) {
               if (selectKeyDown.value && !longPressTriggered.value) {
                 // Short press plays normally, or toggles when selecting.
-                handleEpisodeTap();
+                handleEpisodeTap(tapFeedback: false);
               }
               selectKeyDown.value = false;
               longPressTriggered.value = false;
@@ -563,7 +569,7 @@ class EpisodeCard extends HookConsumerWidget {
 
           return KeyEventResult.ignored;
         },
-        child: InkWell(
+        child: TouchLongPressInkWell(
           onTap: handleEpisodeTap,
           onLongPress: updateSelection,
           borderRadius: BorderRadius.circular(12),

@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -372,7 +375,93 @@ ${isB ? 'الفصل 30' : 'الفصل 20'}
 AnimeWitcherNativeProvider _provider(Dio dio) =>
     AnimeWitcherNativeProvider(dio, SettingsRepository(_TestStorageService()));
 
+MultimediaItem _mangaPreviewCard(String id, {String? provider}) =>
+    MultimediaItem(
+      title: 'Cached manga title',
+      url: 'https://animewitcher.com/manga/${Uri.encodeComponent(id)}',
+      posterUrl: '',
+      provider: provider ?? animeWitcherNativeProviderId,
+      contentType: MultimediaContentType.manga,
+    );
+
 void main() {
+  test('manga preview warms exact masked catalog rows from NDJSON only', () async {
+    const prefix =
+        'projects/animewitcher-1c66d/databases/(default)/documents';
+    final dio = Dio();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options);
+      handler.resolve(Response<dynamic>(
+        requestOptions: options,
+        statusCode: 200,
+        data: [
+          jsonEncode({'found': {
+            'name': '$prefix/anime_list/m1',
+            'fields': {'name': _stringField('Wrong anime')},
+          }}),
+          jsonEncode({'found': _mangaDocument()}),
+          '{"found":',
+        ].join('
+'),
+      ));
+    }));
+    final provider = _provider(dio);
+    final nativeCard = _mangaPreviewCard('m1');
+    await provider.prefetchMangaPreviewSeeds([
+      _mangaPreviewCard('foreign', provider: 'unrelated'),
+      nativeCard,
+      nativeCard,
+      for (var i = 2; i < 19; i++) _mangaPreviewCard('m$i'),
+    ]);
+
+    final request = requests.single;
+    expect(request.responseType, ResponseType.plain);
+    expect(request.uri.path, endsWith('/documents:batchGet'));
+    final body = request.data as Map<String, dynamic>;
+    final names = body['documents'] as List<String>;
+    expect(names, hasLength(12));
+    expect(names.toSet(), hasLength(12));
+    expect(names, everyElement(startsWith('$prefix/manga_list/')));
+    expect(names, isNot(contains('$prefix/manga_list/foreign')));
+    final fields = (body['mask'] as Map)['fieldPaths'] as List<String>;
+    expect(fields, containsAll(['name', 'story', 'tags', 'poster.large']));
+    expect(fields, isNot(contains('other_names')));
+    expect(fields, isNot(contains('mangalek_page_url')));
+    final result = await provider.loadMangaPreview(nativeCard);
+    expect(result?.description, 'Story');
+    expect(result?.url, nativeCard.url);
+    expect(result?.syncData, containsPair('malId', '42'));
+    expect(result?.syncData, isNot(contains('awOtherNames')));
+    expect(provider.cachedMangaPreview(_mangaPreviewCard('m2')), isNull);
+    expect(requests, hasLength(1));
+  });
+
+  test('denied speculation does not block the normal on-open manga read', () async {
+    final dio = Dio();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options);
+      final batch = options.uri.path.endsWith('/documents:batchGet');
+      handler.resolve(Response<dynamic>(
+        requestOptions: options,
+        statusCode: batch ? 403 : 200,
+        data: batch ? {'error': 'permission denied'} : _mangaDocument(),
+      ));
+    }));
+    final provider = _provider(dio);
+    final card = _mangaPreviewCard('m1');
+    await provider.prefetchMangaPreviewSeeds([card]);
+    expect(provider.cachedMangaPreview(card), isNull);
+    await provider.prefetchMangaPreviewSeeds([card]);
+    expect(requests, hasLength(1));
+    expect((await provider.loadMangaPreview(card))?.description, 'Story');
+    expect(requests.last.uri.path, endsWith('/manga_list/m1'));
+    expect(requests, hasLength(2));
+  });
+
   test('native provider advertises manga support', () {
     final stub = _stubDio();
     expect(_provider(stub.dio).supportedTypes, contains(ProviderType.manga));

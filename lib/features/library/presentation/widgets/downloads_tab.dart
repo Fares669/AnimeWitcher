@@ -50,6 +50,7 @@ import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/file_size_formatter.dart';
 import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
 
 Future<String?> _resolveLocalPlaybackUrl(
   WidgetRef ref,
@@ -249,7 +250,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return selected;
   }
 
-  void _toggleSelected(DownloadItem item) {
+  bool _toggleSelected(DownloadItem item) {
+    if (!_inForeground ||
+        (_tabIndex == 1) != (item.status == TaskStatus.complete)) {
+      return false;
+    }
     setState(() {
       if (_isSelected(item)) {
         _selection.remove(item.id);
@@ -258,9 +263,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
     });
     _afterSelectionChanged();
+    return true;
   }
 
-  void _toggleGroupSelection(List<DownloadItem> items) {
+  bool _toggleGroupSelection(List<DownloadItem> items) {
+    if (items.isEmpty) return false;
     setState(() {
       final remove = items.every(_isSelected);
       for (final item in items) {
@@ -272,11 +279,12 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
     });
     _afterSelectionChanged();
+    return true;
   }
 
-  void _toggleArchiveGroupSelection(List<DownloadItem> items) {
-    if (_tabIndex != 1 || !_inForeground) return;
-    _toggleGroupSelection(items);
+  bool _toggleArchiveGroupSelection(List<DownloadItem> items) {
+    if (_tabIndex != 1 || !_inForeground) return false;
+    return _toggleGroupSelection(items);
   }
 
   void _afterSelectionChanged() {
@@ -1143,7 +1151,7 @@ class _ActiveDownloadsList extends StatelessWidget {
   final String emptyMessage;
   final Set<String> selectedIds;
   final Set<_QueueControlKey> pendingControls;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
   final Widget? header;
 
   @override
@@ -1204,7 +1212,7 @@ class _ActiveDownloadRow extends StatefulWidget {
   final bool selecting;
   final bool selected;
   final bool controlInFlight;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
 
   @override
   State<_ActiveDownloadRow> createState() => _ActiveDownloadRowState();
@@ -1232,7 +1240,7 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     onToggleSelection: _toggleSelection,
   );
 
-  void _toggleSelection() => widget.onToggleSelection(widget.item);
+  bool _toggleSelection() => widget.onToggleSelection(widget.item);
 
   @override
   Widget build(BuildContext context) => _tile;
@@ -1277,8 +1285,8 @@ class _CompletedDownloadsList extends ConsumerStatefulWidget {
   final String emptyMessage;
   final Set<String> selectedIds;
   final Set<String> expandedGroups;
-  final ValueChanged<DownloadItem> onToggleSelection;
-  final ValueChanged<List<DownloadItem>> onToggleGroupSelection;
+  final bool Function(DownloadItem) onToggleSelection;
+  final bool Function(List<DownloadItem>) onToggleGroupSelection;
 
   @override
   ConsumerState<_CompletedDownloadsList> createState() =>
@@ -1526,8 +1534,8 @@ class _CompletedDownloadsListState
 class _GroupedDownloadTile extends ConsumerStatefulWidget {
   final List<DownloadItem> items;
   final Set<String> selectedIds;
-  final ValueChanged<DownloadItem> onToggleSelection;
-  final ValueChanged<List<DownloadItem>> onToggleGroupSelection;
+  final bool Function(DownloadItem) onToggleSelection;
+  final bool Function(List<DownloadItem>) onToggleGroupSelection;
   final _ArchiveDeleteGuard? deleteGuard;
   final bool outerExpanded;
   final bool usesOuterRows;
@@ -1846,7 +1854,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
           horizontal: LayoutConstants.spacingMd,
           vertical: LayoutConstants.spacingXs,
         ),
-        title: GestureDetector(
+        title: TouchLongPressDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress: () => widget.onToggleGroupSelection(items),
           child: Column(
@@ -2065,7 +2073,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   final bool isFirst;
   final bool isLast;
   final Set<String> selectedIds;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
   final List<DownloadItem> albums;
   final List<DownloadItem> episodeSource;
   final _ArchiveDeleteGuard deleteGuard;
@@ -2219,7 +2227,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
     final divider = Theme.of(context).dividerColor.withValues(alpha: 0.4);
     final selecting = selectedIds.isNotEmpty;
     final selected = selectedIds.contains(item.id);
-    void toggle() => onToggleSelection(item);
+    bool toggle() => onToggleSelection(item);
     void toggleFromKeyboard() {
       // Selection replaces the nested Delete control with a passive icon.
       // Keep the next key on this row by moving focus before that unmount.
@@ -2247,7 +2255,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
             },
             child: Semantics(
               selected: selecting ? selected : null,
-              child: GestureDetector(
+              child: TouchLongPressDetector(
                 behavior: HitTestBehavior.opaque,
                 onLongPress: toggle,
                 child: item.mediaKind == DownloadMediaKind.mangaChapter
@@ -2388,7 +2396,7 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
   final bool selecting;
   final bool selected;
   final bool controlInFlight;
-  final VoidCallback onToggleSelection;
+  final bool Function() onToggleSelection;
 
   const _DownloadItemTile({
     required this.item,
@@ -2969,7 +2977,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         const SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _toggleSelectionFromKeyboard,
       },
-      child: InkWell(
+      child: TouchLongPressInkWell(
         focusNode: _rowFocus,
         onLongPress: widget.onToggleSelection,
         onTap: widget.selecting

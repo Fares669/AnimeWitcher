@@ -239,9 +239,9 @@ class LibraryItemsGrid extends StatelessWidget {
               onTap: selection == null
                   ? () => openLibraryItem(context, item)
                   : () => controls!.toggle(item),
-              onLongPress: controls != null
-                  ? () => controls.toggle(item)
-                  : onLongPress == null
+              onSelectionLongPress:
+                  controls == null ? null : () => controls.toggle(item),
+              onLongPress: controls != null || onLongPress == null
                   ? null
                   : () => onLongPress!(item),
             );

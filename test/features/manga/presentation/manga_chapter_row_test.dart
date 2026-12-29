@@ -117,7 +117,10 @@ void main() {
               chapter: chapter,
               selecting: selecting,
               onTap: () => activations.add(CardFlight.take()?.identity),
-              onLongPress: () => activations.add(CardFlight.take()?.identity),
+              onLongPress: () {
+                activations.add(CardFlight.take()?.identity);
+                return true;
+              },
             ),
           ),
         ),

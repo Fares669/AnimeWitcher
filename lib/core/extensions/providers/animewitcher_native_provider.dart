@@ -1,3 +1,4 @@
+import 'dart:async' show TimeoutException;
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -34,6 +35,7 @@ import 'witanime_transport.dart';
 
 part 'animewitcher_native_cast.dart';
 part 'animewitcher_native_detail_seed.dart';
+part 'animewitcher_manga_preview_seed.dart';
 part 'animewitcher_upcoming_airing.dart';
 
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
@@ -255,6 +257,18 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<String, DateTime> _detailSourceExpiresAt = <String, DateTime>{};
   final Map<String, Future<Map<String, dynamic>>> _detailSourceRequests =
       <String, Future<Map<String, dynamic>>>{};
+  final _mangaPreviewSeeds = _MangaPreviewSeeds();
+
+  /// Manga preview/catalog reads never request artwork bytes or chapter data.
+  MultimediaItem? cachedMangaPreview(MultimediaItem item) =>
+      _mangaPreviewSeeds.cached(this, item);
+
+  Future<MultimediaItem?> loadMangaPreview(MultimediaItem item) =>
+      _mangaPreviewSeeds.load(this, item);
+
+  Future<void> prefetchMangaPreviewSeeds(Iterable<MultimediaItem> items) =>
+      _mangaPreviewSeeds.prefetch(this, items);
+
   final Map<String, MultimediaItem> _mangaDetailsCache =
       <String, MultimediaItem>{};
   final Map<String, DateTime> _mangaDetailsExpiresAt = <String, DateTime>{};

@@ -25,6 +25,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/debug_shots.dart';
+import '../../support/haptic_probe.dart';
 import '../../support/memory_storage_service.dart';
 
 const _first = 'أول إشعار';
@@ -260,13 +261,16 @@ void main() {
     'selection taps do not open notifications and marks unread rows once',
     (tester) async {
       final (:account, container: _) = await _open(tester);
+      final haptics = recordHapticVibrations();
       await tester.longPress(_row('one'));
       await tester.pumpAndSettle();
       expect(find.text('المحددة: 1'), findsOneWidget);
+      expect(haptics, [mediumLongPressImpact]);
       final checked = find.byIcon(Icons.check_box_rounded);
       expect(checked, findsOneWidget);
       await _tap(tester, _row('two'));
       expect(find.text('المحددة: 2'), findsOneWidget);
+      expect(haptics, [mediumLongPressImpact]);
       await _tap(tester, find.text('تحديد المعروض'));
       expect(find.text('المحددة: 3'), findsOneWidget);
       expect(checked, findsNWidgets(3));
@@ -280,6 +284,10 @@ void main() {
       expect(find.byIcon(Icons.circle), findsNothing);
       expect(_row('three'), findsOneWidget);
     },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.iOS,
+      TargetPlatform.android,
+    }),
   );
 
   testWidgets(

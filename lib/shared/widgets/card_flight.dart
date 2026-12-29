@@ -880,6 +880,29 @@ class CardFlight {
         : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
 
+  /// Freezes the visible source's vertical position for quick-preview layout.
+  /// The placement remains useful even when CardFlight motion is disabled.
+  static double? previewSourceY(BuildContext context) {
+    if (!context.mounted) return null;
+    final overlay = Navigator.maybeOf(
+      context,
+      rootNavigator: true,
+    )?.overlay?.context.findRenderObject();
+    final box = context.findRenderObject();
+    if (overlay is! RenderBox ||
+        !overlay.attached ||
+        !overlay.hasSize ||
+        overlay.size.height <= 0 ||
+        box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize) {
+      return null;
+    }
+    final origin = _bounds(overlay, _originOf(box), tracking: false);
+    if (origin == null || origin.visible.isEmpty) return null;
+    return (origin.visible.center.dy / overlay.size.height).clamp(0.0, 1.0);
+  }
+
   /// Transparent, card-sized counterpart of the full Details flight.
   /// It borrows the same registered source; only its landing surface differs.
   static DialogRoute<T> previewRoute<T>({

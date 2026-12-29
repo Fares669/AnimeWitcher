@@ -427,6 +427,41 @@ FirestoreDocument _remote({
 }) => FirestoreDocument(id: path.split('/').last, path: path, fields: fields);
 
 void main() {
+  test('manga quick action fields and removal keep the literal document ID', () async {
+    final firestore = _Firestore();
+    final service = await _signedInService(firestore);
+    const id = 'book%20name';
+    const list = 'users/profile-1/user_manga';
+    const favorites = 'users/profile-1/fav_manga';
+    final manga = _manga().copyWith(
+      url: 'https://animewitcher.com/manga/${Uri.encodeComponent(id)}',
+      syncData: {'mangaId': id},
+    );
+    const membership = (category: LibraryCategory.watching, favorite: true);
+    await service.saveLibraryField(manga, membership, changeFavorite: true);
+    await service.saveLibraryField(manga, membership, changeFavorite: false);
+    expect(firestore.writes.map((write) => write.path), [
+      '$favorites/$id',
+      '$list/$id',
+    ]);
+    expect(firestore.deletes, isEmpty);
+
+    firestore.collections[list] = [
+      _remote(
+        path: '$list/$id',
+        fields: {'doc_ref': 'manga_list/$id', 'type': 'watching'},
+      ),
+      _remote(
+        path: '$list/book name',
+        fields: {'doc_ref': 'manga_list/book name', 'type': 'watching'},
+      ),
+    ];
+    await service.removeMangaLibraryItem(manga.url, keepFavorite: true);
+    expect(firestore.deletes, isNotEmpty);
+    expect(firestore.deletes, everyElement('$list/$id'));
+    expect(firestore.collections[list]!.single.id, 'book name');
+  });
+
   test('server-only manga removal stays hidden after restart and preserves favorites', () async {
     final storage = _Storage();
     final firestore = _Firestore();

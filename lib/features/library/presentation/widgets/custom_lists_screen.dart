@@ -611,7 +611,7 @@ class _CustomListContentsScreenState
                         openLibraryItem(context, item);
                       }
                     },
-                    onLongPress: () => controls?.toggle(item),
+                    onSelectionLongPress: () => controls?.toggle(item) ?? false,
                   );
                 },
               ),

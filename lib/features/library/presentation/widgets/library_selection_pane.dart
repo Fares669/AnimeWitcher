@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,7 +26,7 @@ class LibrarySelectionControls {
   const LibrarySelectionControls._(this._selected, this.toggle);
 
   final Set<Object> _selected;
-  final ValueChanged<MultimediaItem> toggle;
+  final bool Function(MultimediaItem) toggle;
 
   bool get selecting => _selected.isNotEmpty;
 
@@ -134,15 +132,14 @@ class _LibrarySelectionPaneState<Owner extends Object>
     super.dispose();
   }
 
-  void _toggle(MultimediaItem item) {
-    if (_busy || !_inForeground) return;
+  bool _toggle(MultimediaItem item) {
+    if (_busy || !_inForeground) return false;
     final bulk = ref.read(libraryBulkRemovalProvider);
     final owner = _owner ?? widget.captureOwner(bulk);
     final key = multimediaCardFlightIdentity(item);
     if (!widget.isCurrentOwner(bulk, owner) || !_rows().containsKey(key)) {
-      return;
+      return false;
     }
-    if (_ids.isEmpty) unawaited(HapticFeedback.mediumImpact());
     setState(() {
       _owner = owner;
       if (!_ids.add(key)) _ids.remove(key);
@@ -154,6 +151,7 @@ class _LibrarySelectionPaneState<Owner extends Object>
       if (!_dock.isShowing) _dock.show();
       if (!_focus.hasFocus) _focus.requestFocus();
     }
+    return true;
   }
 
   void _selectAll() {
