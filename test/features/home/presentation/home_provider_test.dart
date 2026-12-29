@@ -8,10 +8,14 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
+import 'package:animewitcher/features/home/presentation/home_rail_cache.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
+import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -186,6 +190,63 @@ class _SteppedNewsSource extends _FakeHomeSource {
   }
 }
 
+class _SteppedHomeSource extends _FakeHomeSource {
+  _SteppedHomeSource(this.packageName);
+
+  @override
+  final String packageName;
+  final pages = <Completer<Map<String, List<MultimediaItem>>>>[];
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() {
+    final pending = Completer<Map<String, List<MultimediaItem>>>();
+    pages.add(pending);
+    return pending.future;
+  }
+}
+
+class _FilterSource extends AnimeWitcherNativeProvider {
+  _FilterSource(StorageService storage) : super(Dio(), SettingsRepository(storage));
+
+  bool filtered = false;
+  final pages = <Completer<Map<String, List<MultimediaItem>>>>[];
+
+  @override
+  bool get hidesEcchiInDiscovery => filtered;
+
+  @override
+  Future<Map<String, List<MultimediaItem>>> getHome() {
+    final pending = Completer<Map<String, List<MultimediaItem>>>();
+    pages.add(pending);
+    return pending.future;
+  }
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaPage({int offset = 0, int limit = 30}) async =>
+      const MangaLatestChapterPage(items: [], nextOffset: 0, hasMore: false);
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) async =>
+      const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false);
+}
+
+class _QueuedStorage extends MemoryStorageService {
+  final first = Completer<void>();
+  int writes = 0;
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    if (++writes == 1) await first.future;
+    await super.setString(key, value);
+  }
+}
+
+MultimediaItem _card(String name) => MultimediaItem(
+  title: name,
+  url: 'https://example.test/$name',
+  posterUrl: '',
+);
+
 class _SwitchableActiveProvider extends ActiveProvider {
   _SwitchableActiveProvider(this.initial);
   final AnimeWitcherProvider initial;
@@ -203,6 +264,119 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test('slow writes cannot restore an older Home row over a confirmed empty', () async {
+    final storage = _QueuedStorage();
+    final cache = HomeRailCache(storage);
+    cache.write('rail', {'title': 'old'});
+    cache.write('rail', null);
+    expect(cache.read('rail', (raw) => raw), isNull);
+    storage.first.complete();
+    await _flush();
+    expect(storage.getString('rail'), isNull);
+    expect(storage.writes, 2);
+  });
+
+  test('keeps only failed or skipped rows, clears real empty Home results', () async {
+    final source = _SteppedHomeSource('fixture.partial');
+    final storage = MemoryStorageService();
+    ProviderContainer mount(AnimeWitcherProvider source) => ProviderContainer(
+      overrides: [
+        activeProviderProvider.overrideWithValue(source),
+        extensionManagerProvider.overrideWith(_EmptyManager.new),
+        storageServiceProvider.overrideWithValue(storage),
+      ],
+    );
+    final first = mount(source);
+    addTearDown(first.dispose);
+    first.read(homeDataProvider);
+    await _flush();
+    source.pages.single.complete({
+      'failed later': [_card('kept')],
+      'empty later': [_card('remove')],
+      'hidden later': [_card('reveal from cache')],
+    });
+    await _flush();
+    final refresh = first.read(homeDataProvider.notifier).fetch();
+    expect((first.read(homeDataProvider) as HomeSuccess).data.length, 3);
+    source.pages.last.complete(ProviderHomeFeed({
+      'failed later': const [],
+      'empty later': const [],
+      'fresh': [_card('new')],
+    }, failedRows: {'failed later'}, skippedRows: {'hidden later'}));
+    await refresh;
+    await _flush();
+    final reopened = mount(_SteppedHomeSource(source.packageName));
+    addTearDown(reopened.dispose);
+    final rows = (reopened.read(homeDataProvider) as HomeSuccess).data;
+    expect(rows['failed later']!.single.title, 'kept');
+    expect(rows['hidden later']!.single.title, 'reveal from cache');
+    expect(rows['empty later'], isEmpty);
+    expect(rows['fresh']!.single.title, 'new');
+  });
+
+  test('a discovery-policy change immediately isolates cached and late rows', () async {
+    final storage = MemoryStorageService();
+    final source = _FilterSource(storage);
+    await storage.setString('home_snapshot_${source.packageName}', jsonEncode({
+      'rows': {'recent': [_card('unrestricted')]},
+    }));
+    await storage.setString('home_snapshot_${source.packageName}:hide-ecchi', jsonEncode({
+      'rows': {'recent': [_card('filtered')]},
+    }));
+    final scope = ProviderContainer(overrides: [
+      activeProviderProvider.overrideWithValue(source),
+      extensionManagerProvider.overrideWith(_EmptyManager.new),
+      storageServiceProvider.overrideWithValue(storage),
+    ]);
+    addTearDown(scope.dispose);
+    String current() => (scope.read(homeDataProvider) as HomeSuccess)
+        .data.values.single.single.title;
+    expect(current(), 'unrestricted');
+    await _flush();
+    expect(source.pages, hasLength(1));
+    source.filtered = true;
+    scope.read(accountDataRevisionProvider.notifier).bump();
+    expect(current(), 'filtered');
+    expect(source.pages, hasLength(2));
+    source.pages.first.complete({'recent': [_card('obsolete')]});
+    await _flush();
+    expect(current(), 'filtered');
+    expect(storage.getString('home_snapshot_${source.packageName}'), isNot(contains('obsolete')));
+    source.pages.last.complete({'recent': [_card('fresh filtered')]});
+    await _flush();
+    expect(current(), 'fresh filtered');
+  });
+
+  test('Home ranking shows its previous page and cursor during refresh', () async {
+    const ranking = MalRanking.airing;
+    final storage = MemoryStorageService();
+    await storage.setString('mal_ranking_anilist_10_page_airing', jsonEncode({
+      'items': [_card('kept ranking')],
+      'nextOffset': 30,
+      'hasMore': true,
+    }));
+    final pending = Completer<ProviderMediaPage>();
+    final container = ProviderContainer(overrides: [
+      activeProviderProvider.overrideWithValue(_FilterSource(storage)),
+      storageServiceProvider.overrideWithValue(storage),
+      homeMalRankingPageProvider.overrideWith((_, _) => pending.future),
+    ]);
+    addTearDown(container.dispose);
+    final provider = homeMalRankingSeedProvider(ranking);
+    container.listen(provider, (_, _) {});
+    final kept = container.read(provider)!;
+    expect(kept.items.single.title, 'kept ranking');
+    expect(kept.page.nextOffset, 30);
+    expect(kept.page.hasMore, isTrue);
+    pending.complete(const ProviderMediaPage(
+      items: [],
+      nextOffset: 10,
+      hasMore: false,
+    ));
+    await _flush();
+    expect(container.read(provider), isNull);
+  });
+
   test('Home without a Manga rail counts no empty-branch callback', () async {
     final active = _FakeHomeSource();
     final ignored = _DeferredHomeManga();

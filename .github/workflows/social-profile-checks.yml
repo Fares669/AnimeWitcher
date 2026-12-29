@@ -278,6 +278,10 @@ jobs:
             test/core/account/animewitcher_watching_shelf_cache_test.dart \
             test/core/account/animewitcher_manga_library_sync_test.dart \
             test/core/extensions/providers/animewitcher_upcoming_airing_test.dart \
+            test/core/extensions/providers/animewitcher_original_home_test.dart \
+            test/core/extensions/providers/anime3rb_provider_test.dart \
+            test/core/extensions/providers/witanime_provider_test.dart \
+            test/features/search/mal_rankings_pagination_test.dart \
             test/features/library/presentation/library_immediate_local_update_test.dart \
             test/features/library/presentation/library_network_state_test.dart \
             test/features/home/presentation \

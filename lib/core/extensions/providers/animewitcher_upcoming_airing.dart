@@ -1,13 +1,8 @@
 part of 'animewitcher_native_provider.dart';
 
-typedef _UpcomingAiringEntry = ({
-  NextAiring? airing,
-  bool ecchi,
-  DateTime expiresAt,
-});
-
-/// This is catalogue timing only, not a library-membership cache. It is
-/// reusable across sessions without retaining a private list or user ID.
+/// Catalogue timing scoped to the active Watching account. Disk persistence
+/// lives beside that account's bounded membership snapshot, never in the
+/// general public catalogue cache.
 class _UpcomingAiringCache {
   static const _batchSize = 30;
   static const _maxEntries = 600;
@@ -26,7 +21,7 @@ class _UpcomingAiringCache {
     'tags',
   ]);
 
-  final _entries = <String, _UpcomingAiringEntry>{};
+  final _entries = <String, NativeUpcomingAiringRecord>{};
   final _reads = <String, Future<void>>{};
   final _retryAfter = <String, DateTime>{};
 
@@ -43,6 +38,30 @@ class _UpcomingAiringCache {
     return id != null && utf8.encode(id).length <= 1500 ? id : null;
   }
 
+  void restore(Map<String, NativeUpcomingAiringRecord> saved) {
+    for (final MapEntry(key: id, value: value) in saved.entries) {
+      final previous = _entries[id];
+      // Once the active source has observed this ID, its response is
+      // authoritative over the restored record (even if the device clock
+      // moved backwards). Never resurrect a saved date after a denial.
+      if (previous == null) {
+        _entries.remove(id);
+        _entries[id] = value;
+      }
+    }
+    while (_entries.length > _maxEntries) {
+      _entries.remove(_entries.keys.first);
+    }
+  }
+
+  Map<String, NativeUpcomingAiringRecord> snapshot(
+    Iterable<MultimediaItem> watching,
+  ) => {
+    for (final item in watching)
+      if (_id(item) case final id?)
+        if (_entries[id] case final value?) id: value,
+  };
+
   List<MultimediaItem> project(
     AnimeWitcherNativeProvider provider,
     Iterable<MultimediaItem> watching,
@@ -54,15 +73,18 @@ class _UpcomingAiringCache {
       final id = _id(item);
       if (id == null || !seen.add(id)) continue;
       final entry = _entries[id];
-      final airing = entry?.airing;
-      if (airing == null ||
-          airingInstantFromUnixTime(airing.unixTime)?.isAfter(now) != true ||
+      final unix = entry?.unixTime;
+      if (entry == null || unix == null || entry.denied ||
+          airingInstantFromUnixTime(unix)?.isAfter(now) != true ||
           (provider.hidesEcchiInDiscovery &&
-              (entry!.ecchi ||
+              (entry.ecchi ||
                   provider._containsEcchiTag(item.tags ?? const [])))) {
         continue;
       }
-      result.add(item.copyWith(status: ShowStatus.ongoing, nextAiring: airing));
+      result.add(item.copyWith(
+        status: ShowStatus.ongoing,
+        nextAiring: NextAiring(episode: 0, unixTime: unix),
+      ));
     }
     result.sort((left, right) {
       final order = left.nextAiring!.unixTime.compareTo(right.nextAiring!.unixTime);
@@ -74,7 +96,9 @@ class _UpcomingAiringCache {
   bool isComplete(Iterable<MultimediaItem> watching, DateTime now) =>
       watching.every((item) {
         final id = _id(item);
-        return id == null || _entries[id]?.expiresAt.isAfter(now) == true;
+        final entry = _entries[id];
+        return id == null || (entry != null && !entry.denied &&
+            nativeUpcomingAiringIsFresh(entry, now));
       });
 
   Future<void> refresh(
@@ -83,6 +107,7 @@ class _UpcomingAiringCache {
     DateTime Function() now,
     bool Function()? isDemanded,
     bool retry,
+    VoidCallback? onBatchUpdated,
   ) async {
     final ids = <String>{for (final item in watching) if (_id(item) case final id?) id};
     final requested = ids.toList(growable: false);
@@ -92,7 +117,9 @@ class _UpcomingAiringCache {
       final joined = <Future<void>>{};
       final at = now();
       for (final id in requested.skip(start).take(_batchSize)) {
-        if (_entries[id]?.expiresAt.isAfter(at) == true ||
+        final entry = _entries[id];
+        if ((entry != null && nativeUpcomingAiringIsFresh(entry, at) &&
+                (!entry.denied || !retry)) ||
             (!retry && _retryAfter[id]?.isAfter(at) == true)) {
           continue;
         }
@@ -115,6 +142,7 @@ class _UpcomingAiringCache {
         joined.add(read);
       }
       await Future.wait(joined);
+      if (joined.isNotEmpty) onBatchUpdated?.call();
     }
   }
 
@@ -177,12 +205,14 @@ class _UpcomingAiringCache {
           true;
       final previous = _entries.remove(id);
       _entries[id] = (
-        airing: future ? airing : null,
+        unixTime: future ? airing!.unixTime : null,
+        denied: false,
         ecchi: (preserveEcchi && previous?.ecchi == true) ||
             provider._containsEcchiTag(
           provider._stringList(fields?['tags']),
         ),
-        expiresAt: at.add(future ? _ttl : _absentTtl),
+        observedAtMs: at.millisecondsSinceEpoch,
+        expiresAtMs: at.add(future ? _ttl : _absentTtl).millisecondsSinceEpoch,
       );
       resolved.add(id);
       _retryAfter.remove(id);
@@ -374,6 +404,13 @@ class _UpcomingAiringCache {
     for (final id in ids) {
       if (deniedIds.contains(id)) {
         _entries.remove(id);
+        _entries[id] = (
+          unixTime: null,
+          ecchi: false,
+          denied: true,
+          observedAtMs: at.millisecondsSinceEpoch,
+          expiresAtMs: retryAt.millisecondsSinceEpoch,
+        );
         resolved.remove(id);
       }
       if (!resolved.contains(id)) _retryAfter[id] = retryAt;

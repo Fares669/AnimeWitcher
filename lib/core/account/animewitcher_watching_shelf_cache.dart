@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../domain/entity/multimedia_item.dart';
+import '../domain/entity/native_upcoming_airing.dart';
 import '../storage/library_category.dart';
 import '../storage/storage_service.dart';
 import 'animewitcher_account_service.dart';
+import 'animewitcher_account_models.dart';
 import 'animewitcher_sync_ids.dart';
 
 /// The native Watching list's device-local snapshot, shared by Library and
@@ -22,6 +24,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   final AnimeWitcherAccountService _account;
   final StorageService _storage;
   final _cards = <String, MultimediaItem>{};
+  final _airing = <String, NativeUpcomingAiringRecord>{};
   final _edits = <String, ({int version, MultimediaItem? item})>{};
   final _pageReads = <AnimeWitcherLibraryCursor?, Future<AnimeWitcherLibraryPage>>{};
   Object? _owner;
@@ -36,7 +39,12 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   bool _disposed = false;
   DateTime? _retryAfter;
   Future<void>? _fill;
-  Future<void> _diskWrites = Future<void>.value();
+  // All live caches using one StorageService share the serial pending writes.
+  // An A -> B -> A switch (or provider recreation during a write) may read
+  // the newest queued snapshot immediately, but never another account's key.
+  static final _diskQueues = Expando<_WatchingDiskQueue>();
+  late final _WatchingDiskQueue _diskQueue =
+      _diskQueues[_storage] ??= _WatchingDiskQueue();
 
   bool _isCurrent(Object owner) =>
       !_disposed &&
@@ -51,18 +59,56 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
         : const [];
   }
 
+  Map<String, NativeUpcomingAiringRecord> get airingRecords {
+    final owner = _owner;
+    return owner != null && _isCurrent(owner)
+        ? Map.unmodifiable(_airing)
+        : const {};
+  }
+
+  /// Home calls this during its first build, before any background work. The
+  /// cache is a local projection, not Riverpod state, and this read must not
+  /// notify listeners during the widget's build.
+  void restoreLocalSnapshot() => _activate(notify: false);
+
+  /// Merge only timing for the current authoritative membership. Negative and
+  /// denial observations replace a positive date, while unreturned rows keep
+  /// their last known valid date on transient network failures.
+  void rememberAiring(
+    Object owner,
+    Map<String, NativeUpcomingAiringRecord> records,
+  ) {
+    if (!_isCurrent(owner)) return;
+    var changed = false;
+    for (final MapEntry(key: id, value: value) in records.entries) {
+      if (!_cards.containsKey(id)) continue;
+      final previous = _airing[id];
+      if (previous != null && previous.observedAtMs > value.observedAtMs &&
+          !value.denied &&
+          previous.observedAtMs <= DateTime.now().millisecondsSinceEpoch) {
+        continue;
+      }
+      if (previous != value) {
+        _airing[id] = value;
+        changed = true;
+      }
+    }
+    if (changed) _publish(owner);
+  }
+
   bool get hasCompleteSnapshot {
     final owner = _owner;
     return owner != null && _isCurrent(owner) && _complete;
   }
 
-  Object? _activate() {
+  Object? _activate({bool notify = true}) {
     if (_disposed) return null;
     final owner = _account.animeLibrarySessionIdentity;
     if (owner == _owner) return owner;
     _owner = owner;
     _storageKey = null;
     _cards.clear();
+    _airing.clear();
     _edits.clear();
     _pageReads.clear();
     _cursor = null;
@@ -81,24 +127,43 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
     final key = 'native_watching_shelf_v1:$scope';
     _storageKey = key;
     try {
-      final raw = _storage.getString(key);
+      final raw = _diskQueue.readPending(key) ?? _storage.getString(key);
       if (raw == null) return owner;
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final rows = (data['cards'] as List).take(_maxCards);
+      var damaged = false;
       for (final row in rows) {
-        final item = MultimediaItem.fromJson(Map<String, dynamic>.from(row as Map));
-        final id = _nativeId(item);
-        if (id != null) _cards[id] = item;
+        try {
+          final item = MultimediaItem.fromJson(Map<String, dynamic>.from(row as Map));
+          final id = _nativeId(item);
+          if (id != null) {
+            _cards[id] = item;
+          } else {
+            damaged = true;
+          }
+        } catch (_) {
+          damaged = true;
+        }
+      }
+      if (data['airing'] case final Map values) {
+        for (final id in _cards.keys) {
+          final value = decodeNativeUpcomingAiring(values[id]);
+          if (value != null) _airing[id] = value;
+        }
       }
       _hasSnapshot = data['hasSnapshot'] == true;
       _truncated = data['truncated'] == true;
-      // A one-time migration refreshes an old complete-empty snapshot which
-      // may have omitted native cards carrying legacy provider labels.
-      _complete = data['schema'] == 2 &&
-          _hasSnapshot && !_truncated && data['complete'] == true;
-      if (_cards.isNotEmpty) notifyListeners();
+      // Schema 2 already verified canonical membership. Upgrade it without
+      // another list read; only the new timing map needs its first fill.
+      final schema = data['schema'];
+      _complete = (schema == 2 || schema == 3) &&
+          _hasSnapshot && !_truncated && !damaged && data['complete'] == true;
+      if (notify && _cards.isNotEmpty) notifyListeners();
     } catch (_) {
       _cards.clear();
+      _airing.clear();
+      _hasSnapshot = false;
+      _complete = false;
     }
     return owner;
   }
@@ -174,6 +239,26 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
         _publish(owner);
       }
       return page;
+    }).catchError((Object error, StackTrace stack) {
+      if (_isCurrent(owner) && generation == _firstGeneration &&
+          error is AnimeWitcherAccountException &&
+          const {
+            'permission-denied', 'unauthenticated', 'not-signed-in',
+            'invalid-session',
+          }.contains(error.code)) {
+        // The membership itself was denied. A previous local snapshot is
+        // not permission to keep showing an account's private Watching list.
+        _cards.clear();
+        _airing.clear();
+        _edits.clear();
+        _cursor = null;
+        _hasSnapshot = false;
+        _complete = false;
+        _truncated = false;
+        _projectionIncomplete = true;
+        _publish(owner);
+      }
+      Error.throwWithStackTrace(error, stack);
     }).whenComplete(() {
       if (identical(_pageReads[cursor], request)) _pageReads.remove(cursor);
     });
@@ -242,6 +327,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
         : null;
     _edits[id] = (version: ++_changeVersion, item: card);
     if (card == null) {
+      _airing.remove(id);
       if (_cards.remove(id) == null) return;
     } else {
       _cards[id] = card;
@@ -274,6 +360,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
       _complete = false;
       _cards.remove(_cards.keys.first);
     }
+    _airing.removeWhere((id, _) => !_cards.containsKey(id));
     while (_edits.length > _maxCards) {
       _edits.remove(_edits.keys.first);
     }
@@ -284,15 +371,17 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
     final key = _storageKey;
     if (key != null) {
       final encoded = jsonEncode({
-        'schema': 2,
+        'schema': 3,
         'hasSnapshot': _hasSnapshot,
         'complete': _complete,
         'truncated': _truncated,
         'cards': [for (final item in _cards.values) item.toJson()],
+        'airing': {
+          for (final MapEntry(key: id, value: value) in _airing.entries)
+            if (_cards.containsKey(id)) id: encodeNativeUpcomingAiring(value),
+        },
       });
-      _diskWrites = _diskWrites.then((_) async {
-        if (_isCurrent(owner)) await _storage.setString(key, encoded);
-      }).catchError((Object _) {});
+      _diskQueue.write(_storage, key, encoded);
     }
     notifyListeners();
   }
@@ -301,5 +390,44 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     super.dispose();
+  }
+}
+
+/// Serialize writes and coalesce superseded snapshots for the same scope.
+/// An already validated snapshot can finish writing after account switch,
+/// exclusively to its captured private key. Pending values prevent a fast
+/// re-entry from restoring an older disk value while that write is held.
+class _WatchingDiskQueue {
+  final _pending = <String, ({Object token, String encoded})>{};
+  final _failed = <String>{};
+  Future<void> _serial = Future<void>.value();
+
+  String? readPending(String key) => _pending[key]?.encoded;
+
+  void write(StorageService storage, String key, String encoded) {
+    final token = Object();
+    _pending[key] = (token: token, encoded: encoded);
+    _failed.remove(key);
+    _serial = _serial.then((_) async {
+      if (!identical(_pending[key]?.token, token)) return;
+      try {
+        await storage.setString(key, encoded);
+        if (identical(_pending[key]?.token, token)) {
+          _pending.remove(key);
+          _failed.remove(key);
+        }
+      } catch (_) {
+        if (identical(_pending[key]?.token, token)) {
+          // Preserve the newest local projection even when disk is
+          // temporarily unavailable, bounded across account changes.
+          _failed.add(key);
+          while (_failed.length > 8) {
+            final oldest = _failed.first;
+            _failed.remove(oldest);
+            _pending.remove(oldest);
+          }
+        }
+      }
+    });
   }
 }

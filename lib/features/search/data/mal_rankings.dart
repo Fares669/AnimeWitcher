@@ -1,10 +1,11 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
@@ -12,6 +13,7 @@ import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/network/dio_client_provider.dart';
 import '../../../core/storage/storage_service.dart';
 import '../../../core/utils/artwork_host_fallback.dart';
+import '../../home/presentation/home_rail_cache.dart';
 
 /// MAL-linked rankings shown on the home and search pages.
 enum MalRanking {
@@ -155,8 +157,13 @@ Future<ProviderMediaPage> loadMalRankingPage(
   );
 }
 
-/// A fresh Home seed with its actual source cursor. Cached pages are used
-/// only offline, so View All cannot skip new titles on the first source page.
+String _rankingCacheKey(MalRanking ranking, String scope) {
+  final key = 'mal_ranking_anilist_10_page_${ranking.name}';
+  return scope == animeWitcherNativeProviderId ? key : '$key:$scope';
+}
+
+/// The network refresh keeps its own source cursor; the Home rail can paint
+/// the prior snapshot separately while this future is pending.
 final homeMalRankingPageProvider =
     FutureProvider.family<ProviderMediaPage, MalRanking>((ref, ranking) async {
       final active = ref.watch(activeProviderProvider);
@@ -169,29 +176,26 @@ final homeMalRankingPageProvider =
       }
       final storage = ref.read(storageServiceProvider);
       // Older snapshots did not preserve the source cursor after sparse pages.
-      final key = 'mal_ranking_anilist_10_page_${ranking.name}';
+      final scope = ref.watch(homeRailScopeProvider(active));
+      final key = _rankingCacheKey(ranking, scope);
       // Capture the same offline snapshot and artwork policy when the request
       // starts, but leave JSON parsing and card allocation off the online path.
       final keptJson = _readKeptPageJson(storage, key);
       final blocksMalArtwork = malArtworkUnreachable.value;
+      final cache = ref.read(homeRailCacheProvider);
 
       try {
         var offset = 0;
         for (var attempt = 0; attempt < 3; attempt++) {
           final page = await loadMalRankingPage(ref, ranking, offset);
           if (page.items.isNotEmpty || !page.hasMore || attempt == 2) {
-            unawaited(
-              storage
-                  .setString(
-                    key,
-                    jsonEncode(<String, dynamic>{
-                      'items': page.items.map((item) => item.toJson()).toList(),
-                      'nextOffset': page.nextOffset,
-                      'hasMore': page.hasMore,
-                    }),
-                  )
-                  .catchError((_) {}),
-            );
+            if (ref.mounted && homeRailScope(active) == scope) {
+              cache.write(key, {
+                'items': page.items,
+                'nextOffset': page.nextOffset,
+                'hasMore': page.hasMore,
+              });
+            }
             return page;
           }
           offset = page.nextOffset;
@@ -214,15 +218,38 @@ final homeMalRankingSeedProvider = Provider.autoDispose
       ({ProviderMediaPage page, List<MultimediaItem> items})?,
       MalRanking
     >((ref, ranking) {
-      final page = ref.watch(
-        homeMalRankingPageProvider(ranking).select((result) => result.value),
+      final active = ref.watch(activeProviderProvider);
+      if (active is! AnimeWitcherNativeProvider) return null;
+      final scope = ref.watch(homeRailScopeProvider(active));
+      final live = ref.watch(
+        homeMalRankingPageProvider(ranking).select(
+          (result) => !result.isLoading && !result.hasError ? result.value : null,
+        ),
       );
-      if (page == null || (page.items.isEmpty && !page.hasMore)) return null;
-      return (
-        page: page,
-        items: page.items.take(malRankingPageSize).toList(growable: false),
-      );
+      return _homeRankingSeed(live ?? _cachedHomeRanking(ref, ranking, scope));
     });
+
+/// Only triggers a ranking request during a cold catalogue load if the
+/// ranking already has a usable local preview.
+final hasRestoredHomeRankingProvider = Provider.autoDispose.family<bool, MalRanking>(
+  (ref, ranking) {
+    final active = ref.watch(activeProviderProvider);
+    if (active is! AnimeWitcherNativeProvider) return false;
+    final scope = ref.watch(homeRailScopeProvider(active));
+    final kept = _cachedHomeRanking(ref, ranking, scope);
+    return kept != null && (kept.items.isNotEmpty || kept.hasMore);
+  },
+);
+
+({ProviderMediaPage page, List<MultimediaItem> items})? _homeRankingSeed(
+  ProviderMediaPage? page,
+) {
+  if (page == null || (page.items.isEmpty && !page.hasMore)) return null;
+  return (
+    page: page,
+    items: page.items.take(malRankingPageSize).toList(growable: false),
+  );
+}
 
 /// List compatibility for the numbered row on the search page.
 final malRankingProvider =
@@ -230,6 +257,18 @@ final malRankingProvider =
       (ref, ranking) async =>
           (await ref.watch(homeMalRankingPageProvider(ranking).future)).items,
     );
+
+ProviderMediaPage? _cachedHomeRanking(Ref ref, MalRanking ranking, String scope) {
+  final storage = ref.read(storageServiceProvider);
+  final key = _rankingCacheKey(ranking, scope);
+  final kept = _decodeKeptPage(_readKeptPageJson(storage, key));
+  if (kept == null ||
+      (malArtworkUnreachable.value &&
+          kept.items.any((item) => isMalArtworkUrl(item.posterUrl)))) {
+    return null;
+  }
+  return kept;
+}
 
 String? _readKeptPageJson(StorageService storage, String key) {
   try {

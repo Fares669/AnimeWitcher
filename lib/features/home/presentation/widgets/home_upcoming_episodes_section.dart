@@ -145,6 +145,17 @@ class _HomeUpcomingEpisodesSectionState
         identical(source, widget.source) &&
         owner ==
             ref.read(animeWitcherAccountServiceProvider).animeLibrarySessionIdentity;
+    void publishTiming() {
+      if (mounted && (generation != _generation ||
+          !identical(source, widget.source) || owner != _owner)) return;
+      // This result belongs to the captured session even if the screen was
+      // covered during the request. Both the provider scope and membership
+      // cache independently reject another account's stale completion.
+      final snapshot = source.upcomingAiringSnapshot(owner, cache.cards);
+      if (snapshot != null) cache.rememberAiring(owner, snapshot);
+      if (current()) setState(() {});
+    }
+
     setState(() => _running = true);
     final retry = _retry;
     _retry = false;
@@ -153,15 +164,21 @@ class _HomeUpcomingEpisodesSectionState
       // pages. A cold or slow membership endpoint cannot delay known cards.
       await Future.wait([
         cache.ensureSnapshot(retry: retry, isDemanded: current),
-        source
-            .refreshUpcomingAiring(cache.cards, isDemanded: current, retry: retry)
-            .then((_) {
-              if (current()) setState(() {});
-            }),
+        source.refreshUpcomingAiring(
+          cache.cards,
+          isDemanded: current,
+          retry: retry,
+          onBatchUpdated: publishTiming,
+        ),
       ]);
       if (current()) {
-        await source.refreshUpcomingAiring(cache.cards, isDemanded: current);
+        await source.refreshUpcomingAiring(
+          cache.cards,
+          isDemanded: current,
+          onBatchUpdated: publishTiming,
+        );
       }
+      publishTiming();
     } finally {
       if (mounted && generation == _generation) {
         _running = false;
@@ -186,7 +203,10 @@ class _HomeUpcomingEpisodesSectionState
     final delay = deadline.difference(DateTime.now());
     _expiry = Timer(delay.isNegative ? Duration.zero : delay, () {
       _expiryFor = null;
-      if (mounted && _visible) setState(() {});
+      if (mounted && _visible) {
+        setState(() {});
+        _scheduleRefresh();
+      }
     });
   }
 
@@ -289,7 +309,11 @@ class _HomeUpcomingEpisodesSectionState
       _resetRequestState();
       _cache?.removeListener(_onShelfChanged);
       _owner = owner;
+      cache?.restoreLocalSnapshot();
       _cache = cache?..addListener(_onShelfChanged);
+    }
+    if (owner != null && cache != null) {
+      widget.source.prepareUpcomingAiringScope(owner, cache.airingRecords);
     }
     final becameVisible = visible && !_visible;
     _visible = visible;

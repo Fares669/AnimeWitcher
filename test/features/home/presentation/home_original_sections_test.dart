@@ -131,13 +131,24 @@ class _Source extends AnimeWitcherNativeProvider {
   int episodeRequests = 0;
   int mangaRequests = 0;
   int newsRequests = 0;
+  Future<void>? waitLayout;
+  Future<void>? waitManga;
+  Future<void>? waitNews;
+  bool includeCustomRail = false;
+  bool emptyManga = false;
   Future<void>? waitEpisodes;
   Future<void>? waitCharacters;
   bool emptyEpisodes = false;
 
   @override
-  Future<List<AnimeWitcherHomeSection>> getHomeLayoutSections() async => [
-    for (final (i, (title, type, index)) in _wire.indexed)
+  Future<List<AnimeWitcherHomeSection>> getHomeLayoutSections() async {
+    if (waitLayout case final hold?) await hold;
+    final wire = [
+      ..._wire,
+      if (includeCustomRail) ('اختيار اليوم', 'anime', 'community_today'),
+    ];
+    return [
+    for (final (i, (title, type, index)) in wire.indexed)
       AnimeWitcherHomeSection(
         title: title,
         type: type,
@@ -148,7 +159,8 @@ class _Source extends AnimeWitcherNativeProvider {
         enabled: true,
         autoScroll: false,
       ),
-  ];
+    ];
+  }
 
   @override
   Future<Map<String, List<MultimediaItem>>> getOfficialHomeMedia({
@@ -199,6 +211,10 @@ class _Source extends AnimeWitcherNativeProvider {
     int limit = 30,
   }) async {
     mangaRequests++;
+    if (waitManga case final hold?) await hold;
+    if (emptyManga) {
+      return const MangaLatestChapterPage(items: [], nextOffset: 0, hasMore: false);
+    }
     return MangaLatestChapterPage(
       items: [
         for (var n = 0; n < 5; n++)
@@ -223,6 +239,7 @@ class _Source extends AnimeWitcherNativeProvider {
     int limit = 10,
   }) async {
     newsRequests++;
+    if (waitNews case final hold?) await hold;
     return const ProviderNewsPage(
       items: [
         NewsItem(
@@ -358,9 +375,10 @@ class _UpcomingAiringTransport {
   final batches = <List<String>>[];
   final now = DateTime.now();
   bool denyTiming = false;
+  Completer<void>? holdTiming;
 
   Dio get dio => Dio()..interceptors.add(
-    InterceptorsWrapper(onRequest: (request, handler) {
+    InterceptorsWrapper(onRequest: (request, handler) async {
       if (!request.path.endsWith(':batchGet')) {
         handler.reject(DioException(requestOptions: request));
         return;
@@ -380,6 +398,7 @@ class _UpcomingAiringTransport {
       }
       final ids = documents.map((path) => path.split('/').last).toList();
       batches.add(ids);
+      if (holdTiming case final held?) await held.future;
       if (denyTiming) {
         handler.resolve(Response<dynamic>(
           requestOptions: request,
@@ -521,7 +540,8 @@ Future<void> _seedUpcomingDecodedPosters() async {
 }
 
 class _Fixture {
-  _Fixture({bool upcoming = false}) {
+  _Fixture({bool upcoming = false, MemoryStorageService? persistedStorage})
+    : storage = persistedStorage ?? MemoryStorageService() {
     if (upcoming) {
       account = _UpcomingAccount(storage);
       transport = _UpcomingAiringTransport();
@@ -556,7 +576,7 @@ class _Fixture {
     );
   }
 
-  final storage = MemoryStorageService();
+  final MemoryStorageService storage;
   _UpcomingAccount? account;
   _UpcomingAiringTransport? transport;
   late final _Source native, anime3rb, witanime;
@@ -703,6 +723,77 @@ void main() {
     addTearDown(
       () => VisibilityDetectorController.instance.updateInterval = previous,
     );
+  });
+
+  testWidgets('native Home restarts with all populated public rails while refresh is held', (
+    tester,
+  ) async {
+    final storage = MemoryStorageService();
+    final first = _Fixture(persistedStorage: storage);
+    first.native.includeCustomRail = true;
+    await _onlyShow(first, {
+      'continue_watching', 'recent', 'manga_recent', 'recently_added',
+      'latest_episodes:anime3rb', 'popular_characters', 'news',
+    });
+    await first.pump(tester, settle: false);
+    await _pumpHomeFrames(tester);
+    expect(first.native.mangaRequests, 1);
+    expect(first.native.newsRequests, 1);
+    expect(first.anime3rb.episodeRequests, 1);
+    expect(first.witanime.episodeRequests, 0);
+    expect(first.native.characterRequests, 1);
+    expect((first.scope.read(homeDataProvider) as HomeSuccess).latestManga, hasLength(5));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+
+    final pending = Completer<void>();
+    final reopened = _Fixture(persistedStorage: storage);
+    reopened.native
+      ..waitLayout = pending.future
+      ..waitManga = pending.future
+      ..waitNews = pending.future
+      ..waitCharacters = pending.future;
+    reopened.anime3rb.waitEpisodes = pending.future;
+    await reopened.pump(tester, settle: false);
+    await _pumpHomeFrames(tester);
+    // New provider instances have returned nothing; all three public feed
+    // types and the custom layout still come from the first process's disk.
+    expect(reopened.native.mediaRequests, isEmpty);
+    expect(reopened.native.mangaRequests, 1);
+    expect(reopened.native.newsRequests, 1);
+    expect(reopened.anime3rb.episodeRequests, 1);
+    expect(reopened.witanime.episodeRequests, 0);
+    expect(reopened.native.characterRequests, 1);
+    for (final id in [
+      'continue_watching', 'recent', 'latest_episodes:anime3rb', 'manga_recent',
+      'recently_added', 'popular_characters', 'news', 'catalog:anime:community_today:',
+    ]) {
+      await _reach(tester, id);
+      expect(_rail(id), findsOneWidget);
+    }
+    expect(_rail('latest_episodes:witanime'), findsNothing);
+    expect(_homeLoadingStatus(tester), findsNothing);
+
+    pending.completeError(StateError('offline during refresh'));
+    await _pumpHomeFrames(tester);
+    expect((reopened.scope.read(homeDataProvider) as HomeSuccess).latestManga, hasLength(5));
+    tester.widget<CustomScrollView>(_scroll).controller!.jumpTo(0);
+    await _pumpHomeFrames(tester);
+    await _reach(tester, 'manga_recent');
+    expect(find.byWidgetPredicate(
+      (widget) => widget is MultimediaCard && widget.episodeBadge == 'الفصل ٦٠',
+    ), findsWidgets);
+
+    reopened.native
+      ..waitLayout = null
+      ..waitManga = null
+      ..waitNews = null
+      ..emptyManga = true;
+    await reopened.scope.read(homeDataProvider.notifier).fetch(keepCurrent: true);
+    await _pumpHomeFrames(tester);
+    expect((reopened.scope.read(homeDataProvider) as HomeSuccess).latestManga, isEmpty);
+    expect(storage.getString('home_chapters_snapshot_v1:$_native'), isNull);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -878,6 +969,60 @@ void main() {
     expect(find.text(_upcomingTitle), findsNothing);
     expect(f.account!.watchingReads, 0);
     expect(f.transport!.batches, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('upcoming Home paints last result after restart while timing refresh is held', (
+    tester,
+  ) async {
+    final f = _Fixture(upcoming: true);
+    await _onlyShow(f, {upcomingEpisodesHomeSectionId});
+    await f.pump(tester, settle: false);
+    await _pumpHomeFrames(tester, frames: 22);
+    expect(find.text('رحلة الأفق'), findsOneWidget);
+    final key = f.storage.settings.keys.singleWhere(
+      (key) => key.startsWith('native_watching_shelf_v1:'),
+    );
+    final data = jsonDecode(f.storage.getString(key)!) as Map;
+    expect(data['schema'], 3);
+    final timings = data['airing'] as Map;
+    expect(timings['early']['unixTime'], isA<int>());
+    expect(timings['next']['unixTime'], isA<int>());
+
+    // A fresh process has only the persisted settings box, not any old
+    // provider, image, or in-memory timing cache. Make the timing metadata
+    // stale while its recorded broadcast deadlines are still in the future.
+    final restartedStorage = MemoryStorageService()
+      ..settings.addAll(f.storage.settings);
+    final at = DateTime.now().millisecondsSinceEpoch;
+    for (final value in timings.values) {
+      value['observedAtMs'] = at - const Duration(minutes: 30).inMilliseconds;
+      value['expiresAtMs'] = at - const Duration(minutes: 10).inMilliseconds;
+    }
+    await restartedStorage.setString(key, jsonEncode(data));
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    final restarted = _Fixture(upcoming: true, persistedStorage: restartedStorage);
+    final timing = Completer<void>();
+    final membership = Completer<void>();
+    restarted.transport!.holdTiming = timing;
+    restarted.account!.holdWatching = membership;
+    await restarted.pump(tester, settle: false);
+    await _pumpHomeFrames(tester, frames: 8);
+    final rail = _rail(upcomingEpisodesHomeSectionId);
+    expect(find.descendant(of: rail, matching: find.text('رحلة الأفق')), findsOneWidget);
+    expect(find.descendant(of: rail, matching: find.text('بعد ساعتين')), findsOneWidget);
+    expect(find.descendant(of: rail, matching: find.byType(AnimePosterShimmer)), findsNothing);
+    expect(restarted.account!.watchingReads, 0);
+    expect(restarted.transport!.batches, hasLength(1));
+    expect(timing.isCompleted, isFalse);
+
+    timing.complete();
+    membership.complete();
+    await _pumpHomeFrames(tester, frames: 12);
+    expect(find.text('رحلة الأفق'), findsOneWidget);
+    expect(restarted.account!.watchingReads, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
 

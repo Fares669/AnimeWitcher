@@ -345,16 +345,19 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (recent.isNotEmpty) sections[_homeRecentlyAddedSection] = recent;
 
-    if (topRated.isNotEmpty) sections[_homeTopRatedSection] = topRated;
-    if (movies.isNotEmpty) sections[_homeMoviesSection] = movies;
+    if (topRated != null && topRated.isNotEmpty) sections[_homeTopRatedSection] = topRated;
+    if (movies != null && movies.isNotEmpty) sections[_homeMoviesSection] = movies;
 
     if (sections.isEmpty) {
       throw const FormatException('Anime3rb home sections missing');
     }
-    return sections;
+    return ProviderHomeFeed(sections, failedRows: {
+      if (topRated == null) _homeTopRatedSection,
+      if (movies == null) _homeMoviesSection,
+    });
   }
 
-  Future<List<MultimediaItem>> _safeCatalogFirstPage(Uri uri) async {
+  Future<List<MultimediaItem>?> _safeCatalogFirstPage(Uri uri) async {
     try {
       final doc = await _document(uri);
       return _parseTitleCards(
@@ -362,7 +365,7 @@ class Anime3rbProvider extends AnimeWitcherProvider {
         uri,
       );
     } catch (_) {
-      return const <MultimediaItem>[];
+      return null;
     }
   }
 

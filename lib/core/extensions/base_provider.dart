@@ -1,8 +1,23 @@
+import 'dart:collection';
+
 import 'package:dio/dio.dart';
 
 import '../domain/entity/manga.dart';
 import '../domain/entity/multimedia_item.dart';
 import 'home_section_titles.dart';
+
+/// Home feeds can succeed partially. An empty successful row clears prior
+/// content; a failed/undemanded row does not invalidate its last snapshot.
+class ProviderHomeFeed extends MapView<String, List<MultimediaItem>> {
+  ProviderHomeFeed(
+    Map<String, List<MultimediaItem>> rows, {
+    this.failedRows = const {},
+    this.skippedRows = const {},
+  }) : super(rows);
+
+  final Set<String> failedRows;
+  final Set<String> skippedRows;
+}
 
 enum ProviderType { movie, series, anime, manga, livestream, other }
 

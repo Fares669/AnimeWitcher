@@ -6,6 +6,7 @@ import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_watching_shelf_cache.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/domain/entity/native_upcoming_airing.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,10 +15,21 @@ import '../../support/memory_storage_service.dart';
 
 class _Storage extends MemoryStorageService {
   Completer<String>? shelfWrite;
+  Completer<void>? holdShelfWrite;
+  Completer<void>? shelfWriteStarted;
+  void Function(String, String?)? afterShelfWrite;
 
   @override
   Future<void> setString(String key, String? value) async {
+    final isShelf = key.startsWith('native_watching_shelf_v1:');
+    final held = holdShelfWrite;
+    if (isShelf && held != null) {
+      holdShelfWrite = null;
+      shelfWriteStarted?.complete();
+      await held.future;
+    }
     await super.setString(key, value);
+    if (isShelf) afterShelfWrite?.call(key, value);
     final observer = shelfWrite;
     if (observer != null && !observer.isCompleted &&
         key.startsWith('native_watching_shelf_v1:') && value != null) {
@@ -67,6 +79,7 @@ class _Firestore extends FirestoreRestClient {
   bool failCount = false;
   bool failAppend = false;
   bool rejectUnmapped = false;
+  bool denyMembership = false;
 
   @override
   Future<List<FirestoreDocument>> queryLibraryDocumentsPage(
@@ -81,6 +94,9 @@ class _Firestore extends FirestoreRestClient {
     final profile = path.split('/')[1];
     expect(token, 'fixture-${profile.split('-').last}');
     requests.add((profile, startAfter?.id));
+    if (denyMembership) {
+      throw const AnimeWitcherAccountException('permission-denied', 'fixture denial');
+    }
     if (failAppend && startAfter != null) throw StateError('offline append');
     final ids = List.of(rows[profile] ?? const <String>[]);
     final wait = hold;
@@ -189,13 +205,129 @@ void main() {
     // the observed write, not an arbitrary delay, before simulating a restart.
     expect(await persisted.future.timeout(const Duration(seconds: 2)), key);
     final saved = jsonDecode(fixture.storage.getString(key)!) as Map;
-    expect(saved['schema'], 2);
+    expect(saved['schema'], 3);
     expect(saved['complete'], isTrue);
     final reopened = AnimeWitcherWatchingShelfCache(fixture.account, fixture.storage);
     addTearDown(reopened.dispose);
     await reopened.ensureSnapshot();
     expect(reopened.cards.single.title, 'recovered');
     expect(fixture.firestore.requests, hasLength(1));
+  });
+
+  test('schema 2 membership hydrates synchronously without another library read', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.cache.dispose);
+    await fixture.signIn('a');
+    final scope = base64Url.encode(utf8.encode(jsonEncode([
+      fixture.account.accountUid, fixture.account.snapshot.profile?.documentId,
+    ])));
+    final key = 'native_watching_shelf_v1:$scope';
+    await fixture.storage.setString(key, jsonEncode({
+      'schema': 2, 'hasSnapshot': true, 'complete': true, 'truncated': false,
+      'cards': [
+        MultimediaItem(
+          url: 'https://animewitcher.com/watch/old',
+          title: 'old',
+          posterUrl: '',
+          provider: AnimeWitcherAccountService.animeWitcherProvider,
+          contentType: MultimediaContentType.anime,
+        ).toJson(),
+      ],
+    }));
+    fixture.cache.restoreLocalSnapshot();
+    expect(fixture.cache.cards.single.title, 'old');
+    expect(fixture.cache.airingRecords, isEmpty);
+    expect(fixture.cache.hasCompleteSnapshot, isTrue);
+    await fixture.cache.ensureSnapshot();
+    expect(fixture.firestore.requests, isEmpty);
+  });
+
+  test('pending disk writes never restore removed membership or another account', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.cache.dispose);
+    await fixture.signIn('a');
+    fixture.firestore.rows['profile-a'] = ['private-a'];
+    final firstWrite = fixture.storage.shelfWrite = Completer<String>();
+    await fixture.cache.ensureSnapshot();
+    final key = await firstWrite.future.timeout(const Duration(seconds: 2));
+    final owner = fixture.account.animeLibrarySessionIdentity!;
+    final held = fixture.storage.holdShelfWrite = Completer<void>();
+    final started = fixture.storage.shelfWriteStarted = Completer<void>();
+    final record = _record(DateTime.now());
+    fixture.cache.rememberAiring(owner, {'private-a': record});
+    await started.future.timeout(const Duration(seconds: 2));
+
+    // A newer removal is queued behind a held older write.
+    final newest = Completer<void>();
+    fixture.storage.afterShelfWrite = (writtenKey, encoded) {
+      if (writtenKey == key && encoded != null &&
+          (jsonDecode(encoded)['cards'] as List).isEmpty && !newest.isCompleted) {
+        newest.complete();
+      }
+    };
+    fixture.cache.applyCategory(
+      owner: owner,
+      url: 'https://animewitcher.com/watch/private-a',
+      category: LibraryCategory.completed,
+    );
+    expect(fixture.cache.cards, isEmpty);
+    expect(fixture.cache.airingRecords, isEmpty);
+
+    await fixture.signIn('b');
+    fixture.cache.restoreLocalSnapshot();
+    expect(fixture.cache.cards, isEmpty);
+    expect(fixture.cache.airingRecords, isEmpty);
+    await fixture.signIn('a');
+    final reopened = AnimeWitcherWatchingShelfCache(fixture.account, fixture.storage);
+    addTearDown(reopened.dispose);
+    reopened.restoreLocalSnapshot();
+    expect(reopened.cards, isEmpty);
+    expect(reopened.airingRecords, isEmpty);
+    expect(reopened.hasCompleteSnapshot, isTrue);
+    await reopened.ensureSnapshot();
+    expect(fixture.firestore.requests, hasLength(1));
+    held.complete();
+    await newest.future.timeout(const Duration(seconds: 2));
+    final saved = jsonDecode(fixture.storage.getString(key)!) as Map;
+    expect(saved['cards'], isEmpty);
+    expect(saved['airing'], isEmpty);
+  });
+
+  test('persisted timing restores only its own account and membership denials clear it', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.cache.dispose);
+    await fixture.signIn('a');
+    fixture.firestore.rows['profile-a'] = ['one'];
+    fixture.firestore.rows['profile-b'] = ['two'];
+    final first = fixture.storage.shelfWrite = Completer<String>();
+    await fixture.cache.ensureSnapshot();
+    final key = await first.future.timeout(const Duration(seconds: 2));
+    final owner = fixture.account.animeLibrarySessionIdentity!;
+    final timing = _record(DateTime.now());
+    final written = fixture.storage.shelfWrite = Completer<String>();
+    fixture.cache.rememberAiring(owner, {'one': timing, 'not-member': timing});
+    expect(await written.future.timeout(const Duration(seconds: 2)), key);
+    expect(fixture.cache.airingRecords, {'one': timing});
+
+    // A different StorageService simulates an actual process restart.
+    final diskCopy = _Storage()..settings.addAll(fixture.storage.settings);
+    final restarted = AnimeWitcherWatchingShelfCache(fixture.account, diskCopy);
+    addTearDown(restarted.dispose);
+    restarted.restoreLocalSnapshot();
+    expect(restarted.cards.single.title, 'one');
+    expect(restarted.airingRecords, {'one': timing});
+    await fixture.signIn('b');
+    restarted.restoreLocalSnapshot();
+    expect(restarted.cards, isEmpty);
+    expect(restarted.airingRecords, isEmpty);
+    await fixture.signIn('a');
+    restarted.restoreLocalSnapshot();
+    expect(restarted.airingRecords, {'one': timing});
+    fixture.firestore.denyMembership = true;
+    await expectLater(restarted.readPage(), throwsA(isA<AnimeWitcherAccountException>()));
+    expect(restarted.cards, isEmpty);
+    expect(restarted.airingRecords, isEmpty);
+    expect(restarted.hasCompleteSnapshot, isFalse);
   });
 
   test('an incomplete or failed append does not become an empty success', () async {
@@ -287,3 +419,11 @@ void main() {
     expect(fixture.cache.cards.single.title, 'new-private');
   });
 }
+
+NativeUpcomingAiringRecord _record(DateTime now) => (
+  unixTime: now.add(const Duration(hours: 3)).millisecondsSinceEpoch ~/ 1000,
+  ecchi: false,
+  denied: false,
+  observedAtMs: now.millisecondsSinceEpoch,
+  expiresAtMs: now.add(const Duration(minutes: 20)).millisecondsSinceEpoch,
+);

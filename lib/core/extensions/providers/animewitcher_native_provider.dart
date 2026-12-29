@@ -8,6 +8,7 @@ import '../../account/animewitcher_character_models.dart';
 import '../../account/animewitcher_sync_ids.dart';
 import '../../domain/entity/manga.dart';
 import '../../domain/entity/multimedia_item.dart';
+import '../../domain/entity/native_upcoming_airing.dart';
 import '../../network/bounded_batch_scheduler.dart';
 import '../../network/next_airing_timeout.dart';
 import '../../network/stale_connection_retry.dart';
@@ -147,7 +148,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final bool Function() _isEcchiHidden;
   final HtmlUnescape _unescape = HtmlUnescape();
 
-  final _upcomingAiring = _UpcomingAiringCache();
+  _UpcomingAiringCache _upcomingAiring = _UpcomingAiringCache();
+  Object? _upcomingAiringScope;
+
+  /// Hydrate the last account-scoped result synchronously before Home paints.
+  /// A new session owns a new cache instance, so an old session's outstanding
+  /// reads cannot overwrite another account's timing or denial state.
+  void prepareUpcomingAiringScope(
+    Object scope,
+    Map<String, NativeUpcomingAiringRecord> saved,
+  ) {
+    if (_upcomingAiringScope != scope) {
+      _upcomingAiringScope = scope;
+      _upcomingAiring = _UpcomingAiringCache();
+    }
+    _upcomingAiring.restore(saved);
+  }
+
+  Map<String, NativeUpcomingAiringRecord>? upcomingAiringSnapshot(
+    Object scope,
+    Iterable<MultimediaItem> watching,
+  ) => _upcomingAiringScope == scope ? _upcomingAiring.snapshot(watching) : null;
 
   /// Same scheduled deadlines as Broadcast, limited to known Watching IDs;
   /// never walks the weekly catalogue or requests episode numbers.
@@ -156,7 +177,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     DateTime Function() now = DateTime.now,
     bool Function()? isDemanded,
     bool retry = false,
-  }) => _upcomingAiring.refresh(this, watching, now, isDemanded, retry);
+    VoidCallback? onBatchUpdated,
+  }) => _upcomingAiring.refresh(
+    this, watching, now, isDemanded, retry, onBatchUpdated,
+  );
 
   List<MultimediaItem> cachedUpcomingAiring(
     Iterable<MultimediaItem> watching, {
@@ -4431,6 +4455,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       page: pageNumber,
       hitsPerPage: safeLimit,
       attributes: _newsAttributes,
+      throwOnFailure: true,
     );
     final rawHits = _list(payload['hits']);
     final items = _dedupeNews(rawHits);
@@ -4559,16 +4584,23 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     bool Function(String id)? includeSection,
   }) async {
     final configured = await _fetchOfficialHomeSections();
-    final officialSections = configured
-        .where(
-          (section) =>
-              section.isMedia && (includeSection?.call(section.id) ?? true),
-        )
-        .toList(growable: false);
-    if (officialSections.isEmpty) return const <String, List<MultimediaItem>>{};
+    final skippedRows = <String>{};
+    final officialSections = <AnimeWitcherHomeSection>[];
+    for (final section in configured) {
+      if (!section.isMedia) continue;
+      if (includeSection?.call(section.id) == false) {
+        skippedRows.add(section.dataKey);
+      } else {
+        officialSections.add(section);
+      }
+    }
+    if (officialSections.isEmpty) {
+      return ProviderHomeFeed({}, skippedRows: skippedRows);
+    }
     await _refreshRemoteConstants();
     if (!_isSearchActive) return const <String, List<MultimediaItem>>{};
     var failedSections = 0;
+    final failedRows = <String>{};
     Object? firstError;
     StackTrace? firstStackTrace;
     final pages =
@@ -4585,6 +4617,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           ),
           onError: (section, error, stackTrace) {
             failedSections++;
+            failedRows.add(section.dataKey);
             firstError ??= error;
             firstStackTrace ??= stackTrace;
             if (kDebugMode) {
@@ -4614,7 +4647,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // the hero slot (home would then show that row twice).
       output[section.dataKey] = pages[i].items;
     }
-    return output;
+    return ProviderHomeFeed(
+      output,
+      failedRows: failedRows,
+      skippedRows: skippedRows,
+    );
   }
 
   @override

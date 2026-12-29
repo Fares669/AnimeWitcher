@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/domain/entity/native_upcoming_airing.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:dio/dio.dart';
@@ -20,6 +21,68 @@ MultimediaItem _item(String id, {String provider = _native}) => MultimediaItem(
 );
 
 void main() {
+  test('restored future dates paint immediately, obey filters and skip fresh network', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    var hide = true;
+    final adapter = _WireAdapter((_) => throw StateError('fresh cache must not fetch'));
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+      isEcchiHidden: () => hide,
+    );
+    source.prepareUpcomingAiringScope('account-a', {
+      'future': _saved(clock, clock.add(const Duration(hours: 2))),
+      'hidden': _saved(clock, clock.add(const Duration(hours: 3)), ecchi: true),
+      'expired': _saved(clock, clock.subtract(const Duration(seconds: 1))),
+    });
+    final items = [_item('future'), _item('hidden'), _item('expired')];
+    expect(source.cachedUpcomingAiring(items, now: clock).single.title, 'future');
+    hide = false;
+    expect(source.cachedUpcomingAiring(items, now: clock).map((item) => item.title),
+        ['future', 'hidden']);
+    await source.refreshUpcomingAiring([items.first], now: () => clock);
+    expect(adapter.requests, isEmpty);
+    expect(source.upcomingAiringSnapshot('other', items), isNull);
+    source.prepareUpcomingAiringScope('account-b', const {});
+    expect(source.cachedUpcomingAiring(items, now: clock), isEmpty);
+  });
+
+  test('stale future cache survives transient failure but denial persists across restart', () async {
+    final at = DateTime.utc(2026, 12, 29, 8);
+    final clock = at.add(const Duration(minutes: 30));
+    final deadline = clock.add(const Duration(hours: 2));
+    var status = 503;
+    final adapter = _WireAdapter((request) => request.uri.path.endsWith(':batchGet')
+      ? _wire('{"error":{}}', status: status)
+      : _wire('[{"readTime":"2026-12-29T08:30:00Z"}]'));
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(dio, SettingsRepository(MemoryStorageService()));
+    final items = [_item('future')];
+    source.prepareUpcomingAiringScope('account-a', {'future': _saved(at, deadline)});
+    expect(source.cachedUpcomingAiring(items, now: clock), hasLength(1));
+    expect(source.hasCompleteUpcomingAiring(items, now: clock), isFalse);
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock), hasLength(1));
+    status = 403;
+    await source.refreshUpcomingAiring(items, now: () => clock, retry: true);
+    expect(source.cachedUpcomingAiring(items, now: clock), isEmpty);
+    final saved = source.upcomingAiringSnapshot('account-a', items)!;
+    expect(saved['future']!.denied, isTrue);
+    expect(saved['future']!.unixTime, isNull);
+    final encoded = encodeNativeUpcomingAiring(saved['future']!);
+    final restarted = AnimeWitcherNativeProvider(dio, SettingsRepository(MemoryStorageService()));
+    restarted.prepareUpcomingAiringScope('account-a', {
+      'future': decodeNativeUpcomingAiring(jsonDecode(jsonEncode(encoded)))!,
+    });
+    expect(restarted.cachedUpcomingAiring(items, now: clock), isEmpty);
+    expect(restarted.hasCompleteUpcomingAiring(items, now: clock), isFalse);
+    final readsBefore = adapter.requests.length;
+    await restarted.refreshUpcomingAiring(items, now: () => clock);
+    expect(adapter.requests, hasLength(readsBefore), reason: 'persisted denial cooldown');
+  });
+
   test('reads only known native IDs in 30-card timing batches, caches and expires', () async {
     final dio = Dio();
     addTearDown(() => dio.close(force: true));
@@ -395,3 +458,15 @@ Map<String, dynamic> _document(String name, DateTime date) => {
     'nextEpTimeInSec': {'timestampValue': date.toIso8601String()},
   },
 };
+
+NativeUpcomingAiringRecord _saved(
+  DateTime observed,
+  DateTime deadline, {
+  bool ecchi = false,
+}) => (
+  unixTime: deadline.millisecondsSinceEpoch ~/ 1000,
+  ecchi: ecchi,
+  denied: false,
+  observedAtMs: observed.millisecondsSinceEpoch,
+  expiresAtMs: observed.add(const Duration(minutes: 20)).millisecondsSinceEpoch,
+);
