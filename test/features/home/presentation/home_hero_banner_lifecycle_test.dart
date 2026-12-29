@@ -151,9 +151,9 @@ Future<void> _readImages(WidgetTester tester, List<int> indices) async {
   fail('expected the bundled banners to decode: $indices');
 }
 
-Future<String> _frameHash(WidgetTester tester) async {
+Future<String> _frameHash(WidgetTester tester, {Finder? boundaryFinder}) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(
-    find.byKey(_boundary),
+    boundaryFinder ?? find.byKey(_boundary),
   );
   return (await tester.runAsync(() async {
     final image = await boundary.toImage(pixelRatio: 1.5);
@@ -480,8 +480,10 @@ void main() {
       );
       await tester.pump();
       await _readImages(tester, [0]);
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.pump();
+      // Let both the decoded frame and OctoImage's image transition settle
+      // before recording the stable starting state.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
       final artwork = find.byType(FallbackPosterImage);
       final clip = find.ancestor(of: artwork, matching: find.byType(ClipRect));
       final clipElement = tester.element(clip.first);
@@ -493,7 +495,34 @@ void main() {
         warmImage.image!.width.toDouble(),
         warmImage.image!.height.toDouble(),
       );
-      final initialPixelHash = await _frameHash(tester);
+      // Capture the existing slide repaint boundary as well as the complete
+      // viewport. On desktop the latter includes an automatic scrollbar with
+      // a delayed fade-out, unrelated to the Hero's scroll treatment.
+      final heroBoundary = find
+          .ancestor(of: clip.first, matching: find.byType(RepaintBoundary))
+          .first;
+      final caption = find.text(_titles[0]);
+      Offset slideLocalTop(RenderBox box) =>
+          box.localToGlobal(Offset.zero, ancestor: clipRender);
+      Offset captionTop() =>
+          slideLocalTop(tester.renderObject<RenderBox>(caption));
+      final initialArtTop = slideLocalTop(warmImage);
+      final initialArtSize = warmImage.size;
+      final initialCaptionTop = captionTop();
+      final initialCaptionSize = tester.getSize(caption);
+      final warmupPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      // Prove that the first frame is no longer time-dependent, rather than
+      // merely assuming the elapsed pump time finished the image fade.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      final initialViewportHash = await _frameHash(tester);
+      final initialPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
 
       var stackLayouts = 0;
       var clipConfigurations = 0;
@@ -568,25 +597,69 @@ void main() {
         'subtree_builds=$clipSubtreeBuilds paint_child_visits=$clipPaintVisits '
         'decoded=${decodedSize.width.toInt()}x${decodedSize.height.toInt()}',
       );
-      // Positive paint visits rule out an accidentally idle trace.
+      // Capture the immediate result before allowing the desktop scrollbar
+      // (600ms delay and 300ms fade) to disappear. Keep that full-viewport
+      // digest for diagnostics rather than treating it as part of the Hero.
+      final immediateViewportHash = await _frameHash(tester);
+      final returnedPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      final returnedArtTop = slideLocalTop(warmImage);
+      final returnedArtSize = warmImage.size;
+      final returnedCaptionTop = captionTop();
+      final returnedCaptionSize = tester.getSize(caption);
+      final returnedOffset = scroll.offset;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final returnedViewportHash = await _frameHash(tester);
+
+      // Compare these extra visual checkpoints across both revisions,
+      // outside the counted trace so image capture cannot inflate its work.
+      scroll.jumpTo(132);
+      await tester.pump(const Duration(microseconds: 16667));
+      final peakArtTop = slideLocalTop(warmImage);
+      final peakCaptionTop = captionTop();
+      final peakPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final peakViewportHash = await _frameHash(tester);
+      debugPrint(
+        'HERO_SCROLL_10S_RGBA warmup=$warmupPixelHash rest=$initialPixelHash '
+        'returned=$returnedPixelHash peak=$peakPixelHash',
+      );
+      debugPrint(
+        'HERO_SCROLL_10S_VIEWPORT_RGBA rest=$initialViewportHash '
+        'returned_immediate=$immediateViewportHash '
+        'returned_settled=$returnedViewportHash peak_settled=$peakViewportHash',
+      );
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+
+      // Positive paint visits rule out an accidentally idle trace. Validate
+      // both exact return geometry and the intended independent parallax
+      // motion of the backdrop and caption at the peak.
       expect(clipPaintVisits, greaterThan(0));
-      expect(scroll.offset, 0);
+      expect(returnedOffset, 0);
       expect(clipRender.child, same(frameStack));
       expect(
         tester.renderObject<RenderImage>(_raw(_banners[0])),
         same(warmImage),
       );
-      expect(await _frameHash(tester), initialPixelHash);
-      // Compare these extra visual checkpoints across the two revisions,
-      // outside the counted trace so image capture cannot inflate its work.
-      scroll.jumpTo(132);
-      await tester.pump(const Duration(microseconds: 16667));
-      debugPrint(
-        'HERO_SCROLL_10S_RGBA rest=$initialPixelHash '
-        'peak=${await _frameHash(tester)}',
-      );
-      scroll.jumpTo(0);
-      await tester.pump();
+      expect(returnedArtSize, initialArtSize);
+      expect(returnedCaptionSize, initialCaptionSize);
+      expect(returnedArtTop, initialArtTop);
+      expect(returnedCaptionTop, initialCaptionTop);
+      expect(peakArtTop.dx, initialArtTop.dx);
+      expect(peakArtTop.dy, closeTo(initialArtTop.dy + 132 * .1, .01));
+      expect(peakCaptionTop.dx, initialCaptionTop.dx);
+      expect(peakCaptionTop.dy, closeTo(initialCaptionTop.dy - 132 * .2, .01));
+      expect(initialPixelHash, warmupPixelHash);
+      expect(returnedPixelHash, initialPixelHash);
+      expect(returnedViewportHash, initialViewportHash);
       expect(tester.takeException(), isNull);
       // Run the exact same fixture against the pre-optimization revision,
       // where the ClipRect/Stack were reconfigured for every scroll tick.

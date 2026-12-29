@@ -31,7 +31,8 @@ flutter test test/features/home/presentation/home_hero_banner_lifecycle_test.dar
 Fixture: Arabic locale and Ocean palette, 1200 × 720 logical pixels at DPR 1,
 one slide, standard artwork quality, a synthetic 1920 × 1080 banner inserted
 into a temporary disk cache. The same decoded image must stay mounted. Settle
-image decode and fade before measurement. Repeat five 2-second round trips,
+image decode and fade before measurement, and verify two successive
+warm-up captures match. Repeat five 2-second round trips,
 from 0 to 132 logical pixels and back, with 600 pumps of 16,667 microseconds
 each. There are no network requests for banners and no carousel autoplay
 transition in this trace.
@@ -56,10 +57,20 @@ adds overhead; do not time it or convert the counters to an FPS estimate.
 The regression requires the optimized clip configuration to remain stable
 for all 600 samples and permits only small frame-stack layout bursts (under
 10% of samples) when crossing the opacity boundary. The test also checks
-positive paint activity, the same mounted render image, and the original
-pixel digest after returning to zero. The separate `HERO_SCROLL_10S_RGBA`
-log contains rest and peak pixel hashes, captured outside the counted trace
-for visual parity comparison on the same environment.
+positive paint activity, the same mounted render image, exact return
+geometry, the artwork and caption's expected independent travel at the
+peak, and the original pixel digest after returning to zero.
+
+The `HERO_SCROLL_10S_RGBA` log contains warm-up, rest, immediate-return,
+and peak hashes of the existing Hero repaint boundary. These checkpoints
+are captured outside the counted trace. Desktop Flutter adds a transient
+scrollbar to the surrounding scroll view, independent of the Hero. The
+separate `HERO_SCROLL_10S_VIEWPORT_RGBA` log preserves the full viewport's
+immediate-return hash (which can include the scrollbar), and the rest,
+return, and peak hashes after the scrollbar's fade has settled. Both the
+Hero-boundary and settled viewport return hashes must match their initial
+rest hashes. This distinguishes a real visual change in the Hero from
+temporary scroll chrome without masking a rendering regression.
 
 For actual p95 UI/raster timing, use `flutter run --profile` on the *same
 physical target* and record the equivalent warm-cache scroll using the

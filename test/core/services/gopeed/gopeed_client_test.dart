@@ -146,7 +146,7 @@ final class _FakeForegroundTaskAdapter implements ForegroundTaskAdapter {
     updateCount++;
     if (failNextUpdate) {
       failNextUpdate = false;
-      return ServiceRequestFailure(StateError('notification update failed'));
+      return ServiceRequestFailure(error: StateError('notification update failed'));
     }
     lastTitle = notificationTitle;
     lastText = notificationText;
