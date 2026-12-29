@@ -264,6 +264,32 @@ Future<void> _flush() async {
 }
 
 void main() {
+  test('Home stays usable when optional storage is not initialized', () async {
+    final source = _SteppedHomeSource('fixture.no-storage');
+    final container = ProviderContainer(overrides: [
+      activeProviderProvider.overrideWithValue(source),
+      extensionManagerProvider.overrideWith(_EmptyManager.new),
+    ]);
+    addTearDown(container.dispose);
+    final cache = container.read(homeRailCacheProvider);
+    cache.write('rail', {'title': 'optional snapshot'});
+    expect(cache.readSerialized('rail'), isNull);
+    expect(cache.read('rail', (raw) => raw), isNull);
+
+    expect(container.read(homeDataProvider), isA<HomeLoading>());
+    await _flush();
+    source.pages.single.complete({'recent': [_card('first')]});
+    await _flush();
+    final shown = container.read(homeDataProvider) as HomeSuccess;
+    expect(shown.data['recent']!.single.title, 'first');
+    final refresh = container.read(homeDataProvider.notifier).fetch();
+    expect(container.read(homeDataProvider), same(shown));
+    source.pages.last.complete({'recent': [_card('second')]});
+    await refresh;
+    expect((container.read(homeDataProvider) as HomeSuccess)
+        .data['recent']!.single.title, 'second');
+  });
+
   test('slow writes cannot restore an older Home row over a confirmed empty', () async {
     final storage = _QueuedStorage();
     final cache = HomeRailCache(storage);

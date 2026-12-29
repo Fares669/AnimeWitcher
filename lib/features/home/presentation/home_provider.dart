@@ -314,8 +314,12 @@ class HomeData extends _$HomeData {
     bool current() => ref.mounted && generation == _fetchGeneration;
     bool showsNews() => original == null || !ref.read(homeSectionPreferencesProvider).isHidden('news');
 
-    // Both side feeds have independent persisted snapshots and publish when
-    // ready (including a confirmed empty page), even while anime is pending.
+    // Paint known cached rails during refresh, but keep the historical cold
+    // catalogue gate when there is no snapshot yet. Side data that lands
+    // first joins the initial catalogue result instead of displacing its
+    // loading surface; it still has independent persistence for future boots.
+    List<NewsItem>? retrievedNews;
+    List<MangaLatestChapter>? retrievedManga;
     if (showsNews()) {
       unawaited(
         _orNull(() => activeProvider.getHomeNewsPage(limit: 10)).then((page) {
@@ -332,13 +336,14 @@ class HomeData extends _$HomeData {
               'publishedAt': item.publishedAt?.toIso8601String(),
             },
           ]);
-          final before = state;
-          final shown = before is HomeSuccess ? before : null;
-          if (news.isEmpty && (shown?.news.isEmpty ?? true)) return;
+          retrievedNews = news;
+          final shown = state;
+          if (shown is! HomeSuccess ||
+              (news.isEmpty && shown.news.isEmpty)) return;
           state = HomeSuccess(
-            shown?.data ?? const {},
+            shown.data,
             news: news,
-            latestManga: shown?.latestManga ?? const [],
+            latestManga: shown.latestManga,
           );
         }),
       );
@@ -351,12 +356,13 @@ class HomeData extends _$HomeData {
           cache.write(_chaptersKey(mangaScope), manga.isEmpty ? null : [
             for (final item in manga) {'manga': item.manga, 'chapter': item.chapter},
           ]);
-          final before = state;
-          final shown = before is HomeSuccess ? before : null;
-          if (manga.isEmpty && (shown?.latestManga.isEmpty ?? true)) return;
+          retrievedManga = manga;
+          final shown = state;
+          if (shown is! HomeSuccess ||
+              (manga.isEmpty && shown.latestManga.isEmpty)) return;
           state = HomeSuccess(
-            shown?.data ?? const {},
-            news: shown?.news ?? const [],
+            shown.data,
+            news: shown.news,
             latestManga: manga,
           );
         }),
@@ -376,8 +382,10 @@ class HomeData extends _$HomeData {
       cache.write(_snapshotKey(scope), items.isEmpty ? null : {'rows': items});
       state = HomeSuccess(
         items,
-        news: shown?.news ?? const [],
-        latestManga: _showsManga(activeProvider) ? shown?.latestManga ?? const [] : const [],
+        news: retrievedNews ?? shown?.news ?? const [],
+        latestManga: _showsManga(activeProvider)
+            ? retrievedManga ?? shown?.latestManga ?? const []
+            : const [],
       );
     } catch (e) {
       if (!current()) return;

@@ -11,7 +11,6 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/network/dio_client_provider.dart';
-import '../../../core/storage/storage_service.dart';
 import '../../../core/utils/artwork_host_fallback.dart';
 import '../../home/presentation/home_rail_cache.dart';
 
@@ -174,15 +173,14 @@ final homeMalRankingPageProvider =
           hasMore: false,
         );
       }
-      final storage = ref.read(storageServiceProvider);
+      final cache = ref.read(homeRailCacheProvider);
       // Older snapshots did not preserve the source cursor after sparse pages.
       final scope = ref.watch(homeRailScopeProvider(active));
       final key = _rankingCacheKey(ranking, scope);
       // Capture the same offline snapshot and artwork policy when the request
       // starts, but leave JSON parsing and card allocation off the online path.
-      final keptJson = _readKeptPageJson(storage, key);
+      final keptJson = cache.readSerialized(key);
       final blocksMalArtwork = malArtworkUnreachable.value;
-      final cache = ref.read(homeRailCacheProvider);
 
       try {
         var offset = 0;
@@ -259,23 +257,15 @@ final malRankingProvider =
     );
 
 ProviderMediaPage? _cachedHomeRanking(Ref ref, MalRanking ranking, String scope) {
-  final storage = ref.read(storageServiceProvider);
+  final cache = ref.read(homeRailCacheProvider);
   final key = _rankingCacheKey(ranking, scope);
-  final kept = _decodeKeptPage(_readKeptPageJson(storage, key));
+  final kept = _decodeKeptPage(cache.readSerialized(key));
   if (kept == null ||
       (malArtworkUnreachable.value &&
           kept.items.any((item) => isMalArtworkUrl(item.posterUrl)))) {
     return null;
   }
   return kept;
-}
-
-String? _readKeptPageJson(StorageService storage, String key) {
-  try {
-    return storage.getString(key);
-  } catch (_) {
-    return null;
-  }
 }
 
 ProviderMediaPage? _decodeKeptPage(String? raw) {

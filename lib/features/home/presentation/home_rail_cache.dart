@@ -9,9 +9,15 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/storage/storage_service.dart';
 
-final homeRailCacheProvider = Provider<HomeRailCache>(
-  (ref) => HomeRailCache(ref.watch(storageServiceProvider)),
-);
+final homeRailCacheProvider = Provider<HomeRailCache>((ref) {
+  try {
+    return HomeRailCache(ref.watch(storageServiceProvider));
+  } catch (_) {
+    // Snapshot persistence is optional; a catalogue provider can still serve
+    // Home before storage is attached (or when initialization has failed).
+    return HomeRailCache(null);
+  }
+});
 
 /// These are public catalogue shelves, not account-owned history. Partition
 /// native snapshots by the active discovery policy as well as by source.
@@ -36,14 +42,22 @@ List<MultimediaItem> readHomeCards(Object? value) => [
 class HomeRailCache {
   HomeRailCache(this._storage);
 
-  final StorageService _storage;
+  final StorageService? _storage;
   final _pending = <String, (String?, Future<void>)>{};
+
+  String? readSerialized(String key) {
+    try {
+      return _pending.containsKey(key)
+          ? _pending[key]!.$1
+          : _storage?.getString(key);
+    } catch (_) {
+      return null;
+    }
+  }
 
   T? read<T>(String key, T? Function(Object? json) decode) {
     try {
-      final raw = _pending.containsKey(key)
-          ? _pending[key]!.$1
-          : _storage.getString(key);
+      final raw = readSerialized(key);
       if (raw != null && raw.isNotEmpty) return decode(jsonDecode(raw));
     } catch (_) {
       // Malformed or unavailable storage only costs the warm paint.
@@ -52,18 +66,20 @@ class HomeRailCache {
   }
 
   void write(String key, Object? snapshot) {
+    final storage = _storage;
+    if (storage == null) return;
     try {
       final encoded = snapshot == null ? null : jsonEncode(snapshot);
       final queued = _pending[key];
       if (queued != null && queued.$1 == encoded) return;
       Future<void> persist() async {
         try {
-          if (_storage.getString(key) == encoded) return;
+          if (storage.getString(key) == encoded) return;
         } catch (_) {
           // Replace a malformed old value.
         }
         try {
-          await _storage.setString(key, encoded);
+          await storage.setString(key, encoded);
         } catch (_) {
           // A storage failure must not prevent live data from being painted.
         }
