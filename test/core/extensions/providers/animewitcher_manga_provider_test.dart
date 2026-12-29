@@ -403,8 +403,7 @@ void main() {
           }}),
           jsonEncode({'found': _mangaDocument()}),
           '{"found":',
-        ].join('
-'),
+        ].join('\n'),
       ));
     }));
     final provider = _provider(dio);
