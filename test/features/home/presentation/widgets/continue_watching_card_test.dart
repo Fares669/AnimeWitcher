@@ -718,15 +718,18 @@ void main() {
 
       expect(find.text('عرض التفاصيل'), findsOneWidget);
       expect(find.text('حذف من أكمل المشاهدة'), findsOneWidget);
-      expect(find.text('إلغاء'), findsOneWidget);
+      expect(find.text('فتح الحلقة'), findsOneWidget);
+      final close = find.byTooltip('إلغاء');
+      expect(close.hitTestable(), findsOneWidget);
       await tester.runAsync(
         () => _writeShot(tester, 'cw_longpress_menu_above_nav.png'),
       );
 
-      await tester.tap(find.text('إلغاء'));
+      await tester.tap(close);
       await tester.pumpAndSettle();
 
-      expect(find.text('إلغاء'), findsNothing);
+      expect(close, findsNothing);
+      expect(find.text('حذف من أكمل المشاهدة'), findsNothing);
       expect(taskbarTaps, 0);
     },
   );
@@ -753,9 +756,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('حذف من أكمل المشاهدة'));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
+    // Deletion has a bounded shrink followed by a barrier fade. Advancing
+    // one huge frame starts, rather than necessarily finishes, the latter.
+    await tester.pumpAndSettle();
 
     expect(continueWatching.removed, <String>[history.item.url]);
     expect(find.text('حذف من أكمل المشاهدة'), findsNothing);
+    expect(find.byKey(const ValueKey('card-flight-preview-morph')), findsNothing);
   });
 }

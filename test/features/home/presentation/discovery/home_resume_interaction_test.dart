@@ -527,12 +527,23 @@ void main() {
       final h = _Rail([_history()]);
       await h.start(t);
       await h.removing(t);
-      await t.tapAt(t.getCenter(_firstCard));
+      final preview = find.byKey(const ValueKey('continue-watching-preview'));
+      // While saving, neither outside taps nor system Back nor playback
+      // actions can dismiss the lock and race a competing resume.
+      await t.tapAt(const Offset(2, 2));
+      await _pump(t);
+      expect(preview, findsOneWidget);
+      await Navigator.of(t.element(preview)).maybePop();
+      await _pump(t);
+      expect(preview, findsOneWidget);
+      await t.tapAt(t.getCenter(find.text('فتح الحلقة')));
       await _pump(t);
       expect(h.launcher.plays, isEmpty);
       h.queue.removal!.completeError(StateError('synthetic rejection'));
       await _pump(t);
       expect(h.alerts.errors, hasLength(1));
+      expect(preview, findsNothing);
+      expect(_firstCard.hitTestable(), findsOneWidget);
       await t.tap(_firstCard);
       await _pump(t);
       expect(h.launcher.plays.single.lastEpisodeUrl, '/episodes/12');

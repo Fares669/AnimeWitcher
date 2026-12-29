@@ -381,6 +381,22 @@ void main() {
   Finder option(String title) => find.descendant(
     of: preview, matching: find.text(title),
   );
+  // The second RTL rail card is intentionally partially visible. Its
+  // geometric center can be outside the viewport even before opening the
+  // preview. Test its real painted/hittable part, not the offscreen center.
+  void expectReturnedCard(WidgetTester t, String title) {
+    final face = _face(title);
+    expect(face, findsOneWidget);
+    expect(t.renderObject<RenderOpacity>(face).opacity, 1);
+    final bounds = t.getRect(face);
+    final visible = bounds.intersect(Offset.zero & _phone);
+    expect(visible.isEmpty, isFalse);
+    final at = Alignment(
+      (visible.center.dx - bounds.center.dx) / (bounds.width / 2),
+      (visible.center.dy - bounds.center.dy) / (bounds.height / 2),
+    );
+    expect(face.hitTestable(at: at), findsOneWidget);
+  }
   Future<void> holdResume(WidgetTester t, String title) async {
     final slot = t.getRect(_face(title)).intersect(Offset.zero & _phone);
     await t.longPressAt(slot.center);
@@ -416,7 +432,14 @@ void main() {
       expect(_clip(t), isNotNull);
       expect(preview, findsNothing);
       await t.pumpAndSettle();
-      expect(_face(_title).hitTestable(), findsOneWidget);
+      expectReturnedCard(t, _title);
+      // Exercise the gesture itself again, rather than only checking whether
+      // the returning widget exists. This catches retained route locks.
+      await holdResume(t, _title);
+      await t.tap(find.byTooltip('إلغاء'));
+      await t.pumpAndSettle();
+      expect(preview, findsNothing);
+      expectReturnedCard(t, _title);
       expect(t.takeException(), isNull);
     });
   }
@@ -430,8 +453,14 @@ void main() {
     await t.tapAt(Offset(10, (bottom + _phone.height) / 2));
     await t.pumpAndSettle();
     expect(preview, findsNothing);
-    expect(_face(_title).hitTestable(), findsOneWidget);
+    expectReturnedCard(t, _title);
     expect(haptics, [mediumLongPressImpact]);
+    await holdResume(t, _title);
+    await t.tap(find.byTooltip('إلغاء'));
+    await t.pumpAndSettle();
+    expect(preview, findsNothing);
+    expectReturnedCard(t, _title);
+    expect(haptics, [mediumLongPressImpact, mediumLongPressImpact]);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 
   testWidgets('Continue Watching removal holds the face until save, then shrinks it without returning to a deleted card', (t) async {

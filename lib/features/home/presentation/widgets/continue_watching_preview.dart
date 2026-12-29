@@ -93,7 +93,9 @@ class _ContinueWatchingPreviewState
   late final ResumeHistoryOwner _owner;
   late final Set<LogicalKeyboardKey> _openingKeys;
   bool _busy = false;
+  bool _removing = false;
   bool _removed = false;
+  bool _removalFaceGone = false;
 
   @override
   void initState() {
@@ -119,6 +121,10 @@ class _ContinueWatchingPreviewState
 
   void _close() {
     if (_canClose) Navigator.of(context).pop();
+  }
+
+  void _dismiss() {
+    if (!_removing) _close();
   }
 
   void _open(ContinueWatchingPreviewAction action) {
@@ -167,7 +173,10 @@ class _ContinueWatchingPreviewState
     final duration = MediaQuery.disableAnimationsOf(context)
         ? Duration.zero
         : _removeDuration;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _removing = true;
+    });
     try {
       // Same queue-only deletion as the old menu. Animate the enlarged
       // card away only after that existing action succeeds.
@@ -178,6 +187,12 @@ class _ContinueWatchingPreviewState
       }
       setState(() => _removed = true);
       if (duration != Duration.zero) await Future<void>.delayed(duration);
+      if (!_canClose) return;
+      // The removal animation already erased the card. Unmount its flight
+      // target before closing, so the preview route cannot repaint a deleted
+      // face on its reverse flight. Keep the barrier/blur for its usual fade.
+      setState(() => _removalFaceGone = true);
+      await WidgetsBinding.instance.endOfFrame;
       if (!_canClose) return;
       if (_owner.current) {
         notifications.showSuccess(appText(context,
@@ -193,10 +208,10 @@ class _ContinueWatchingPreviewState
           english: 'Could not remove from $queue. Try again.',
           arabic: 'تعذّر الحذف من $queue. حاول مجددًا.',
         ));
-        setState(() => _busy = false);
-      } else {
-        _close();
       }
+      // No successful persistence: return to the still-existing card.
+      // This also releases the pending-removal navigation lock for retry.
+      _close();
     }
   }
 
@@ -213,7 +228,7 @@ class _ContinueWatchingPreviewState
     final isMovie = widget.history.item.contentType ==
         MultimediaContentType.movie;
     final motion = !MediaQuery.disableAnimationsOf(context);
-    return Stack(
+    final panel = Stack(
       fit: StackFit.expand,
       children: [
         if (blur)
@@ -236,7 +251,7 @@ class _ContinueWatchingPreviewState
               ),
             ),
           ),
-        SafeArea(
+        if (!_removalFaceGone) SafeArea(
           child: LayoutBuilder(
             builder: (context, bounds) {
               final wide = bounds.maxWidth >= 720;
@@ -302,11 +317,11 @@ class _ContinueWatchingPreviewState
                                         title: widget.title,
                                         width: width,
                                         height: artHeight,
-                                        onClose: _close,
+                                        onClose: _dismiss,
                                       ),
                                     ),
                                     GestureDetector(
-                                      onTap: _close,
+                                      onTap: _dismiss,
                                       excludeFromSemantics: true,
                                       behavior: HitTestBehavior.opaque,
                                       child: const SizedBox(height: _actionGap),
@@ -381,6 +396,13 @@ class _ContinueWatchingPreviewState
           ),
         ),
       ],
+    );
+    // Pointer, keyboard and system Back must all wait for the queue-only
+    // persistence result. Other navigation (such as leaving the app) still
+    // retires the route through its owner guard.
+    return PopScope<ContinueWatchingPreviewAction>(
+      canPop: !_removing,
+      child: panel,
     );
   }
 }
