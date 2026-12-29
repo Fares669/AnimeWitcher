@@ -13,6 +13,18 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/memory_storage_service.dart';
 
 class _Storage extends MemoryStorageService {
+  Completer<String>? shelfWrite;
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    await super.setString(key, value);
+    final observer = shelfWrite;
+    if (observer != null && !observer.isCompleted &&
+        key.startsWith('native_watching_shelf_v1:') && value != null) {
+      observer.complete(key);
+    }
+  }
+
   @override
   bool isHighQualityPostersEnabled() => false;
 
@@ -161,14 +173,24 @@ void main() {
     final fixture = _Fixture();
     addTearDown(fixture.cache.dispose);
     await fixture.signIn('a');
-    final scope = base64Url.encode(utf8.encode(jsonEncode(['uid-a','profile-a'])));
-    await fixture.storage.setString('native_watching_shelf_v1:$scope', jsonEncode({
+    final scope = base64Url.encode(utf8.encode(jsonEncode([
+      fixture.account.accountUid, fixture.account.snapshot.profile?.documentId,
+    ])));
+    final key = 'native_watching_shelf_v1:$scope';
+    await fixture.storage.setString(key, jsonEncode({
       'hasSnapshot': true, 'complete': true, 'truncated': false, 'cards': [],
     }));
+    final persisted = fixture.storage.shelfWrite = Completer<String>();
     fixture.firestore.rows['profile-a'] = ['recovered'];
     await fixture.cache.ensureSnapshot();
     expect(fixture.cache.cards.single.title, 'recovered');
     expect(fixture.cache.hasCompleteSnapshot, isTrue);
+    // The cache persists asynchronously so Home can paint immediately. Await
+    // the observed write, not an arbitrary delay, before simulating a restart.
+    expect(await persisted.future.timeout(const Duration(seconds: 2)), key);
+    final saved = jsonDecode(fixture.storage.getString(key)!) as Map;
+    expect(saved['schema'], 2);
+    expect(saved['complete'], isTrue);
     final reopened = AnimeWitcherWatchingShelfCache(fixture.account, fixture.storage);
     addTearDown(reopened.dispose);
     await reopened.ensureSnapshot();

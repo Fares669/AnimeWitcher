@@ -235,6 +235,66 @@ void main() {
   });
 
 
+  test('scoped embedded stream denial invalidates denied ID without fallback', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final deadline = clock.add(const Duration(hours: 2));
+    final adapter = _WireAdapter((request) {
+      expect(request.uri.path, endsWith(':batchGet'));
+      final names = List<String>.from(request.data['documents'] as List);
+      return _wire([
+        {'found': _document(names.first, deadline)},
+        {'found': _document(names[1], deadline)},
+        {
+          'name': names[1],
+          'error': {'code': 403, 'status': 'PERMISSION_DENIED'},
+        },
+        {'found': _document(names.last, deadline)},
+      ].map(jsonEncode).join('\n'));
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+      algoliaSearchApiKey: 'fixture-key',
+    );
+    final items = [_item('a'), _item('denied'), _item('z')];
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock).map((item) => item.title),
+        ['a', 'z']);
+    expect(source.hasCompleteUpcomingAiring(items, now: clock), isFalse);
+    expect(adapter.requests, hasLength(1));
+  });
+
+  test('unscoped embedded query denial discards query rows but preserves earlier batch rows', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final deadline = clock.add(const Duration(hours: 2));
+    final adapter = _WireAdapter((request) {
+      if (request.uri.path.endsWith(':batchGet')) {
+        final names = List<String>.from(request.data['documents'] as List);
+        return _wire(jsonEncode([{'found': _document(names.first, deadline)}]));
+      }
+      expect(request.uri.path, endsWith(':runQuery'));
+      final query = request.data['structuredQuery'] as Map;
+      final refs = query['where']['fieldFilter']['value']['arrayValue']['values'] as List;
+      expect(refs, hasLength(2));
+      return _wire([
+        {'document': _document(refs.first['referenceValue'] as String, deadline)},
+        {'error': {'code': 401, 'status': 'UNAUTHENTICATED'}},
+      ].map(jsonEncode).join('\n'));
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+      algoliaSearchApiKey: 'fixture-key',
+    );
+    final items = [_item('a'), _item('denied'), _item('unreturned')];
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock).single.title, 'a');
+    expect(source.hasCompleteUpcomingAiring(items, now: clock), isFalse);
+    expect(adapter.requests, hasLength(2));
+  });
+
   test('missing date can use the original series index, filtered to exact IDs', () async {
     final clock = DateTime.utc(2026, 12, 29, 8);
     final deadline = clock.add(const Duration(hours: 2));
