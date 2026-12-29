@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -34,6 +35,7 @@ import 'package:animewitcher/features/settings/presentation/general_settings_pro
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:dio/dio.dart';
@@ -42,8 +44,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -612,26 +612,31 @@ void main() {
         '/banner.png': await _image(0, banner: true),
         for (var n = 0; n < 5; n++) '/$n.png': await _image(n),
       };
-      await http.runWithClient(
-        () async {
-          for (final name in bytes.keys) {
-            await posterCacheManager.getSingleFile('$_art$name');
-          }
-        },
-        () => MockClient(
-          (req) async => http.Response.bytes(
-            bytes[req.url.path]!,
-            200,
-            headers: const {
-              'content-type': 'image/png',
-              'cache-control': 'max-age=3600',
-            },
-          ),
-        ),
-      );
+      // Match the Details/Profile captures: place real fixture bytes in
+      // the same local cache the card uses, without HTTP or test-zone IO.
+      await posterCacheManager.config.repo.open();
+      await posterCacheManager.config.repo.close();
+      await posterCacheManager.config.fileSystem.createFile('initialization');
+      for (final entry in bytes.entries) {
+        final url = '$_art${entry.key}';
+        await posterCacheManager.putFile(
+          url,
+          Uint8List.fromList(entry.value),
+          fileExtension: 'png',
+          maxAge: const Duration(hours: 1),
+        );
+        final cached = await posterCacheManager.getFileFromCache(url);
+        expect(await cached?.file.exists(), isTrue);
+      }
     }
   });
   tearDownAll(() async {
+    if (debugShotDirectory() != null || _upcomingShots?.isNotEmpty == true) {
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+      await posterCacheManager.dispose();
+    }
     PathProviderPlatform.instance = paths;
     await cache.delete(recursive: true);
   });
@@ -738,26 +743,26 @@ void main() {
 
     final output = _upcomingShots;
     if (output != null && output.isNotEmpty) {
-      for (var n = 0; n < 120; n++) {
-        if (inside(find.byElementPredicate(
-          (element) => element.widget is RawImage &&
-              (element.widget as RawImage).image != null,
-        )).evaluate().length >= 3) {
+      final decoded = inside(find.byElementPredicate((element) {
+        final widget = element.widget;
+        return widget is RawImage &&
+            widget.image != null &&
+            (element.findAncestorWidgetOfExactType<FallbackPosterImage>()
+                ?.imageUrl.startsWith(_art) ?? false);
+      }));
+      for (var n = 0; n < 160; n++) {
+        if (decoded.evaluate().length >= 3 &&
+            imageCache.pendingImageCount == 0) {
           break;
         }
         await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
-        await tester.pump(const Duration(milliseconds: 20));
+        await tester.pump(const Duration(milliseconds: 25));
       }
-      expect(
-        inside(find.byElementPredicate(
-          (element) => element.widget is RawImage &&
-              (element.widget as RawImage).image != null,
-        )).evaluate().length,
-        greaterThanOrEqualTo(3),
-      );
+      expect(decoded.evaluate().length, greaterThanOrEqualTo(3));
       await _pumpHomeFrames(tester, frames: 22);
+      expect(decoded.evaluate().length, greaterThanOrEqualTo(3));
       await tester.runAsync(() async {
         final dir = Directory(output)..createSync(recursive: true);
         final boundary = tester.renderObject<RenderRepaintBoundary>(
