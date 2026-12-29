@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/home/presentation/home_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../../support/memory_storage_service.dart';
 
 final class _LatestMangaFailsProvider extends AnimeWitcherProvider {
   @override
@@ -207,6 +211,46 @@ void main() {
       expect(provider.mangaCalls, 1);
     },
   );
+
+  test('revealing Home Manga restores its existing snapshot before refreshing', () async {
+    final provider = _SlowMangaProvider();
+    final storage = MemoryStorageService();
+    final cached = _mangaPage('Cached chapter').items.single;
+    await storage.setString(
+      'home_chapters_snapshot_v1:${provider.packageName}',
+      jsonEncode([{'manga': cached.manga, 'chapter': cached.chapter}]),
+    );
+    final container = ProviderContainer(overrides: [
+      activeProviderProvider.overrideWithValue(provider),
+      extensionManagerProvider.overrideWith(() => _Manager(provider, provider)),
+      mangaHasOwnTabProvider.overrideWith(
+        (ref) => ref.watch(_separateMangaTabProvider),
+      ),
+      storageServiceProvider.overrideWithValue(storage),
+    ]);
+    addTearDown(container.dispose);
+    container.read(homeDataProvider);
+    await _flush();
+    HomeSuccess shown() => container.read(homeDataProvider) as HomeSuccess;
+    expect(shown().latestManga, isEmpty);
+    expect(provider.mangaCalls, 0);
+
+    final tab = container.read(_separateMangaTabProvider.notifier);
+    tab.setVisible(false);
+    await _flush();
+    expect(provider.mangaCalls, 1);
+    expect(shown().latestManga.single.manga.title, 'Cached chapter');
+
+    tab.setVisible(true);
+    await _flush();
+    expect(shown().latestManga, isEmpty);
+    provider.manga.complete(_mangaPage('Result after hiding'));
+    await _flush();
+    expect(shown().latestManga, isEmpty);
+    expect(provider.mangaCalls, 1);
+    expect(storage.getString('home_chapters_snapshot_v1:${provider.packageName}'),
+        contains('Cached chapter'));
+  });
 
   test(
     'manga arriving before anime home is included in its final state',

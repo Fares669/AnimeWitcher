@@ -101,21 +101,37 @@ class HomeData extends _$HomeData {
       }
     });
 
-    ref.listen<bool>(mangaHasOwnTabProvider, (previous, ownTab) {
-      if (previous == ownTab ||
-          originalHomeSource(ref.read(activeProviderProvider)) != null)
-        return;
-      if (ownTab) {
-        _mangaScope = null;
-        final current = state;
-        if (current is HomeSuccess && current.latestManga.isNotEmpty) {
-          state = HomeSuccess(current.data, news: current.news);
+    // HomeData outlives the route. Observe this one layout setting even
+    // while Home itself has no active widget subscription (e.g. Settings is
+    // open). A paused provider listener can otherwise miss the moment when
+    // the separate Manga tab disappears and Home needs the chapter rail.
+    final mangaTabSubscription = ref.container.listen<bool>(
+      mangaHasOwnTabProvider,
+      (previous, ownTab) {
+        if (!ref.mounted || previous == ownTab ||
+            originalHomeSource(ref.read(activeProviderProvider)) != null) {
+          return;
         }
-      } else if (ref.read(activeProviderProvider) != null) {
-        // Settings can reveal the rail without leaving the loaded Home page.
-        unawaited(fetch(keepCurrent: true));
-      }
-    });
+        if (ownTab) {
+          _mangaScope = null;
+          final current = state;
+          if (current is HomeSuccess && current.latestManga.isNotEmpty) {
+            state = HomeSuccess(current.data, news: current.news);
+          }
+        } else {
+          // Read the settled setting rather than selecting a Manga source
+          // inside the notification that is changing that setting.
+          scheduleMicrotask(() {
+            if (!ref.mounted || ref.read(mangaHasOwnTabProvider) ||
+                ref.read(activeProviderProvider) == null) {
+              return;
+            }
+            unawaited(fetch(keepCurrent: true));
+          });
+        }
+      },
+    );
+    ref.onDispose(mangaTabSubscription.close);
 
     final activeProvider = ref.read(activeProviderProvider);
     if (activeProvider == null) {
