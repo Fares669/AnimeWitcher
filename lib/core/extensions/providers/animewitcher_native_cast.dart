@@ -165,21 +165,19 @@ class _AnimeWitcherCastCache {
           if (key.limit case final limit?) 'limit': limit,
         },
       },
-      options: provider._jsonOptions(),
+      options: provider._firestoreStreamOptions(),
     );
-    final raw = provider._decodeData(response.data);
     final status = response.statusCode ?? 0;
-    if (status < 200 || status >= 300 || raw is! List) {
+    if (status < 200 || status >= 300) {
       throw StateError('AnimeWitcher character reference query failed.');
     }
     final ids = <String>{};
     final prefix = '${provider._firestoreDocumentName(collection)}/';
-    for (final item in raw) {
-      final row = provider._map(item);
-      if (row['error'] != null) {
+    for (final row in provider._firestoreStreamRows(response.data)) {
+      if (provider._isFirestoreErrorRow(row)) {
         throw StateError('AnimeWitcher character reference query failed.');
       }
-      final document = provider._map(row['document']);
+      final document = provider._readHitMap(row['document']);
       if (document.isEmpty) {
         // Firestore returns metadata-only readTime rows for an empty result.
         if (row.containsKey('readTime') || row.containsKey('skippedResults')) {
@@ -226,11 +224,28 @@ class _AnimeWitcherCastCache {
     );
   }
 
-  /// A batch permission/protocol rejection doesn't authorize new endpoints
-  /// or credentials. The existing one-character public GET is the only
-  /// fallback. Timeouts/network failures remain failures, not empty lists.
-  static bool _batchUnavailable(int? status) =>
-      const {400, 403, 404, 405, 501}.contains(status);
+  /// Retain the existing public GET compatibility path for an unsupported
+  /// method, not for permission, network, or invalid request errors.
+  static bool _batchUnavailable(
+    AnimeWitcherNativeProvider provider,
+    Response<dynamic>? response,
+  ) {
+    if (!const {405, 501}.contains(response?.statusCode)) return false;
+    final data = response?.data;
+    if (data == null || data == '') return true;
+    try {
+      return !provider._firestoreStreamRows(data).any((row) {
+        final error = provider._readHitMap(row['error']);
+        final code = int.tryParse('${error['code'] ?? row['code']}');
+        final label = error['status'] ?? row['status'] ?? row['error'];
+        return const {401, 403, 7, 16}.contains(code) ||
+            label == 'PERMISSION_DENIED' ||
+            label == 'UNAUTHENTICATED';
+      });
+    } on FormatException {
+      return false;
+    }
+  }
 
   Future<Map<String, _CastSummary?>> _fetchSummaries(
     AnimeWitcherNativeProvider provider,
@@ -259,58 +274,33 @@ class _AnimeWitcherCastCache {
             ],
           },
         },
-        options: provider._jsonOptions(),
+        options: provider._firestoreStreamOptions(),
       );
     } on DioException catch (error) {
-      if (_batchUnavailable(error.response?.statusCode)) {
+      if (_batchUnavailable(provider, error.response)) {
         return _fallbackSummaries(provider, ids);
       }
       rethrow;
     }
     final status = response.statusCode ?? 0;
-    if (_batchUnavailable(status)) return _fallbackSummaries(provider, ids);
+    if (_batchUnavailable(provider, response)) {
+      return _fallbackSummaries(provider, ids);
+    }
     if (status < 200 || status >= 300) {
       throw StateError('AnimeWitcher character batch failed.');
     }
-    final raw = provider._decodeData(response.data);
-    if (raw is! List) {
-      throw const FormatException('Invalid AnimeWitcher character batch');
-    }
-    final output = <String, _CastSummary?>{};
-    for (final item in raw) {
-      final row = provider._map(item);
-      if (row['error'] != null) {
-        final error = provider._map(row['error']);
-        if (_batchUnavailable(int.tryParse('${error['code']}'))) {
-          return _fallbackSummaries(provider, ids);
-        }
-        throw StateError('AnimeWitcher character batch failed.');
-      }
-      final found = provider._map(row['found']);
-      final missing = row['missing'];
-      if (found.isEmpty && missing == null && row.containsKey('readTime')) {
-        continue;
-      }
-      if (found.isNotEmpty && missing != null) {
-        throw const FormatException('Ambiguous AnimeWitcher character batch');
-      }
-      final id = expected[found.isNotEmpty ? found['name'] : missing];
-      if (id == null || output.containsKey(id)) {
-        throw const FormatException('Unexpected AnimeWitcher character batch');
-      }
-      if (found.containsKey('fields') && found['fields'] is! Map) {
-        throw const FormatException('Invalid AnimeWitcher character fields');
-      }
-      output[id] = found.isEmpty
-          ? null
-          : _parseSummary(provider, provider._firestoreFields(found['fields']));
-    }
+    final fieldsById = provider._firestoreBatchFields(response.data, expected);
     // A missing row must be explicit. Incomplete/invalid server responses
     // must never become negative cache entries.
-    if (output.length != expected.length) {
+    if (fieldsById.length != expected.length) {
       throw const FormatException('Incomplete AnimeWitcher character batch');
     }
-    return output;
+    return {
+      for (final entry in fieldsById.entries)
+        entry.key: entry.value == null
+            ? null
+            : _parseSummary(provider, entry.value!),
+    };
   }
 
   Future<Map<String, _CastSummary?>> _fallbackSummaries(

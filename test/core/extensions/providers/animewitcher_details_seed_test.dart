@@ -8,6 +8,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'firestore_wire_fixture.dart';
+
 const _prefix =
     'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/';
 const _native = 'com.fares669.animewitcher.native';
@@ -143,6 +145,37 @@ class _Fixture {
 }
 
 void main() {
+  test('NDJSON seeds warm visible metadata and cache only confirmed misses', () async {
+    final adapter = FirestoreWireAdapter((request) {
+      expect(request.path, endsWith(':batchGet'));
+      expect(request.data['documents'], ['${_prefix}ready', '${_prefix}gone']);
+      return firestoreNdjson([
+        {'missing': '${_prefix}gone'},
+        {
+          'found': {
+            'name': '${_prefix}ready',
+            'fields': FirestoreValueCodec.encodeFields(_fields('ready')),
+          },
+        },
+        {'readTime': '2026-12-29T20:00:00Z'},
+      ]);
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(
+      dio,
+      SettingsRepository(_Storage()),
+    );
+    final cards = [_item('ready'), _item('gone')];
+    await provider.prefetchDetailsSeeds(cards);
+    final ready = provider.cachedDetailsSeed(cards.first);
+    expect(ready?.description, 'A & B');
+    expect(ready?.bannerUrl, 'https://art.invalid/banner-ready.jpg');
+    expect(provider.cachedDetailsSeed(cards.last), isNull);
+    await provider.prefetchDetailsSeeds(cards);
+    expect(adapter.requests, hasLength(1));
+  });
+
   test('cold metadata warms up to 30 ids in one masked request and reuses it', () async {
     final f = _Fixture();
     final cards = List.generate(30, (i) => _item('show-$i'));

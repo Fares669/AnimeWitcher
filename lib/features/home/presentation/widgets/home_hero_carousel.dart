@@ -403,7 +403,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         onVisibilityChanged: (info) {
           final visible = info.visibleFraction > 0.1;
           if (visible != _isVisibleOnScreen && mounted) {
-            setState(() => _isVisibleOnScreen = visible);
+            // Visibility changes the clock, not the carousel's widget tree.
+            _isVisibleOnScreen = visible;
             _syncAutoplay();
           }
         },
@@ -938,61 +939,63 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     // Keep an 8dp gap beside each desktop navigation target.
     final captionInset = isDesktop && widget.movies.length > 1 ? 64.0 : 24.0;
 
-    Widget placeLayers(double scrollOffset) {
-      final parallaxOffset = scrollOffset * 0.1;
-      final contentOffset = -scrollOffset * 0.2;
-      final opacity = parallax
-          ? (1.0 - (scrollOffset / (height * 0.5))).clamp(0.0, 1.0)
-          : 1.0;
-      // Painting opacity zero alone still permits both taps and descendant
-      // focus. Keep the mounted logo/text while removing the dormant actions.
-      final hidden = opacity <= 0;
-      final visibleContent = opacity >= 0.999
-          ? content
-          : Opacity(opacity: opacity, child: content);
-      final interactiveContent = parallax
-          ? ExcludeFocus(
-              excluding: hidden,
-              child: IgnorePointer(ignoring: hidden, child: visibleContent),
-            )
-          : visibleContent;
-      return ClipRect(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              top: -bleed + parallaxOffset,
-              bottom: -bleed - parallaxOffset,
-              left: 0,
-              right: 0,
-              child: artwork,
-            ),
-            Positioned(
-              top: -bleed + parallaxOffset,
-              bottom: -bleed - parallaxOffset,
-              left: 0,
-              right: 0,
-              child: gradient,
-            ),
-            feather,
-            Positioned(
-              left: safe.left + captionInset,
-              right: safe.right + captionInset,
-              bottom: 48,
-              child: Transform.translate(
-                offset: Offset(0, contentOffset),
-                child: interactiveContent,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (!parallax) return placeLayers(0);
-    return ValueListenableBuilder<double>(
-      valueListenable: _scrollOffset,
-      builder: (context, scrollOffset, _) => placeLayers(scrollOffset),
+    final backdrop = Stack(fit: StackFit.expand, children: [artwork, gradient]);
+    // The two opposing inset changes used to relayout the stack at every
+    // scroll tick without resizing the backdrop. Keep the same bleed and
+    // translate it in paint instead. The feather remains fixed to the frame.
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            top: -bleed,
+            bottom: -bleed,
+            left: 0,
+            right: 0,
+            child: parallax
+                ? ValueListenableBuilder<double>(
+                    valueListenable: _scrollOffset,
+                    child: backdrop,
+                    builder: (context, scrollOffset, child) =>
+                        Transform.translate(
+                          offset: Offset(0, scrollOffset * 0.1),
+                          child: child,
+                        ),
+                  )
+                : backdrop,
+          ),
+          feather,
+          Positioned(
+            left: safe.left + captionInset,
+            right: safe.right + captionInset,
+            bottom: 48,
+            child: parallax
+                ? ValueListenableBuilder<double>(
+                    valueListenable: _scrollOffset,
+                    child: content,
+                    builder: (context, scrollOffset, child) {
+                      final opacity = (1.0 - (scrollOffset / (height * 0.5)))
+                          .clamp(0.0, 1.0);
+                      // A zero-opacity caption must not accept taps or focus.
+                      final hidden = opacity <= 0;
+                      return Transform.translate(
+                        offset: Offset(0, -scrollOffset * 0.2),
+                        child: ExcludeFocus(
+                          excluding: hidden,
+                          child: IgnorePointer(
+                            ignoring: hidden,
+                            child: opacity >= 0.999
+                                ? child
+                                : Opacity(opacity: opacity, child: child),
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                : content,
+          ),
+        ],
+      ),
     );
   }
 

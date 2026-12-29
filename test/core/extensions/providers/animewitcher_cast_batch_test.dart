@@ -10,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'firestore_wire_fixture.dart';
+
 const _url = 'https://animewitcher.com/watch/example';
 const _prefix =
     'projects/animewitcher-1c66d/databases/(default)/documents/';
@@ -67,8 +69,8 @@ class _CastFixture {
         } else if (path.endsWith(':batchGet')) {
           final names = (request.data['documents'] as List).cast<String>();
           if (unsupportedBatch) {
-            status = 403;
-            result = {'error': {'code': 403}};
+            status = 405;
+            result = {'error': {'code': 405}};
           } else if (batchError) {
             status = 503;
             result = {'error': {'code': 503}};
@@ -154,6 +156,70 @@ List<String?> _actorIds(List<Actor> actors) => [
 ];
 
 void main() {
+  test('streamed cast rows cache checked relations and summaries without fan-out', () async {
+    final adapter = FirestoreWireAdapter((request) {
+      if (request.path.endsWith(':runQuery')) {
+        final query = request.data['structuredQuery'] as Map;
+        final role = query['where']['fieldFilter']['value']['stringValue'];
+        return firestoreNdjson([
+          if (role == 'Main')
+            for (final id in ['m000', 'm001'])
+              {'document': {'name': '${_prefix}anime_list/example/characters/$id'}},
+          {'readTime': '2026-12-29T20:00:00Z'},
+        ]);
+      }
+      expect(request.path, endsWith(':batchGet'));
+      expect(
+        request.data['documents'],
+        ['${_prefix}characters_list/m000', '${_prefix}characters_list/m001'],
+      );
+      return firestoreNdjson([
+        {'missing': '${_prefix}characters_list/m001'},
+        {
+          'found': {
+            'name': '${_prefix}characters_list/m000',
+            'fields': {'name': {'stringValue': 'Main character'}},
+          },
+        },
+      ]);
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(
+      dio,
+      SettingsRepository(StorageService()),
+    );
+    expect(_actorIds(await provider.getCast(_url)), ['m000']);
+    expect(_actorIds(await provider.getCast(_url)), ['m000']);
+    expect(adapter.requests, hasLength(3));
+  });
+
+  test('a denied cast batch does not fall back to direct character reads', () async {
+    final adapter = FirestoreWireAdapter((request) {
+      if (request.path.endsWith(':runQuery')) {
+        final query = request.data['structuredQuery'] as Map;
+        final role = query['where']['fieldFilter']['value']['stringValue'];
+        return firestoreNdjson([
+          if (role == 'Main')
+            {'document': {'name': '${_prefix}anime_list/example/characters/m000'}},
+          {'readTime': '2026-12-29T20:00:00Z'},
+        ]);
+      }
+      expect(request.path, endsWith(':batchGet'));
+      return firestoreNdjson([
+        {'error': {'code': 403, 'status': 'PERMISSION_DENIED'}},
+      ], status: 403);
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(
+      dio,
+      SettingsRepository(StorageService()),
+    );
+    await expectLater(provider.getCast(_url), throwsA(isA<DioException>()));
+    expect(adapter.requests, hasLength(3));
+  });
+
   test('22 reference strip uses at most three requests, then no warm reads', () async {
     final fixture = _CastFixture();
     final characters = await fixture.provider.getCast(_url);

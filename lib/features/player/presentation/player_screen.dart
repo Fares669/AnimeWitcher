@@ -36,6 +36,7 @@ import '../data/upscaling_runtime.dart';
 import '../data/video_display_geometry.dart';
 import 'episode_navigation.dart';
 import 'widgets/animewitcher_player_controls.dart';
+import 'widgets/episode_frame_readiness_builder.dart';
 import 'widgets/episode_startup_artwork.dart';
 import 'widgets/episode_watch_page.dart';
 import 'widgets/player_ltr.dart';
@@ -273,11 +274,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       if (native is NativePlayer) {
         _mpvFrameSub = native.videoFrameReady.listen((ready) {
           if (!mounted || _isExiting) return;
-          setState(() {
-            _mpvFrameSession = ready
-                ? ref.read(playerControllerProvider).sourceSessionId
-                : null;
-          });
+          final session = ready
+              ? ref.read(playerControllerProvider).sourceSessionId
+              : null;
+          if (_mpvFrameSession == session) return;
+          setState(() => _mpvFrameSession = session);
         });
       }
       unawaited(_waitForVideoSurface());
@@ -1437,20 +1438,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
         );
       }
 
+      final usesVideoView = playback.useAdaptiveEngine || _player == null;
       return EpisodePageBackScope(
         allowSwipe: !_episodeFullscreen && !_episodeInPip && !_isExiting,
         // A vetoed pop (e.g. Android Back with the gear open) dismisses
         // the overlay first, using the same guard as the standalone player.
         onBack: () => unawaited(popCallback(false, null)),
         onPopped: _onEpisodePopped,
-        child: ListenableBuilder(
-          listenable: _videoViewController.videoSize,
-          builder: (_, _) => page(
-            _hasEpisodeFrame(
-              playback.useAdaptiveEngine,
-              playback.sourceSession,
-            ),
-          ),
+        child: EpisodeFrameReadinessBuilder(
+          videoViewSize: usesVideoView ? _videoViewController.videoSize : null,
+          hasMediaKitFrame:
+              !usesVideoView && _hasEpisodeFrame(false, playback.sourceSession),
+          builder: (_, hasFrame) => page(hasFrame),
         ),
       );
     }

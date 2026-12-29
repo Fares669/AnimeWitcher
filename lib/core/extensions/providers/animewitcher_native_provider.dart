@@ -404,6 +404,83 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
+  // Dio's JSON transformer expects a single value. Let the Firestore stream
+  // reader handle both a JSON value and newline-delimited response rows.
+  Options _firestoreStreamOptions({Duration timeout = _httpTimeout}) =>
+      _jsonOptions(timeout: timeout)..responseType = ResponseType.plain;
+
+  Iterable<Map<String, dynamic>> _firestoreStreamRows(dynamic raw) sync* {
+    if (raw is String) {
+      final body = raw.trim();
+      try {
+        raw = jsonDecode(body);
+      } on FormatException {
+        if (body.isEmpty) rethrow;
+        for (final line in const LineSplitter().convert(body)) {
+          if (line.trim().isEmpty) continue;
+          final row = jsonDecode(line);
+          if (row is! Map) {
+            throw const FormatException('Invalid Firestore stream row');
+          }
+          yield _readHitMap(row);
+        }
+        return;
+      }
+    }
+    if (raw is Map) {
+      yield _readHitMap(raw);
+      return;
+    }
+    if (raw is! List) throw const FormatException('Invalid Firestore stream');
+    for (final row in raw) {
+      if (row is! Map) {
+        throw const FormatException('Invalid Firestore stream row');
+      }
+      yield _readHitMap(row);
+    }
+  }
+
+  bool _isFirestoreErrorRow(Map<String, dynamic> row) =>
+      row.containsKey('error') ||
+      row.containsKey('code') ||
+      row.containsKey('status');
+
+  Map<String, Map<String, dynamic>?> _firestoreBatchFields(
+    dynamic raw,
+    Map<String, String> expected,
+  ) {
+    final fieldsById = <String, Map<String, dynamic>?>{};
+    for (final row in _firestoreStreamRows(raw)) {
+      if (_isFirestoreErrorRow(row)) {
+        throw StateError('AnimeWitcher Firestore batch failed.');
+      }
+      final isFound = row.containsKey('found');
+      final isMissing = row.containsKey('missing');
+      if (!isFound &&
+          !isMissing &&
+          (row.containsKey('readTime') || row.containsKey('transaction'))) {
+        continue;
+      }
+      if (isFound == isMissing) {
+        throw const FormatException('Invalid Firestore batch result');
+      }
+      final found = row['found'];
+      if (isFound &&
+          (found is! Map ||
+              (found.containsKey('fields') && found['fields'] is! Map))) {
+        throw const FormatException('Invalid Firestore document');
+      }
+      final id = expected[isFound ? found['name'] : row['missing']];
+      if (id == null || fieldsById.containsKey(id)) {
+        throw const FormatException('Unexpected Firestore batch document');
+      }
+      fieldsById[id] = isFound ? _firestoreFields(found['fields']) : null;
+    }
+    // Do not expose earlier rows if the stream ends with an error. Callers
+    // decide whether complete responses are required or partial data is useful.
+    return fieldsById;
+  }
+
   dynamic _decodeData(dynamic raw) {
     if (raw is String) {
       try {
@@ -2158,29 +2235,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   ///
   /// The field mask keeps the response tiny, so this stays cheap enough to run
   /// for a whole page of cards.
-  Future<Map<String, Map<String, dynamic>>> _fetchPosterFields(
+  Future<Map<String, Map<String, dynamic>?>> _fetchPosterFields(
     List<String> animeIds,
   ) async {
-    if (animeIds.isEmpty) return const <String, Map<String, dynamic>>{};
+    if (animeIds.isEmpty) return const <String, Map<String, dynamic>?>{};
+    final expected = {
+      for (final id in animeIds) _firestoreDocumentName('anime_list/$id'): id,
+    };
     final response = await _dio.post<dynamic>(
       _firestoreBatchGetUrl(),
       data: <String, dynamic>{
-        'documents': <String>[
-          for (final id in animeIds) _firestoreDocumentName('anime_list/$id'),
-        ],
+        'documents': expected.keys.toList(growable: false),
         'mask': const <String, dynamic>{'fieldPaths': _posterFieldPaths},
       },
-      options: _jsonOptions(timeout: _serverTimeout),
+      options: _firestoreStreamOptions(timeout: _serverTimeout),
     );
-    final output = <String, Map<String, dynamic>>{};
-    for (final rowRaw in _list(response.data)) {
-      final found = _map(_map(rowRaw)['found']);
-      if (found.isEmpty) continue;
-      final id = _lastPathSegment(_text(found['name']));
-      if (id.isEmpty) continue;
-      output[id] = _firestoreFields(found['fields']);
+    final status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) {
+      throw StateError('AnimeWitcher poster batch failed.');
     }
-    return output;
+    return _firestoreBatchFields(response.data, expected);
   }
 
   /// Series id used to hydrate `anime_list` posters.
@@ -2237,7 +2311,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final results =
         await BoundedBatchScheduler.mapOrdered<
           List<String>,
-          Map<String, Map<String, dynamic>>?
+          Map<String, Map<String, dynamic>?>?
         >(
           chunks,
           maxConcurrent: _homeSectionConcurrency,
@@ -2258,10 +2332,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // A failed batch must not be cached as "no large poster" or cards stay
       // soft for the full poster TTL.
       if (fetched == null) continue;
-      for (final id in chunks[index]) {
-        final fields = fetched[id] ?? const <String, dynamic>{};
-        // Cache misses too: a title without a stored large poster should not be
-        // requested again on every page.
+      for (final entry in fetched.entries) {
+        final id = entry.key;
+        final fields = entry.value ?? const <String, dynamic>{};
+        // Cache explicit misses too, but don't cache an omitted row.
         _posterFieldsCache[id] = fields;
         _posterFieldsExpiresAt[id] = expiresAt;
         if (fields.isEmpty) continue;

@@ -8,6 +8,8 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 
+import 'firestore_wire_fixture.dart';
+
 const String _smallPoster = 'https://cdn.animewitcher.com/small/one_piece.jpg';
 const String _largePoster = 'https://cdn.animewitcher.com/large/one_piece.jpg';
 const String _aniListPoster =
@@ -15,6 +17,8 @@ const String _aniListPoster =
 const String _episodeStill =
     'https://cdn.animewitcher.com/thumbs/one_piece_1100.jpg';
 const String _latestSectionTitle = 'الحلقات الجديدة';
+const String _posterDocumentName =
+    'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/one_piece';
 
 class _PosterQualitySettingsRepository extends SettingsRepository {
   _PosterQualitySettingsRepository({this.highQuality = true})
@@ -44,9 +48,7 @@ Map<String, dynamic> _algoliaHit({Map<String, dynamic>? poster}) {
 List<Map<String, dynamic>> get _batchGetResponse => <Map<String, dynamic>>[
   <String, dynamic>{
     'found': <String, dynamic>{
-      'name':
-          'projects/animewitcher-1c66d/databases/(default)'
-          '/documents/anime_list/one_piece',
+      'name': _posterDocumentName,
       'fields': <String, dynamic>{
         'poster': <String, dynamic>{
           'mapValue': <String, dynamic>{
@@ -140,9 +142,13 @@ List<String> _batchGetDocumentIds(RequestOptions request) {
   Map<String, dynamic> algoliaPayload, {
   Map<String, dynamic>? homeSections,
   List<Map<String, dynamic>>? batchGetResponse,
+  ResponseBody Function(RequestOptions)? batchGetWire,
 }) {
   final requests = <RequestOptions>[];
   final dio = Dio();
+  if (batchGetWire != null) {
+    dio.httpClientAdapter = FirestoreWireAdapter(batchGetWire);
+  }
   dio.interceptors.add(
     InterceptorsWrapper(
       onRequest: (options, handler) {
@@ -151,6 +157,10 @@ List<String> _batchGetDocumentIds(RequestOptions request) {
         final path = options.uri.path;
         dynamic data = <String, dynamic>{};
         if (url.contains('documents:batchGet')) {
+          if (batchGetWire != null) {
+            handler.next(options);
+            return;
+          }
           data = batchGetResponse ?? _batchGetResponse;
         } else if (path.contains('Settings/home_sections')) {
           data = homeSections ?? const <String, dynamic>{};
@@ -181,6 +191,53 @@ Iterable<RequestOptions> _batchGets(List<RequestOptions> requests) =>
     requests.where((r) => r.uri.toString().contains('documents:batchGet'));
 
 void main() {
+  test('streamed HQ poster fields hydrate on the first read and are reused', () async {
+    final stub = _stubDio(
+      _recentAlgoliaHit(),
+      homeSections: _recentHomeSectionsDocument(),
+      batchGetWire: (_) => firestoreNdjson([
+        ..._batchGetResponse,
+        {'readTime': '2026-12-29T20:00:00Z'},
+      ]),
+    );
+    addTearDown(stub.dio.close);
+    final provider = _provider(stub.dio);
+
+    final cold = await provider.getHomeSectionPage(_latestSectionTitle);
+    final warm = await provider.getHomeSectionPage(_latestSectionTitle);
+    expect(cold.items.single.posterUrl, _largePoster);
+    expect(warm.items.single.posterUrl, _largePoster);
+    expect(_batchGets(stub.requests), hasLength(1));
+  });
+
+  test('omitted and denied HQ poster rows neither warm nor poison the cache', () async {
+    var calls = 0;
+    final stub = _stubDio(
+      _recentAlgoliaHit(),
+      homeSections: _recentHomeSectionsDocument(),
+      batchGetWire: (_) => firestoreNdjson(switch (calls++) {
+        0 => [{'readTime': '2026-12-29T20:00:00Z'}],
+        1 => [
+          ..._batchGetResponse,
+          {'error': {'code': 7, 'status': 'PERMISSION_DENIED'}},
+        ],
+        _ => _batchGetResponse,
+      }),
+    );
+    addTearDown(stub.dio.close);
+    final provider = _provider(stub.dio);
+
+    for (var i = 0; i < 2; i++) {
+      final unavailable = await provider.getHomeSectionPage(_latestSectionTitle);
+      expect(unavailable.items.single.posterUrl, _aniListPoster);
+    }
+    final recovered = await provider.getHomeSectionPage(_latestSectionTitle);
+    expect(recovered.items.single.posterUrl, _largePoster);
+    final warm = await provider.getHomeSectionPage(_latestSectionTitle);
+    expect(warm.items.single.posterUrl, _largePoster);
+    expect(_batchGets(stub.requests), hasLength(3));
+  });
+
   test(
     'Recent episode airing projection keeps the matching date and number',
     () async {
@@ -558,16 +615,17 @@ void main() {
         _recentAlgoliaHit(),
         homeSections: _recentHomeSectionsDocument(),
         batchGetResponse: <Map<String, dynamic>>[
-          <String, dynamic>{'missing': <String, dynamic>{}},
+          <String, dynamic>{'missing': _posterDocumentName},
         ],
       );
-      final page = await _provider(stub.dio).getHomeSectionPage(
-        _latestSectionTitle,
-      );
+      final provider = _provider(stub.dio);
+      final page = await provider.getHomeSectionPage(_latestSectionTitle);
 
       expect(page.items.single.posterUrl, _aniListPoster);
       expect(page.items.single.posterUrl, isNot(_smallPoster));
       expect(page.items.single.posterUrl, isNot(_episodeStill));
+      await provider.getHomeSectionPage(_latestSectionTitle);
+      expect(_batchGets(stub.requests), hasLength(1));
     },
   );
 
@@ -578,7 +636,7 @@ void main() {
         _recentAlgoliaHit(aniListPoster: null),
         homeSections: _recentHomeSectionsDocument(),
         batchGetResponse: <Map<String, dynamic>>[
-          <String, dynamic>{'missing': <String, dynamic>{}},
+          <String, dynamic>{'missing': _posterDocumentName},
         ],
       );
       final hq = await _provider(stub.dio).getHomeSectionPage(

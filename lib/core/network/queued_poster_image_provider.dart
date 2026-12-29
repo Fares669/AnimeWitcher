@@ -149,9 +149,15 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
           }
         }
       } on Object catch (error, stack) {
+        // A stale cache refresh can outlive its displaying stream. An error
+        // from that abandoned resolution must not evict a new image (or a
+        // pending decode) that has since taken the same Flutter cache key.
+        if (disposed) return;
         // Match the package loader: a failed key can be registered after the
         // stream starts, so evict after the current resolution microtask.
-        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+        scheduleMicrotask(() {
+          if (!disposed) PaintingBinding.instance.imageCache.evict(key);
+        });
         yield* Stream<Codec>.error(error, stack);
       } finally {
         if (chunks != null) await chunks.close();

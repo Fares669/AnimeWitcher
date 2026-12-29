@@ -76,7 +76,6 @@ Future<void> runNativeForegroundSync(
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AppProgressiveHeaderBackdrop.preload();
   if (PlatformCapabilities.current.supportsMediaKit) {
     MediaKit.ensureInitialized();
   }
@@ -196,6 +195,7 @@ class AppRoot extends StatefulWidget {
     : _storage = null,
       _setupDisplay = null,
       _setupAlwaysOnTop = null,
+      _warmHeaderBackdrop = AppProgressiveHeaderBackdrop.preload,
       _probeArtwork = probeMalArtworkUnreachable,
       _application = const MyApp();
 
@@ -207,12 +207,15 @@ class AppRoot extends StatefulWidget {
     super.key,
     Future<void> Function()? setupDisplay,
     Future<void> Function(bool)? setupAlwaysOnTop,
+    Future<void> Function()? warmHeaderBackdrop,
   }) : _setupDisplay = setupDisplay,
-       _setupAlwaysOnTop = setupAlwaysOnTop;
+       _setupAlwaysOnTop = setupAlwaysOnTop,
+       _warmHeaderBackdrop = warmHeaderBackdrop;
 
   final StorageService? _storage;
   final Future<void> Function()? _setupDisplay;
   final Future<void> Function(bool)? _setupAlwaysOnTop;
+  final Future<void> Function()? _warmHeaderBackdrop;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
   final Widget _application;
 
@@ -236,6 +239,16 @@ class _AppRootState extends State<AppRoot> {
     _storageService = widget._storage ?? StorageService();
     try {
       final storageReady = _storageService.init();
+      final warmHeaderBackdrop = widget._warmHeaderBackdrop;
+      if (warmHeaderBackdrop != null) {
+        // Warm the shared shader while opening storage, not before showing the
+        // app. A header mounted first already renders its fixed-blur fallback
+        // and picks up the shader when the shared program finishes loading.
+        unawaited(
+          Future<void>.sync(warmHeaderBackdrop).catchError((Object _) {}),
+        );
+      }
+
       final setupDisplay =
           widget._setupDisplay ??
           (Platform.isAndroid ? FlutterDisplayMode.setHighRefreshRate : null);

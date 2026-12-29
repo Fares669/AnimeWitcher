@@ -429,49 +429,26 @@ class _NativeDetailsSeedCache {
         'documents': expected.keys.toList(growable: false),
         'mask': {'fieldPaths': fieldPaths},
       },
-      options: provider._jsonOptions(
+      options: provider._firestoreStreamOptions(
         timeout: AnimeWitcherNativeProvider._serverTimeout,
       ),
     );
     final status = response.statusCode ?? 0;
-    final raw = provider._decodeData(response.data);
-    if (status < 200 || status >= 300 || raw is! List) {
+    if (status < 200 || status >= 300) {
       throw StateError('AnimeWitcher preview metadata request failed.');
     }
-    final output = <String, Map<String, dynamic>?>{};
-    for (final item in raw) {
-      final row = provider._map(item);
-      if (row['error'] != null) {
-        throw StateError('AnimeWitcher preview metadata request failed.');
-      }
-      final found = provider._map(row['found']);
-      final missing = row['missing'];
-      if (found.isEmpty && missing == null && row.containsKey('readTime')) {
-        continue;
-      }
-      if (found.isNotEmpty && missing != null) {
-        throw const FormatException('Ambiguous preview metadata row');
-      }
-      final id = expected[found.isNotEmpty ? found['name'] : missing];
-      if (id == null || output.containsKey(id)) {
-        throw const FormatException('Unexpected preview metadata document');
-      }
-      if (found.containsKey('fields') && found['fields'] is! Map) {
-        throw const FormatException('Invalid preview metadata fields');
-      }
-      output[id] = found.isEmpty
-          ? null
-          : _projectFields(
-              provider,
-              provider._firestoreFields(found['fields']),
-            );
-    }
+    final fieldsById = provider._firestoreBatchFields(response.data, expected);
     // Firestore can reorder rows. Every requested canonical ID still needs
     // an explicit found/missing result; do not turn a truncated stream into
     // a cache entry that suppresses later retries.
-    if (output.length != expected.length) {
+    if (fieldsById.length != expected.length) {
       throw const FormatException('Incomplete preview metadata batch');
     }
-    return output;
+    return {
+      for (final entry in fieldsById.entries)
+        entry.key: entry.value == null
+            ? null
+            : _projectFields(provider, entry.value!),
+    };
   }
 }

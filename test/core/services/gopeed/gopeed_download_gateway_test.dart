@@ -10,6 +10,7 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_transport_v
 import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
+import 'package:clock/clock.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -376,6 +377,90 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(handle.current.status, DownloadTransportStatus.running);
   });
+
+  test(
+    'steady progress throttles platform summaries but not snapshots or lifecycle',
+    () async {
+      var now = DateTime.utc(2026, 1, 1);
+      await withClock(Clock(() => now), () async {
+        const gopeedTaskId = 'gp_1';
+        final handle = await gateway.start(
+          DownloadTaskSpecV2(
+            taskId: 'aw_v2_dl_00000000000000000000000000000001_g1',
+            url: 'https://cdn.example/ep.mp4',
+            destinationPath: p.join(tempDir.path, 'ep.mp4'),
+            headers: const <String, String>{},
+            allowPause: true,
+            retries: 1,
+            parallelChunks: 2,
+            expectedBytes: 2048,
+          ),
+        );
+        final task = transport.tasks[gopeedTaskId]!;
+        final started = handle.snapshots.firstWhere(
+          (snapshot) => snapshot.status == DownloadTransportStatus.running,
+        );
+        transport.emit(
+          const GopeedTaskEvent(
+            type: GopeedTaskEventType.start,
+            taskId: gopeedTaskId,
+          ),
+        );
+        await started.timeout(const Duration(seconds: 2));
+        expect(activeEvents.last, (1, 0.0));
+        final summaryCountAtStart = activeEvents.length;
+
+        Future<void> progress(int downloaded, int speed) async {
+          final updated = handle.snapshots.firstWhere(
+            (snapshot) => snapshot.transferredBytes == downloaded,
+          );
+          task
+            ..downloaded = downloaded
+            ..speed = speed;
+          transport.emit(
+            const GopeedTaskEvent(
+              type: GopeedTaskEventType.progress,
+              taskId: gopeedTaskId,
+            ),
+          );
+          final snapshot = await updated.timeout(const Duration(seconds: 2));
+          expect(snapshot.networkSpeedMBps, speed / (1024 * 1024));
+        }
+
+        await progress(256, 512);
+        now = now.add(const Duration(milliseconds: 499));
+        await progress(512, 768);
+        expect(activeEvents, hasLength(summaryCountAtStart));
+
+        now = now.add(const Duration(milliseconds: 1));
+        await progress(1024, 1024);
+        expect(activeEvents, hasLength(summaryCountAtStart + 1));
+        expect(activeEvents.last, (1, 1024.0));
+
+        // Start/stop native background work immediately, even though the
+        // summary clock has not advanced beyond the latest speed sample.
+        expect(await handle.pause(), isTrue);
+        expect(activeEvents.last, (0, 0.0));
+        expect(await handle.resume(), isTrue);
+        expect(activeEvents.last, (1, 0.0));
+        task
+          ..status = GopeedTaskStatus.done
+          ..downloaded = 2048
+          ..speed = 0;
+        transport.emit(
+          const GopeedTaskEvent(
+            type: GopeedTaskEventType.done,
+            taskId: gopeedTaskId,
+          ),
+        );
+        await (handle as CompletingDownloadTransportHandleV2).completion.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(activeEvents.last, (0, 0.0));
+        expect(handle.current.status, DownloadTransportStatus.complete);
+      });
+    },
+  );
 
   test('pause, resume, and cancel (force=true) control Gopeed tasks cleanly', () async {
     final handle = await gateway.start(

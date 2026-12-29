@@ -126,10 +126,31 @@ void main() {
       );
       await tester.pump();
       final original = tester.widget<FallbackPosterImage>(artwork);
+      final hero = find.byType(HomeHeroCarousel);
+      final caption = find.text('Hero slide 0');
+      final clip = find.ancestor(of: artwork, matching: find.byType(ClipRect));
+      double relativeTop(Finder child) =>
+          tester.getTopLeft(child).dy - tester.getTopLeft(hero).dy;
+      final originalFrame = tester.widget<ClipRect>(clip.first);
+      final originalArtSize = tester.getSize(artwork);
+      final originalArtTop = relativeTop(artwork);
+      final originalCaptionTop = relativeTop(caption);
       for (final offset in [24.0, 72.0, 132.0, 0.0]) {
         scroll.jumpTo(offset);
         await tester.pump(const Duration(milliseconds: 16));
         expect(tester.widget<FallbackPosterImage>(artwork), same(original));
+        // Moving a laid-out backdrop should not replace its frame/Stack or
+        // change its dimensions. Both layers still move by the old amounts.
+        expect(tester.widget<ClipRect>(clip.first), same(originalFrame));
+        expect(tester.getSize(artwork), originalArtSize);
+        expect(
+          relativeTop(artwork),
+          closeTo(originalArtTop + offset * .1, .01),
+        );
+        expect(
+          relativeTop(caption),
+          closeTo(originalCaptionTop - offset * .2, .01),
+        );
       }
 
       await tester.tap(find.byIcon(Icons.chevron_right_rounded));

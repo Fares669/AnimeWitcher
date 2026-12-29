@@ -116,6 +116,60 @@ void main() {
     expect(requested, [5, 7, 8, 4, 6, 9]);
   });
 
+  test('a warmed page stays ready while it is visible', () async {
+    final requested = <int>[];
+    final loader = MangaPagedPreloader(
+      fetch: (page) async {
+        requested.add(page.index);
+      },
+    );
+    addTearDown(loader.dispose);
+    final chapter = _chapter(10);
+
+    loader.update(chapter, firstVisible: 0, lastVisible: 0, distance: 1);
+    await _yield();
+    expect(requested, [1]);
+
+    loader.update(chapter, firstVisible: 1, lastVisible: 1, distance: 1);
+    await _yield();
+    expect(requested, [1, 2, 0]);
+
+    loader.update(chapter, firstVisible: 2, lastVisible: 2, distance: 1);
+    await _yield();
+    expect(requested, [1, 2, 0, 3]);
+
+    // A distant jump still evicts the old window's ready indices.
+    loader.update(chapter, firstVisible: 8, lastVisible: 8, distance: 1);
+    await _yield();
+    loader.update(chapter, firstVisible: 2, lastVisible: 2, distance: 1);
+    await _yield();
+    expect(requested, [1, 2, 0, 3, 9, 7, 3, 1]);
+  });
+
+  test('a page can finish warming while it is visible', () async {
+    final requested = <int>[];
+    final first = Completer<void>();
+    final loader = MangaPagedPreloader(
+      fetch: (page) {
+        requested.add(page.index);
+        return requested.length == 1 ? first.future : Future<void>.value();
+      },
+    );
+    addTearDown(loader.dispose);
+    final chapter = _chapter(10);
+
+    loader.update(chapter, firstVisible: 0, lastVisible: 0, distance: 1);
+    loader.update(chapter, firstVisible: 1, lastVisible: 1, distance: 1);
+    expect(requested, [1]);
+    first.complete();
+    await _yield();
+    expect(requested, [1, 2, 0]);
+
+    loader.update(chapter, firstVisible: 2, lastVisible: 2, distance: 1);
+    await _yield();
+    expect(requested, [1, 2, 0, 3]);
+  });
+
   test(
     'a speculative failure still lets the rest of the window load',
     () async {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -507,7 +508,7 @@ final class GopeedDownloadGateway
       }
     }
 
-    final now = DateTime.now();
+    final now = clock.now();
     final countChanged = activeCount != _lastActiveCount;
     final throttleElapsed =
         _lastActiveNotifyAt == null ||
@@ -697,6 +698,9 @@ final class _GopeedDownloadTransportHandle
 
   void _emit(DownloadTransportSnapshot next) {
     if (_disposed) return;
+    final enteredRunning =
+        _current.status != DownloadTransportStatus.running &&
+        next.status == DownloadTransportStatus.running;
     _current = next;
     if (next.isFinal && !_completionCompleter.isCompleted) {
       _completionCompleter.complete();
@@ -705,10 +709,14 @@ final class _GopeedDownloadTransportHandle
       _controller.add(next);
     }
     _gateway._notifyActiveTaskCount(
+      // A transition can start/stop native background work, but steady
+      // progress only needs to refresh the shared notification and tray
+      // summary at the gateway's throttled cadence. Task listeners above
+      // still receive every snapshot.
       force:
           next.isFinal ||
           next.status == DownloadTransportStatus.paused ||
-          next.status == DownloadTransportStatus.running,
+          enteredRunning,
     );
   }
 

@@ -221,6 +221,46 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('a pending header shader cannot delay the app shell', (
+    tester,
+  ) async {
+    final backdropProgram = Completer<void>();
+    final probe = _Probe();
+    var warmups = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(
+          initDelay: const Duration(milliseconds: 100),
+          probedAt: DateTime.now(),
+        ),
+        probe.call,
+        const Text('Shell ready', textDirection: TextDirection.ltr),
+        warmHeaderBackdrop: () {
+          warmups++;
+          return backdropProgram.future;
+        },
+      ),
+    );
+    expect(warmups, 1);
+    expect(find.text('Shell ready'), findsNothing);
+
+    // The shell still waits on its required storage, but not on the shader
+    // warmup that is deliberately held open after storage becomes ready.
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.text('Shell ready'), findsOneWidget);
+    expect(backdropProgram.isCompleted, isFalse);
+    expect(probe.lookupCalls, 0);
+
+    // An unavailable optional shader must not replace a working shell with
+    // the launch error page or emit an unhandled asynchronous error.
+    backdropProgram.completeError(StateError('test shader unavailable'));
+    await tester.pump();
+    expect(find.text('Shell ready'), findsOneWidget);
+    expect(warmups, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('optional desktop window mode does not delay app startup', (
     tester,
   ) async {
