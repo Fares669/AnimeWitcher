@@ -426,7 +426,9 @@ void main() {
     expect(face.width, closeTo(_phone.width - 36, .1));
     var longest = 0.0;
     for (final label in labels) {
-      final paragraph = t.renderObject<RenderParagraph>(option(label));
+      final paragraph = t.renderObject<RenderParagraph>(
+        find.descendant(of: option(label), matching: find.byType(RichText)),
+      );
       final painter = TextPainter(
         text: paragraph.text,
         textDirection: paragraph.textDirection,

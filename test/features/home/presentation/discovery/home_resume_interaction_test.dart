@@ -484,7 +484,7 @@ void main() {
       for (final label in ['فتح الحلقة', 'عرض التفاصيل', _remove]) {
         final finder = find.text(label).hitTestable();
         expect(finder, findsOneWidget);
-        final paragraph = t.renderObject<RenderParagraph>(finder);
+        final paragraph = _text(t, finder);
         final painter = TextPainter(
           text: paragraph.text,
           textDirection: paragraph.textDirection,
