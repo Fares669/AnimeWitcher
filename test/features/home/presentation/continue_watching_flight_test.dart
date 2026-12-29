@@ -497,7 +497,7 @@ void main() {
       // Exercise the gesture itself again, rather than only checking whether
       // the returning widget exists. This catches retained route locks.
       await holdResume(t, _title);
-      await t.tap(find.byTooltip('إلغاء'));
+      await t.tapAt(const Offset(2, 2));
       await t.pumpAndSettle();
       expect(preview, findsNothing);
       expectReturnedCard(t, _title);
@@ -509,19 +509,19 @@ void main() {
     final haptics = recordHapticVibrations();
     await _Journey().mount(t);
     await holdResume(t, _title);
-    expect(haptics, [mediumLongPressImpact]);
+    expect(haptics, [nativeLongPressImpact]);
     final bottom = t.getBottomLeft(preview).dy;
     await t.tapAt(Offset(10, (bottom + _phone.height) / 2));
     await t.pumpAndSettle();
     expect(preview, findsNothing);
     expectReturnedCard(t, _title);
-    expect(haptics, [mediumLongPressImpact]);
+    expect(haptics, [nativeLongPressImpact]);
     await holdResume(t, _title);
-    await t.tap(find.byTooltip('إلغاء'));
+    await t.binding.handlePopRoute();
     await t.pumpAndSettle();
     expect(preview, findsNothing);
     expectReturnedCard(t, _title);
-    expect(haptics, [mediumLongPressImpact, mediumLongPressImpact]);
+    expect(haptics, [nativeLongPressImpact, nativeLongPressImpact]);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
 
   testWidgets('Continue Watching removal holds the face until save, then shrinks it without returning to a deleted card', (t) async {

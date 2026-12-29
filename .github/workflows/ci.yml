@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, feat/manga-manhwa]
   push:
-    branches: [main, fix/download-manager-performance-v2]
+    branches: [main, fix/download-manager-performance-v2, feat/social-account-profiles]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,8 @@ concurrency:
 jobs:
   analyze-and-test:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles')
     name: Analyze and test
     runs-on: ubuntu-latest
     steps:
@@ -68,7 +69,8 @@ jobs:
 
   android-v2-build:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -124,7 +126,8 @@ jobs:
 
   windows-v2-tests:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles')
     name: Exercise Windows download recovery
     runs-on: windows-2022
     steps:
@@ -158,7 +161,8 @@ jobs:
 
   ios-v2-build:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:

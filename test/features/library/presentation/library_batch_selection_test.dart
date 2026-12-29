@@ -330,15 +330,15 @@ void main() {
     final haptics = recordHapticVibrations();
     await _hold(tester, _a);
     expect(tester.widget<MultimediaCard>(_card(_a)).selection, isTrue);
-    expect(haptics, [mediumLongPressImpact]);
+    expect(haptics, [nativeLongPressImpact]);
 
     await _hold(tester, _b);
     expect(tester.widget<MultimediaCard>(_card(_b)).selection, isTrue);
-    expect(haptics, [mediumLongPressImpact, mediumLongPressImpact]);
+    expect(haptics, [nativeLongPressImpact, nativeLongPressImpact]);
 
     await _hold(tester, _a);
     expect(tester.widget<MultimediaCard>(_card(_a)).selection, isFalse);
-    expect(haptics, List.filled(3, mediumLongPressImpact));
+    expect(haptics, List.filled(3, nativeLongPressImpact));
     expect(tester.takeException(), isNull);
   }, variant: _ios);
 

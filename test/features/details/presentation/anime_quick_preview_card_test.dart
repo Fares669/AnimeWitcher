@@ -30,6 +30,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../support/haptic_probe.dart';
 import '../../../support/memory_storage_service.dart';
 
 const _preview = ValueKey('anime-quick-preview');
@@ -261,20 +262,6 @@ Future<void> _mount(
     ),
   );
   await tester.pumpAndSettle();
-}
-
-List<MethodCall> _recordHaptics() {
-  final calls = <MethodCall>[];
-  final messenger = TestDefaultBinaryMessengerBinding.instance
-      .defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-    if (call.method == 'HapticFeedback.vibrate') calls.add(call);
-    return null;
-  });
-  addTearDown(
-    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-  );
-  return calls;
 }
 
 void main() {
@@ -563,7 +550,7 @@ void main() {
   });
 
   testWidgets('custom long press and selection preserve their existing actions', (tester) async {
-    final haptics = _recordHaptics();
+    final haptics = recordHapticVibrations();
     var toggles = 0;
     var seedReads = 0;
     await _mount(
@@ -588,7 +575,7 @@ void main() {
   });
 
   testWidgets('remote short select navigates; held select previews only once', (tester) async {
-    final haptics = _recordHaptics();
+    final haptics = recordHapticVibrations();
     var taps = 0;
     var seedReads = 0;
     final node = FocusNode();
@@ -629,15 +616,24 @@ void main() {
   });
 
   testWidgets('phone touch long press confirms exactly once; pointer menu does not vibrate', (tester) async {
-    final haptics = _recordHaptics();
+    final nativeCalls = <String>[];
+    final haptics = recordHapticVibrations(nativeCalls: nativeCalls);
     await _mount(tester, item: _item(), onTap: () {});
     final card = find.byType(MultimediaCard);
     final touch = await tester.startGesture(tester.getCenter(card));
-    await tester.pump(kLongPressTimeout + const Duration(milliseconds: 20));
+    await tester.pump(kLongPressTimeout ~/ 2);
+    final beforeAccepted = [
+      if (defaultTargetPlatform == TargetPlatform.iOS) 'prepareLongPress',
+    ];
+    expect(nativeCalls, beforeAccepted);
+    expect(haptics, isEmpty);
+    expect(find.byKey(_preview), findsNothing);
+    await tester.pump(kLongPressTimeout ~/ 2 + const Duration(milliseconds: 20));
     await tester.pumpAndSettle();
     expect(find.byKey(_preview), findsOneWidget);
     expect(haptics.length, 1);
-    expect(haptics.single.arguments, 'HapticFeedbackType.mediumImpact');
+    expect(nativeCalls, [...beforeAccepted, nativeLongPressImpact]);
+    expect(haptics.single, nativeLongPressImpact);
     // Keeping the initiating finger down cannot replay the confirmation.
     await tester.pump(const Duration(seconds: 1));
     await touch.up();
@@ -661,7 +657,7 @@ void main() {
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('desktop and TV touch previews do not vibrate', (tester) async {
-    final haptics = _recordHaptics();
+    final haptics = recordHapticVibrations();
     final directional = defaultTargetPlatform == TargetPlatform.android;
     await _mount(
       tester,

@@ -8,7 +8,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/platform/platform_capabilities.dart';
 import '../../core/providers/device_info_provider.dart';
-import '../../core/utils/responsive_breakpoints.dart';
+
+const _hapticsChannel = MethodChannel('com.animewitcher.app/long_press_haptics');
 
 /// Confirms a recognized physical hold, never the initial pointer down.
 /// Keep the existing gesture recognizer/semantics and only add one mobile
@@ -26,6 +27,12 @@ class TouchLongPressFeedback extends StatefulWidget {
   /// Call only from an accepted touch gesture. Preview routes confirm after
   /// successfully opening, so an ignored duplicate route doesn't vibrate.
   static void confirm(BuildContext context) {
+    if (_isSupported(context)) {
+      unawaited(_request('confirmLongPress'));
+    }
+  }
+
+  static bool _isSupported(BuildContext context) {
     final platform = defaultTargetPlatform;
     final capabilities = PlatformCapabilities.current;
     if (capabilities.isWeb ||
@@ -33,23 +40,45 @@ class TouchLongPressFeedback extends StatefulWidget {
         capabilities.isTizen ||
         (platform != TargetPlatform.iOS && platform != TargetPlatform.android) ||
         MediaQuery.maybeNavigationModeOf(context) == NavigationMode.directional) {
-      return;
+      return false;
     }
 
     if (platform == TargetPlatform.android) {
-      // The app already detects Android TV using the device's Leanback
-      // feature. Prefer that result over the layout heuristic, which can
-      // mistake a rotated phone with hidden status bar for a television.
-      bool? isTv;
+      // The native handler also checks the hardware's TV mode. In particular,
+      // don't drop a real handset touch just because a profile is still loading
+      // or the handset is in a fullscreen landscape layout.
       try {
         final container = ProviderScope.containerOf(context, listen: false);
-        isTv = container.read(deviceProfileProvider).asData?.value?.isTv;
-      } catch (_) {
+        if (container.read(deviceProfileProvider).asData?.value?.isTv == true) {
+          return false;
+        }
+      } on StateError {
         // Standalone widgets may lack the app's provider scope.
       }
-      if (isTv ?? context.isTv) return;
     }
-    unawaited(HapticFeedback.mediumImpact());
+    return true;
+  }
+
+  static Future<void> _request(String method) async {
+    try {
+      await _hapticsChannel.invokeMethod<void>(method);
+    } on MissingPluginException {
+      // A host without the native channel cannot pre-warm. A confirmed hold on
+      // an older iOS host can still request Flutter's UIKit impact. Never retry
+      // if the native OS accepted but suppressed a pulse.
+      if (method == 'confirmLongPress' &&
+          defaultTargetPlatform == TargetPlatform.iOS) {
+        try {
+          await HapticFeedback.heavyImpact();
+        } on MissingPluginException {
+          // A headless host may not implement platform feedback at all.
+        } on PlatformException {
+          // Gesture actions must never fail because of incidental feedback.
+        }
+      }
+    } on PlatformException catch (error) {
+      if (kDebugMode) debugPrint('Long press haptics: ${error.code}');
+    }
   }
 
   @override
@@ -57,38 +86,99 @@ class TouchLongPressFeedback extends StatefulWidget {
 }
 
 class _TouchLongPressFeedbackState extends State<TouchLongPressFeedback> {
-  int? _pointer;
-  PointerDeviceKind? _kind;
-
-  void _down(PointerDownEvent event) {
-    if (_pointer != null || event.buttons != kPrimaryButton) return;
-    _pointer = event.pointer;
-    _kind = event.kind;
-  }
-
-  void _clear(PointerEvent event) {
-    if (_pointer != event.pointer) return;
-    _pointer = null;
-    _kind = null;
-  }
+  final _contact = TouchLongPressContact();
 
   void _perform() {
     final action = widget.onLongPress;
     if (action == null) return;
-    final touch = _kind == PointerDeviceKind.touch;
-    _kind = null;
+    final touch = _contact.consumeTouch();
     if (action() && touch && mounted) {
       TouchLongPressFeedback.confirm(context);
     }
   }
 
   @override
+  void didUpdateWidget(covariant TouchLongPressFeedback oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onLongPress == null) _contact.reset();
+  }
+
+  @override
+  void dispose() {
+    _contact.reset();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => Listener(
-    onPointerDown: widget.onLongPress == null ? null : _down,
-    onPointerUp: _clear,
-    onPointerCancel: _clear,
+    onPointerDown: widget.onLongPress == null
+        ? null
+        : (event) => _contact.down(context, event),
+    onPointerMove: _contact.move,
+    onPointerUp: _contact.end,
+    onPointerCancel: _contact.end,
     child: widget.builder(widget.onLongPress == null ? null : _perform),
   );
+}
+
+/// Tracks which contact can earn tactile feedback, independently of the
+/// long-press action. Preparing the iOS generator is silent and happens while
+/// a stationary finger is still down, not at the moment we request the impact.
+class TouchLongPressContact {
+  int? _pointer;
+  Offset? _origin;
+  bool _isTouch = false;
+  Timer? _preparation;
+
+  void down(BuildContext context, PointerDownEvent event) {
+    if (_pointer != null || event.buttons != kPrimaryButton) return;
+    _pointer = event.pointer;
+    _isTouch = event.kind == PointerDeviceKind.touch && !event.synthesized;
+    if (!_isTouch ||
+        defaultTargetPlatform != TargetPlatform.iOS ||
+        !TouchLongPressFeedback._isSupported(context)) {
+      return;
+    }
+    _origin = event.position;
+    _preparation = Timer(kLongPressTimeout ~/ 2, () {
+      _preparation = null;
+      if (context.mounted && TouchLongPressFeedback._isSupported(context)) {
+        unawaited(TouchLongPressFeedback._request('prepareLongPress'));
+      }
+    });
+  }
+
+  void move(PointerMoveEvent event) {
+    final origin = _origin;
+    if (_pointer == event.pointer &&
+        origin != null &&
+        (event.position - origin).distance > kTouchSlop) {
+      _cancelPreparation();
+    }
+  }
+
+  void end(PointerEvent event) {
+    if (_pointer == event.pointer) reset();
+  }
+
+  bool consumeTouch() {
+    _cancelPreparation();
+    final touch = _isTouch;
+    _isTouch = false;
+    return touch;
+  }
+
+  void reset() {
+    _cancelPreparation();
+    _pointer = null;
+    _isTouch = false;
+  }
+
+  void _cancelPreparation() {
+    _preparation?.cancel();
+    _preparation = null;
+    _origin = null;
+  }
 }
 
 /// Material selection surface. Replace the platform's implicit long-press

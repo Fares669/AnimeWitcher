@@ -155,7 +155,7 @@ void main() {
       await t.longPress(find.text('العنوان 0').hitTestable());
       await t.pumpAndSettle();
       expect(find.text('1 محدد').hitTestable(), findsOneWidget);
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
       expect(_clear.hitTestable(), findsOneWidget);
       final entering = probe.tailReads;
       probe.tailReads = 0;

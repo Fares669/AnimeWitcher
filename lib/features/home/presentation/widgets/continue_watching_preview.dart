@@ -394,7 +394,6 @@ class _ContinueWatchingPreviewState
                                         title: widget.title,
                                         width: width,
                                         height: artHeight,
-                                        onClose: _dismiss,
                                       ),
                                     ),
                                     GestureDetector(
@@ -540,19 +539,21 @@ class _ActionRow extends StatelessWidget {
 }
 
 class _EpisodePreviewFace extends StatelessWidget {
-  const _EpisodePreviewFace({required this.history, required this.title,
-    required this.width, required this.height, required this.onClose});
+  const _EpisodePreviewFace({
+    required this.history,
+    required this.title,
+    required this.width,
+    required this.height,
+  });
 
   final HistoryItem history;
   final String title;
   final double width;
   final double height;
-  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
     final item = history.item;
-    final l10n = AppLocalizations.of(context)!;
     final direction = Directionality.of(context);
     final isLive = item.contentType == MultimediaContentType.livestream;
     final episodic = item.contentType == MultimediaContentType.anime ||
@@ -611,19 +612,6 @@ class _EpisodePreviewFace extends StatelessWidget {
                   colors: [Color(0x35000000), Color(0x10000000),
                     Color(0xe8000000)],
                   stops: [0, .35, 1],
-                ),
-              ),
-            ),
-            PositionedDirectional(
-              top: 8, end: 8,
-              child: CardFlightPreviewReveal(
-                start: .76, verticalShift: 0,
-                child: IconButton(
-                  tooltip: l10n.cancel,
-                  style: IconButton.styleFrom(backgroundColor: Colors.black54,
-                    foregroundColor: Colors.white),
-                  onPressed: onClose,
-                  icon: const Icon(Icons.close_rounded, size: 20),
                 ),
               ),
             ),

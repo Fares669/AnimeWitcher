@@ -1,9 +1,9 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'card_flight.dart';
+import 'touch_long_press_feedback.dart';
 
 class CardsWrapper extends StatefulWidget {
   final Widget child;
@@ -67,24 +67,13 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   /// Set to true once the first KeyRepeatEvent fires (OS-level long press).
   bool _longPressTriggered = false;
-  int? _primaryPointer;
-  PointerDeviceKind? _primaryPointerKind;
+  TouchLongPressContact? _holdContact;
 
-  void _onPointerDown(PointerDownEvent event) {
-    if (_primaryPointer != null || event.buttons != kPrimaryButton) return;
-    _primaryPointer = event.pointer;
-    _primaryPointerKind = event.kind;
-  }
-
-  void _clearPointer(PointerEvent event) {
-    if (_primaryPointer != event.pointer) return;
-    _primaryPointer = null;
-    _primaryPointerKind = null;
-  }
+  void _onPointerDown(PointerDownEvent event) =>
+      (_holdContact ??= TouchLongPressContact()).down(context, event);
 
   void _pointerLongPress() {
-    if (_primaryPointerKind == PointerDeviceKind.touch &&
-        widget.onTouchLongPress != null) {
+    if (_holdContact?.consumeTouch() == true && widget.onTouchLongPress != null) {
       widget.onTouchLongPress!();
     } else {
       widget.onLongPress?.call();
@@ -106,6 +95,7 @@ class _CardsWrapperState extends State<CardsWrapper>
   @override
   void didUpdateWidget(covariant CardsWrapper oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.onTouchLongPress == null) _holdContact?.reset();
     if (widget.focusNode != oldWidget.focusNode) {
       if (oldWidget.focusNode == null) _node.dispose();
       _node = widget.focusNode ?? FocusNode();
@@ -114,6 +104,7 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   @override
   void dispose() {
+    _holdContact?.reset();
     _controller?.dispose();
     if (widget.focusNode == null) {
       _node.dispose();
@@ -338,8 +329,9 @@ class _CardsWrapperState extends State<CardsWrapper>
             ? gesture
             : Listener(
                 onPointerDown: _onPointerDown,
-                onPointerUp: _clearPointer,
-                onPointerCancel: _clearPointer,
+                onPointerMove: (event) => _holdContact?.move(event),
+                onPointerUp: (event) => _holdContact?.end(event),
+                onPointerCancel: (event) => _holdContact?.end(event),
                 child: gesture,
               ),
       ),

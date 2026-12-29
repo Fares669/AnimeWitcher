@@ -448,13 +448,13 @@ void main() {
       await tester.longPress(row);
       await tester.pumpAndSettle();
       expect(find.text('تم تحديد 1'), findsOneWidget);
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
 
       // A repeated hold on the already selected chapter changes nothing.
       await tester.longPress(row);
       await tester.pumpAndSettle();
       expect(find.text('تم تحديد 1'), findsOneWidget);
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
 
       final navigator = tester.state<NavigatorState>(find.byType(Navigator));
       navigator.push<void>(

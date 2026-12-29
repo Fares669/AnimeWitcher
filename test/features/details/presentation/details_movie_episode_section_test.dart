@@ -2806,7 +2806,7 @@ void main() {
       await tester.longPress(find.byType(EpisodeCard));
       await tester.pumpAndSettle();
       expect(container.read(provider).selectedEpisodeKeys, hasLength(1));
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
       expect(tester.widget<CachedNetworkImage>(art), same(prior));
 

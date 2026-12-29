@@ -265,12 +265,12 @@ void main() {
       await tester.longPress(_row('one'));
       await tester.pumpAndSettle();
       expect(find.text('المحددة: 1'), findsOneWidget);
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
       final checked = find.byIcon(Icons.check_box_rounded);
       expect(checked, findsOneWidget);
       await _tap(tester, _row('two'));
       expect(find.text('المحددة: 2'), findsOneWidget);
-      expect(haptics, [mediumLongPressImpact]);
+      expect(haptics, [nativeLongPressImpact]);
       await _tap(tester, find.text('تحديد المعروض'));
       expect(find.text('المحددة: 3'), findsOneWidget);
       expect(checked, findsNWidgets(3));
