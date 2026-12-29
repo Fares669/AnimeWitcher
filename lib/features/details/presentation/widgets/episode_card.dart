@@ -34,6 +34,58 @@ import 'episode_actions.dart';
 import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
+/// Retain the authoritative row inputs, not Episode's narrower equality
+/// (which excludes dub status and the name used by special/legacy marks).
+/// The same mounted row can reuse the family across unrelated rebuilds,
+/// while enriched/replaced models are projected afresh.
+final class _EpisodeCardWatchQuery {
+  const _EpisodeCardWatchQuery(this.item, this.episode);
+
+  final MultimediaItem item;
+  final Episode episode;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EpisodeCardWatchQuery &&
+      identical(item, other.item) &&
+      identical(episode, other.episode);
+
+  @override
+  int get hashCode =>
+      Object.hash(identityHashCode(item), identityHashCode(episode));
+}
+
+/// A watch-history refresh can replace the entire history list without
+/// changing any mounted episode row. Recompute the same authoritative
+/// projection but notify a card only when its displayed watch state differs.
+final _episodeCardWatchProvider = Provider.autoDispose
+    .family<EpisodeWatchSnapshot, _EpisodeCardWatchQuery>((ref, query) {
+      ref.watch(watchHistoryProvider);
+      ref.watch(episodeWatchRevisionProvider);
+      ref.watch(accountDataRevisionProvider);
+      final historyRepo = ref.watch(historyRepositoryProvider);
+      final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
+      final item = query.item;
+      final episode = query.episode;
+      final explicitWatchState = episodeExplicitStateFor(
+        episodeWatchRepo,
+        item,
+        episode,
+      );
+      // An explicit false is just as authoritative as a true mark.
+      final isWatched =
+          explicitWatchState ??
+          episodeIsWatchedFor(episodeWatchRepo, item, episode);
+      // Watched rows paint a full meter and badge; ignore history inputs
+      // that cannot affect either.
+      return episode.watchSnapshot(
+        isWatched ? null : historyRepo.getWatchHistoryItem(item),
+        isWatched ? 0.0 : episode.historyProgress(historyRepo, item).progress,
+        isWatched: isWatched,
+        explicitWatchState: explicitWatchState,
+      );
+    });
+
 extension _EpisodeContentTrack on Widget {
   Widget withEpisodeTrackWidth(double? maxWidth) {
     if (maxWidth == null) return this;
@@ -396,33 +448,16 @@ class EpisodeCard extends HookConsumerWidget {
         : rawEpisodeNumberLabel;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasServerName = episodeTitle.isNotEmpty;
-    final historyRepo = ref.watch(historyRepositoryProvider);
-    ref.watch(watchHistoryProvider);
+    // Preserve the existing explicit-mark and account invalidations at
+    // the row boundary. Frequent whole-history updates instead reach
+    // the row only through its equal-by-value visual projection.
     ref.watch(episodeWatchRevisionProvider);
     ref.watch(accountDataRevisionProvider);
-    final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
-
-    final explicitWatchState = episodeExplicitStateFor(
-      episodeWatchRepo,
-      parentItem,
-      episode,
+    final watchSnapshot = ref.watch(
+      _episodeCardWatchProvider(_EpisodeCardWatchQuery(parentItem, episode)),
     );
-    // A visible explicit mark is authoritative, including false. Do not
-    // resolve the same local digest again just to find the watch status.
-    final isWatched =
-        explicitWatchState ??
-        episodeIsWatchedFor(episodeWatchRepo, parentItem, episode);
-    // A watched row paints a full meter and the watched badge regardless
-    // of saved progress or the last episode. Read those only when needed.
-    final watch = episode.watchPresentation(
-      l10n,
-      isWatched ? null : historyRepo.getWatchHistoryItem(parentItem),
-      isWatched
-          ? 0.0
-          : episode.historyProgress(historyRepo, parentItem).progress,
-      isWatched: isWatched,
-      explicitWatchState: explicitWatchState,
-    );
+    final isWatched = watchSnapshot.isWatched;
+    final watch = watchSnapshot.localized(l10n);
 
     final download = useEpisodeDownloadAction(
       context,

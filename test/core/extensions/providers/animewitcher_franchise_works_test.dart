@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
@@ -46,20 +48,28 @@ Map<String, dynamic> _member(
 };
 
 final class _Catalogue {
-  _Catalogue({this.algoliaProjectsKey = false, this.documentHasKey = true}) {
+  _Catalogue({
+    this.algoliaProjectsKey = false,
+    this.documentHasKey = true,
+    this.holdQuery,
+  }) {
     final dio = Dio()
       ..interceptors.add(
         InterceptorsWrapper(
-          onRequest: (req, handler) {
+          onRequest: (req, handler) async {
             final path = req.uri.path;
             Object body = <String, dynamic>{};
             var status = 200;
-            if (path.endsWith('/indexes/series/anchor')) {
+            if (path.endsWith('/indexes/series/anchor') ||
+                path.endsWith('/indexes/series/same-franchise') ||
+                path.endsWith('/indexes/series/other-franchise')) {
               algoliaReads++;
+              final id = req.uri.pathSegments.last;
               body = {
-                'name': 'March special',
-                'objectID': 'anchor',
-                if (algoliaProjectsKey) 'franchise_id': _group,
+                'name': id == 'anchor' ? 'March special' : id,
+                'objectID': id,
+                if (algoliaProjectsKey)
+                  'franchise_id': id == 'other-franchise' ? 'other' : _group,
               };
             } else if (path.endsWith('/anime_list/anchor')) {
               documentReads++;
@@ -71,7 +81,11 @@ final class _Catalogue {
               };
             } else if (path.endsWith(':runQuery')) {
               queries.add(req.data as Map<String, dynamic>);
-              status = fail ? 503 : 200;
+              final group = req.data['structuredQuery']['where']['fieldFilter']['value']['stringValue'] as String;
+              queryGroups.add(group);
+              final hold = holdQuery?.call(group);
+              if (hold != null) await hold;
+              status = fail ? 503 : (failedGroup == group ? 403 : 200);
               body = records;
             }
             handler.resolve(
@@ -89,6 +103,9 @@ final class _Catalogue {
     addTearDown(dio.close);
   }
   final bool algoliaProjectsKey, documentHasKey;
+  final Future<void> Function(String)? holdQuery;
+  final queryGroups = <String>[];
+  String? failedGroup;
   late final AnimeWitcherNativeProvider provider;
   final queries = <Map<String, dynamic>>[];
   var algoliaReads = 0, documentReads = 0;
@@ -157,6 +174,98 @@ class _FallbackCatalog extends AnimeWitcherNativeProvider {
 }
 
 void main() {
+  for (final denied in [false, true]) {
+    test('same pending franchise joins, unrelated group stays independent (denied=$denied)', () async {
+      const same = 'https://animewitcher.com/watch/same-franchise';
+      const other = 'https://animewitcher.com/watch/other-franchise';
+      final firstStarted = Completer<void>();
+      final release = Completer<void>();
+      final f = _Catalogue(
+        algoliaProjectsKey: true,
+        holdQuery: (group) async {
+          if (group != _group) return;
+          if (!firstStarted.isCompleted) firstStarted.complete();
+          await release.future;
+        },
+      )..failedGroup = denied ? _group : null;
+      // This second route already knows its franchise, so once the first
+      // query is held it will join before the unrelated cold route returns.
+      await f.provider.getDetails(same);
+      Future<void> verify(Future<List<MultimediaItem>?> result) => denied
+          ? expectLater(result, throwsStateError)
+          : result.then<void>((value) {
+              expect(value!.map((item) => item.title), isNot(contains('Tagged')));
+            });
+      final first = verify(f.provider.getNativeFranchiseWorks(_url));
+      await firstStarted.future.timeout(const Duration(seconds: 5));
+      final second = verify(f.provider.getNativeFranchiseWorks(same));
+      try {
+        final unrelated = await f.provider.getNativeFranchiseWorks(other)
+            .timeout(const Duration(seconds: 5));
+        expect(unrelated?.map((item) => item.title), ['Not this franchise']);
+        // Both consumers must use the live filter, not a shared mapped list.
+        f.hideEcchi = true;
+      } finally {
+        release.complete();
+      }
+      await Future.wait<void>([first, second]);
+      expect(f.queryGroups, [_group, 'other']);
+      f.failedGroup = null;
+      f.hideEcchi = false;
+      final fresh = await f.provider.getNativeFranchiseWorks(_url);
+      expect(fresh?.map((item) => item.title), contains('Tagged'));
+      expect(f.queryGroups, [_group, 'other', _group]);
+    });
+  }
+
+  test('explicit franchise refresh does not join or erase an older read', () async {
+    const other = 'https://animewitcher.com/watch/other-franchise';
+    final firstStarted = Completer<void>();
+    final secondStarted = Completer<void>();
+    final releaseFirst = Completer<void>();
+    final releaseSecond = Completer<void>();
+    var reads = 0;
+    final f = _Catalogue(
+      algoliaProjectsKey: true,
+      holdQuery: (group) async {
+        if (group != _group) return;
+        if (++reads == 1) {
+          firstStarted.complete();
+          await releaseFirst.future;
+        } else {
+          if (!secondStarted.isCompleted) secondStarted.complete();
+          await releaseSecond.future;
+        }
+      },
+    );
+    final older = f.provider.getNativeFranchiseWorks(_url);
+    await firstStarted.future.timeout(const Duration(seconds: 5));
+    f.provider.invalidateDetailCaches(_url);
+    final newer = f.provider.getNativeFranchiseWorks(_url);
+    try {
+      await secondStarted.future.timeout(const Duration(seconds: 5));
+      releaseFirst.complete();
+      expect((await older)?.isNotEmpty, isTrue);
+      // Once the older request completes, its cleanup cannot remove the newer
+      // pending request. Change the fixture before allowing that response.
+      f.records = [
+        _member('updated', 'Refreshed work', '2026-01-01'),
+        _member('outside', 'Not this franchise', '2000-01-01', group: 'other'),
+      ];
+      final joined = f.provider.getNativeFranchiseWorks(_url);
+      await f.provider.getNativeFranchiseWorks(other)
+          .timeout(const Duration(seconds: 5));
+      releaseSecond.complete();
+      for (final works in await Future.wait([newer, joined])) {
+        expect(works?.map((item) => item.title), ['Refreshed work']);
+      }
+      expect(f.queryGroups, [_group, _group, 'other']);
+    } finally {
+      if (!releaseFirst.isCompleted) releaseFirst.complete();
+      if (!releaseSecond.isCompleted) releaseSecond.complete();
+    }
+  });
+
   test('native exact group keeps full dates, duplicates, ties and undated works safe', () async {
     final f = _Catalogue()..hideEcchi = true;
     final works = (await f.provider.getNativeFranchiseWorks(_url))!;

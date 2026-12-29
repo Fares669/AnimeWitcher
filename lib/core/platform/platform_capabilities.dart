@@ -26,9 +26,13 @@ class PlatformCapabilities {
   @visibleForTesting
   static PlatformCapabilities? debugOverride;
 
+  // The process OS and kIsWeb do not change. Reuse the immutable value
+  // across layout, card, and gesture capability checks.
+  static final PlatformCapabilities _runtime = _resolveCurrent();
+
   /// Active capabilities for the current runtime environment (or
   /// [debugOverride] when set in tests).
-  static PlatformCapabilities get current => debugOverride ?? _resolveCurrent();
+  static PlatformCapabilities get current => debugOverride ?? _runtime;
 
   static PlatformCapabilities _resolveCurrent() {
     return PlatformCapabilities.forEnvironment(

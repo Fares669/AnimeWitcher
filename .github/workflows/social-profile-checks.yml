@@ -193,6 +193,8 @@ jobs:
               printf '%s\n' test/features/player/presentation/tizen_video_backend_test.dart
               printf '%s\n' test/core/services/artwork_*_test.dart test/core/services/local_proxy_*_test.dart
               printf '%s\n' test/core/extensions/providers/animewitcher_manga_provider_test.dart test/features/manga/reader/manga_reader_progress_safety_test.dart
+              printf '%s\n' test/core/platform/platform_capabilities_test.dart test/core/platform/tizen_feature_gating_test.dart
+              printf '%s\n' test/features/player/presentation/player_explicit_live_buffer_watchdog_test.dart test/features/player/presentation/player_recovery_reviewer_test.dart
             fi
           } | sort -u)
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}"
@@ -374,3 +376,37 @@ jobs:
             --dart-define=HERO_SCROLL_BASELINE_REPORT_ONLY=true \
             --plain-name 'counts Hero parallax work across a ten-second Arabic scroll trace' \
             test/features/home/presentation/home_hero_banner_lifecycle_test.dart
+
+  episode-history-baseline:
+    # Match the identical fixture against the exact pre-projection revision.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[episode-history-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: a125bb639a54fe6ea258da4eb80df3202ba8b0b2
+          persist-credentials: false
+      - name: Copy the identical episode history fixture from the candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          path=test/features/details/presentation/widgets/episode_card_rebuild_test.dart
+          git show "$GITHUB_SHA:$path" > "$path"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Count pre-optimization episode card rebuilds
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=EPISODE_HISTORY_ROW_BASELINE=true \
+            --plain-name 'history refresh rebuilds only episode rows with changed watch presentation' \
+            test/features/details/presentation/widgets/episode_card_rebuild_test.dart

@@ -644,6 +644,13 @@ class PlayerController extends Notifier<PlayerState> {
   int _bufferRecoveryStage = 0;
 
   Timer? _stallTimer;
+  ({
+    int source,
+    int opening,
+    bool buffering,
+    bool videoView,
+    bool confirmed,
+  })? _lastBufferingReport;
   // Hide-debounce for the buffering overlay. Without this, a 250-350 ms
   // network blip would show the overlay (300 ms past the show-debounce)
   // then immediately hide it the moment buffering ends — visible flicker
@@ -2290,7 +2297,8 @@ class PlayerController extends Notifier<PlayerState> {
     });
   }
 
-  void _cancelBufferOverlayTimers() {
+  void _cancelBufferOverlayTimers({bool clearReport = true}) {
+    if (clearReport) _lastBufferingReport = null;
     _stallTimer?.cancel();
     _stallTimer = null;
     _bufferingHideTimer?.cancel();
@@ -2298,10 +2306,37 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _rendererBuffering(bool buffering) {
+    // A resume/background transition can reset the watchdog independently
+    // of decoder events. Keep its recovery bookkeeping authoritative even
+    // when the overlay already handled this particular buffering signal.
     _onBufferingChanged(buffering);
+    final confirmed = _hasConfirmedPlaybackFrame;
+    final report = (
+      source: state.sourceSessionId,
+      opening: _rendererOpen,
+      buffering: buffering,
+      videoView: _videoViewOwnsEvents,
+      confirmed: buffering && confirmed,
+    );
+    final repeated = _lastBufferingReport == report;
+    if (repeated) {
+      if (buffering) {
+        final showing = confirmed
+            ? PlaybackUiPhaseKind.bufferingRuntime
+            : PlaybackUiPhaseKind.bufferingInitial;
+        if (_stallTimer != null || state.uiPhase.kind == showing) return;
+      } else if (_bufferingHideTimer != null ||
+          !confirmed ||
+          state.uiPhase.kind != PlaybackUiPhaseKind.bufferingRuntime) {
+        return;
+      }
+    }
     _cancelBufferOverlayTimers();
+    _lastBufferingReport = report;
     if (buffering) {
-      _handleBufferStall();
+      // A repeated true flag is still one depletion, not another stall.
+      // Counting it twice would double VOD demuxer buffering unnecessarily.
+      if (!repeated) _handleBufferStall();
       // Ignore short stalls and debounce the end to avoid overlay flicker.
       _stallTimer = Timer(const Duration(milliseconds: 400), () {
         _stallTimer = null;
@@ -2326,7 +2361,9 @@ class PlayerController extends Notifier<PlayerState> {
     saveProgress();
     // A deliberate pause is not a playback stall. The subsequent seek/play
     // can arm a new timer. Only a position/frame signal confirms startup.
-    _cancelBufferOverlayTimers();
+    // Keep the last report so resuming while the same buffer remains empty
+    // does not mistake the existing depletion for a second one.
+    _cancelBufferOverlayTimers(clearReport: false);
     if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
       _setIdlePhase();
     }

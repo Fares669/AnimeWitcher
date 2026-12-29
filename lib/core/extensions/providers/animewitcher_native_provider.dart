@@ -291,6 +291,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       <int, Map<String, dynamic>>{};
   final Map<int, DateTime> _animeByMalIdExpiresAt = <int, DateTime>{};
   final Map<int, Future<void>> _malIdResolutionRequests = <int, Future<void>>{};
+  final _nativeFranchiseRequests = <String, Future<List<dynamic>>>{};
   List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
@@ -4987,6 +4988,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   void invalidateDetailCaches(String url) {
     final key = _parseAnimeUrl(url).animeId.trim();
     if (key.isEmpty) return;
+    // A forced Details refresh must not join its older franchise query.
+    for (final group in [
+      _detailSourceCache[key]?['franchise_id'],
+      _animeDocumentCache[key]?['franchise_id'],
+    ]) {
+      if (group is String) _nativeFranchiseRequests.remove(group);
+    }
     _preparedCatalogReads.remove(key);
     _detailsSeedCache.invalidate(key);
     _detailSourceCache.remove(key);
@@ -5012,6 +5020,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _remoteConstantsExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
     _remoteConstantsRequest = null;
     _officialHomeSectionsRequest = null;
+    _nativeFranchiseRequests.clear();
     _invalidateMangaCatalogRequests();
     resetStaleHttpClient(_dio);
   }
@@ -5446,6 +5455,33 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     };
   }
 
+  /// Join only identical, still-running public group queries. Completed
+  /// results stay uncached, and each caller projects its own live preferences.
+  Future<List<dynamic>> _readNativeFranchiseGroup(String franchiseId) async {
+    final pending = _nativeFranchiseRequests[franchiseId];
+    if (pending != null) return pending;
+    final request = _firestoreRestRunQueryOrThrow({
+      'from': [
+        {'collectionId': 'anime_list'},
+      ],
+      'where': {
+        'fieldFilter': {
+          'field': {'fieldPath': 'franchise_id'},
+          'op': 'EQUAL',
+          'value': {'stringValue': franchiseId},
+        },
+      },
+    });
+    _nativeFranchiseRequests[franchiseId] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_nativeFranchiseRequests[franchiseId], request)) {
+        _nativeFranchiseRequests.remove(franchiseId);
+      }
+    }
+  }
+
   /// Original 1.5.2 related works are the Firestore franchise, not the
   /// `related_anime_ids` list (which is sorted by relation type).
   /// Null means the catalogue record has no franchise key.
@@ -5468,18 +5504,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     if (franchiseId.isEmpty) return null;
 
-    final rows = await _firestoreRestRunQueryOrThrow({
-      'from': [
-        {'collectionId': 'anime_list'},
-      ],
-      'where': {
-        'fieldFilter': {
-          'field': {'fieldPath': 'franchise_id'},
-          'op': 'EQUAL',
-          'value': {'stringValue': franchiseId},
-        },
-      },
-    });
+    final rows = await _readNativeFranchiseGroup(franchiseId);
     // Firestore orderBy excludes documents missing the field. Read the
     // exact group once and sort locally so undated works are not lost.
     final items = <MultimediaItem>[];
