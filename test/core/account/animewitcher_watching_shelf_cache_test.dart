@@ -157,6 +157,25 @@ void main() {
     expect(fixture.firestore.requests, hasLength(3));
   });
 
+  test('migrates an old empty snapshot once and keeps the recovered membership', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.cache.dispose);
+    await fixture.signIn('a');
+    final scope = base64Url.encode(utf8.encode(jsonEncode(['uid-a','profile-a'])));
+    await fixture.storage.setString('native_watching_shelf_v1:$scope', jsonEncode({
+      'hasSnapshot': true, 'complete': true, 'truncated': false, 'cards': [],
+    }));
+    fixture.firestore.rows['profile-a'] = ['recovered'];
+    await fixture.cache.ensureSnapshot();
+    expect(fixture.cache.cards.single.title, 'recovered');
+    expect(fixture.cache.hasCompleteSnapshot, isTrue);
+    final reopened = AnimeWitcherWatchingShelfCache(fixture.account, fixture.storage);
+    addTearDown(reopened.dispose);
+    await reopened.ensureSnapshot();
+    expect(reopened.cards.single.title, 'recovered');
+    expect(fixture.firestore.requests, hasLength(1));
+  });
+
   test('an incomplete or failed append does not become an empty success', () async {
     final fixture = _Fixture();
     addTearDown(fixture.cache.dispose);

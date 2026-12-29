@@ -10,13 +10,14 @@ import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
 import 'home_section_preferences.dart';
 
+export 'home_section_preferences.dart' show upcomingEpisodesHomeSectionId;
+
 AnimeWitcherNativeProvider? originalHomeSource(AnimeWitcherProvider? source) =>
     source is AnimeWitcherNativeProvider &&
         source.packageName == animeWitcherNativeProviderId
     ? source
     : null;
 
-const upcomingEpisodesHomeSectionId = 'upcoming_episodes';
 const _upcomingEpisodesSection = HomeSectionDescriptor(
   id: upcomingEpisodesHomeSectionId,
   title: 'حلقاتك القادمة',

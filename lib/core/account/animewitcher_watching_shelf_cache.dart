@@ -92,7 +92,10 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
       }
       _hasSnapshot = data['hasSnapshot'] == true;
       _truncated = data['truncated'] == true;
-      _complete = _hasSnapshot && !_truncated && data['complete'] == true;
+      // A one-time migration refreshes an old complete-empty snapshot which
+      // may have omitted native cards carrying legacy provider labels.
+      _complete = data['schema'] == 2 &&
+          _hasSnapshot && !_truncated && data['complete'] == true;
       if (_cards.isNotEmpty) notifyListeners();
     } catch (_) {
       _cards.clear();
@@ -281,6 +284,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
     final key = _storageKey;
     if (key != null) {
       final encoded = jsonEncode({
+        'schema': 2,
         'hasSnapshot': _hasSnapshot,
         'complete': _complete,
         'truncated': _truncated,

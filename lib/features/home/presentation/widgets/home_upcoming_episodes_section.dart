@@ -9,9 +9,13 @@ import '../../../../core/extensions/providers/animewitcher_native_provider.dart'
 import '../../../../core/utils/airing_time.dart';
 import '../../../../core/utils/catalog_label.dart';
 import '../../../../core/utils/localized_text.dart';
+import '../../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../../shared/widgets/taskbar_visibility.dart';
+import '../../../../l10n/generated/app_localizations.dart';
 import '../home_sections_provider.dart';
 import '../view_all_screen.dart';
+import 'home_poster_rail_layout.dart';
+import 'home_section_header.dart';
 import 'media_horizontal_list.dart';
 
 final _upcomingRefreshProvider = NotifierProvider<_UpcomingRefresh, int>(
@@ -57,6 +61,10 @@ class _HomeUpcomingEpisodesSectionState
   bool _running = false;
   bool _again = false;
   bool _retry = false;
+  bool _finishedAttempt = false;
+  int _generation = 0;
+  int _automaticRetries = 0;
+  Timer? _retryTimer;
   Timer? _expiry;
   DateTime? _expiryFor;
 
@@ -84,7 +92,20 @@ class _HomeUpcomingEpisodesSectionState
   @override
   void didUpdateWidget(HomeUpcomingEpisodesSection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.source, widget.source)) _scheduleRefresh();
+    if (!identical(oldWidget.source, widget.source)) {
+      _resetRequestState();
+      _scheduleRefresh();
+    }
+  }
+
+  void _resetRequestState() {
+    ++_generation;
+    _running = false;
+    _again = false;
+    _finishedAttempt = false;
+    _automaticRetries = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
   }
 
   void _onShelfChanged() {
@@ -113,16 +134,18 @@ class _HomeUpcomingEpisodesSectionState
     final cache = _cache;
     final owner = _owner;
     final source = widget.source;
+    final generation = _generation;
     if (cache == null || owner == null) return;
     bool current() =>
         mounted &&
         _visible &&
+        generation == _generation &&
         owner == _owner &&
         identical(cache, _cache) &&
         identical(source, widget.source) &&
         owner ==
             ref.read(animeWitcherAccountServiceProvider).animeLibrarySessionIdentity;
-    _running = true;
+    setState(() => _running = true);
     final retry = _retry;
     _retry = false;
     try {
@@ -131,7 +154,7 @@ class _HomeUpcomingEpisodesSectionState
       await Future.wait([
         cache.ensureSnapshot(retry: retry, isDemanded: current),
         source
-            .refreshUpcomingAiring(cache.cards, isDemanded: current)
+            .refreshUpcomingAiring(cache.cards, isDemanded: current, retry: retry)
             .then((_) {
               if (current()) setState(() {});
             }),
@@ -140,8 +163,9 @@ class _HomeUpcomingEpisodesSectionState
         await source.refreshUpcomingAiring(cache.cards, isDemanded: current);
       }
     } finally {
-      _running = false;
-      if (mounted) {
+      if (mounted && generation == _generation) {
+        _running = false;
+        _finishedAttempt = true;
         if (current()) setState(() {});
         if (_again) {
           _again = false;
@@ -166,6 +190,82 @@ class _HomeUpcomingEpisodesSectionState
     });
   }
 
+  // Recover once after a transient/partial request without turning the local
+  // countdown into a polling loop. A later explicit retry/resume can try again.
+  void _scheduleRecovery(bool complete) {
+    if (!_visible || complete || !_finishedAttempt || _automaticRetries >= 1) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      return;
+    }
+    if (_running || _retryTimer != null) return;
+    _retryTimer = Timer(const Duration(minutes: 2), () {
+      _retryTimer = null;
+      if (!mounted || !_visible) return;
+      _automaticRetries++;
+      _scheduleRefresh();
+    });
+  }
+
+  Widget _pending(BuildContext context) {
+    final layout = homePosterRailLayout(context, isPortrait: true);
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          HomeSectionHeader(title: widget.title),
+          Semantics(
+            label: AppLocalizations.of(context)!.loading,
+            excludeSemantics: true,
+            child: SizedBox(
+              height: layout.listHeight,
+              child: ListView.separated(
+                physics: const NeverScrollableScrollPhysics(),
+                padding: EdgeInsets.symmetric(
+                  horizontal: layout.horizontalPadding,
+                ),
+                scrollDirection: Axis.horizontal,
+                itemCount: 5,
+                separatorBuilder: (_, _) => SizedBox(width: layout.spacing),
+                itemBuilder: (_, _) => SizedBox(
+                  width: layout.cardWidth,
+                  child: const AnimePosterShimmer(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _retryRail(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      HomeSectionHeader(title: widget.title),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(appText(
+              context,
+              english: 'Could not load upcoming broadcasts.',
+              arabic: 'تعذّر تحميل مواعيد حلقاتك القادمة.',
+            )),
+            TextButton.icon(
+              onPressed: () => _scheduleRefresh(retry: true),
+              icon: const Icon(Icons.refresh_rounded),
+              label: Text(AppLocalizations.of(context)!.retry),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final account = ref.watch(animeWitcherAccountServiceProvider);
@@ -186,6 +286,7 @@ class _HomeUpcomingEpisodesSectionState
     final visible = owner != null && _appVisible && TickerMode.valuesOf(context).enabled;
     final changed = _owner != owner || !identical(_cache, cache);
     if (changed) {
+      _resetRequestState();
       _cache?.removeListener(_onShelfChanged);
       _owner = owner;
       _cache = cache?..addListener(_onShelfChanged);
@@ -199,6 +300,7 @@ class _HomeUpcomingEpisodesSectionState
     final items = widget.source.cachedUpcomingAiring(watching);
     final complete = cache?.hasCompleteSnapshot == true &&
         widget.source.hasCompleteUpcomingAiring(watching);
+    _scheduleRecovery(complete);
     final earliest = items.firstOrNull?.nextAiring;
     _scheduleExpiry(visible && earliest != null
         ? airingInstantFromUnixTime(earliest.unixTime)
@@ -224,7 +326,12 @@ class _HomeUpcomingEpisodesSectionState
               ),
       );
     }
-    if (items.isEmpty) return const SizedBox.shrink();
+    if (items.isEmpty) {
+      if (!visible || complete) return const SizedBox.shrink();
+      return !_finishedAttempt || _running
+          ? _pending(context)
+          : _retryRail(context);
+    }
     return MediaHorizontalList(
       showViewAll: complete,
       title: widget.title,
@@ -253,6 +360,7 @@ class _HomeUpcomingEpisodesSectionState
   void dispose() {
     _visible = false;
     _expiry?.cancel();
+    _retryTimer?.cancel();
     _cache?.removeListener(_onShelfChanged);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

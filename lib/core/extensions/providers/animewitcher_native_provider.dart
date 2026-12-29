@@ -155,7 +155,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     Iterable<MultimediaItem> watching, {
     DateTime Function() now = DateTime.now,
     bool Function()? isDemanded,
-  }) => _upcomingAiring.refresh(this, watching, now, isDemanded);
+    bool retry = false,
+  }) => _upcomingAiring.refresh(this, watching, now, isDemanded, retry);
 
   List<MultimediaItem> cachedUpcomingAiring(
     Iterable<MultimediaItem> watching, {

@@ -6016,8 +6016,17 @@ class AnimeWitcherAccountService {
   }) {
     final compact = _itemFromCompact(document.fields['animewitcher_item']);
     if (compact != null) {
-      _resolvedAnimeCache[animeId] = compact;
-      return compact;
+      // Older native shelf snapshots may store a legacy provider label or a
+      // nested episode URL. The list's doc_ref is authoritative; normalize
+      // only snapshots whose native URL already proves the same anime ID.
+      final item = AnimeWitcherSyncIds.animeIdFromUrl(compact.url) == animeId
+          ? compact.copyWith(
+              url: AnimeWitcherSyncIds.mainUrl(animeId),
+              provider: animeWitcherProvider,
+            )
+          : compact;
+      _resolvedAnimeCache[animeId] = item;
+      return item;
     }
     final fields = document.fields;
     final details = _map(fields['details']);

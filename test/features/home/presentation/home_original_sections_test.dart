@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -315,6 +316,7 @@ class _UpcomingAccount extends AnimeWitcherAccountService {
 
   Object? owner = 'fixture-owner';
   int watchingReads = 0;
+  Completer<void>? holdWatching;
   List<MultimediaItem> watching = [
     _item('later', 3, title: 'حارس الغابة'),
     _item('next', 2, title: 'نجمة المساء', latest: true),
@@ -342,9 +344,11 @@ class _UpcomingAccount extends AnimeWitcherAccountService {
     expect(category, LibraryCategory.watching);
     expect(manga, isFalse);
     watchingReads++;
+    final snapshot = List<MultimediaItem>.of(watching);
+    if (holdWatching case final held?) await held.future;
     return AnimeWitcherLibraryPage(
-      items: watching,
-      total: watching.length,
+      items: snapshot,
+      total: snapshot.length,
       nextCursor: null,
     );
   }
@@ -353,6 +357,7 @@ class _UpcomingAccount extends AnimeWitcherAccountService {
 class _UpcomingAiringTransport {
   final batches = <List<String>>[];
   final now = DateTime.now();
+  bool denyTiming = false;
 
   Dio get dio => Dio()..interceptors.add(
     InterceptorsWrapper(onRequest: (request, handler) {
@@ -375,6 +380,14 @@ class _UpcomingAiringTransport {
       }
       final ids = documents.map((path) => path.split('/').last).toList();
       batches.add(ids);
+      if (denyTiming) {
+        handler.resolve(Response<dynamic>(
+          requestOptions: request,
+          statusCode: 403,
+          data: '{"error":{"status":"PERMISSION_DENIED"}}',
+        ));
+        return;
+      }
       expect(
         mask,
         isNot(contains(anyOf('episode', 'latest_episode', 'name', 'poster_uri'))),
@@ -401,7 +414,11 @@ class _UpcomingAiringTransport {
           },
         });
       }
-      handler.resolve(Response<dynamic>(requestOptions: request, data: response));
+      expect(request.responseType, ResponseType.plain);
+      handler.resolve(Response<dynamic>(
+        requestOptions: request,
+        data: response.map(jsonEncode).join('\n'),
+      ));
     }),
   );
 }
@@ -861,6 +878,64 @@ void main() {
     expect(find.text(_upcomingTitle), findsNothing);
     expect(f.account!.watchingReads, 0);
     expect(f.transport!.batches, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('upcoming loading, failure and retry remain visible in Home', (
+    tester,
+  ) async {
+    final f = _Fixture(upcoming: true);
+    final held = Completer<void>();
+    f.account!.holdWatching = held;
+    f.transport!.denyTiming = true;
+    await _onlyShow(f, {upcomingEpisodesHomeSectionId});
+    await f.pump(tester, settle: false);
+    await _pumpHomeFrames(tester, frames: 12);
+    final rail = _rail(upcomingEpisodesHomeSectionId);
+    expect(find.descendant(of: rail, matching: find.byType(AnimePosterShimmer)),
+        findsWidgets);
+    expect(f.account!.watchingReads, 1);
+    held.complete();
+    await _pumpHomeFrames(tester, frames: 22);
+    expect(find.text('تعذّر تحميل مواعيد حلقاتك القادمة.'), findsOneWidget);
+    expect(f.transport!.batches, hasLength(1));
+    f.transport!.denyTiming = false;
+    final retry = AppLocalizations.of(tester.element(rail))!.retry;
+    await tester.tap(find.descendant(of: rail, matching: find.text(retry)));
+    await _pumpHomeFrames(tester, frames: 22);
+    expect(find.text('رحلة الأفق'), findsOneWidget);
+    expect(find.text('تعذّر تحميل مواعيد حلقاتك القادمة.'), findsNothing);
+    expect(f.account!.watchingReads, 1, reason: 'retry timing, not membership');
+    expect(f.transport!.batches, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('new owner loads while previous Watching request is still held', (
+    tester,
+  ) async {
+    final f = _Fixture(upcoming: true);
+    final held = Completer<void>();
+    f.account!.holdWatching = held;
+    f.account!.watching = [_item('early', 0, title: 'old account')];
+    await _onlyShow(f, {upcomingEpisodesHomeSectionId});
+    await f.pump(tester, settle: false);
+    await _pumpHomeFrames(tester, frames: 12);
+    expect(f.account!.watchingReads, 1);
+    f.account!
+      ..owner = 'new-owner'
+      ..holdWatching = null
+      ..watching = [_item('next', 2, title: 'new account')];
+    f.scope.read(accountDataRevisionProvider.notifier).bump();
+    await _pumpHomeFrames(tester, frames: 22);
+    expect(find.text('new account'), findsOneWidget);
+    expect(find.text('old account'), findsNothing);
+    expect(f.account!.watchingReads, 2);
+    held.complete();
+    await _pumpHomeFrames(tester);
+    expect(find.text('old account'), findsNothing);
+    expect(find.text('new account'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
 

@@ -82,6 +82,7 @@ class _UpcomingAiringCache {
     Iterable<MultimediaItem> watching,
     DateTime Function() now,
     bool Function()? isDemanded,
+    bool retry,
   ) async {
     final ids = <String>{for (final item in watching) if (_id(item) case final id?) id};
     final requested = ids.toList(growable: false);
@@ -92,7 +93,7 @@ class _UpcomingAiringCache {
       final at = now();
       for (final id in requested.skip(start).take(_batchSize)) {
         if (_entries[id]?.expiresAt.isAfter(at) == true ||
-            _retryAfter[id]?.isAfter(at) == true) {
+            (!retry && _retryAfter[id]?.isAfter(at) == true)) {
           continue;
         }
         if (_reads[id] case final pending?) {
@@ -117,6 +118,38 @@ class _UpcomingAiringCache {
     }
   }
 
+  // The production Firestore REST API can stream newline-delimited JSON.
+  // Asking Dio to decode the entire body as JSON drops all rows on that wire
+  // format. Accept both representations and preserve valid rows on a partial
+  // stream, without treating an omitted/invalid row as an explicit miss.
+  static Iterable<dynamic> _rows(dynamic data) sync* {
+    if (data is List) {
+      yield* data;
+    } else if (data is Map) {
+      yield data;
+    } else if (data is String && data.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(data);
+        if (decoded is List) {
+          yield* decoded;
+        } else if (decoded is Map) {
+          yield decoded;
+        }
+        return;
+      } on FormatException {
+        for (final line in const LineSplitter().convert(data)) {
+          if (line.trim().isEmpty) continue;
+          try {
+            final row = jsonDecode(line);
+            if (row is Map) yield row;
+          } on FormatException {
+            // A truncated final line must not erase the preceding rows.
+          }
+        }
+      }
+    }
+  }
+
   Future<void> _readBatch(
     AnimeWitcherNativeProvider provider,
     List<String> ids,
@@ -126,6 +159,46 @@ class _UpcomingAiringCache {
       for (final id in ids) provider._firestoreDocumentName('anime_list/$id'): id,
     };
     final resolved = <String>{};
+    final noDeadline = <String>{};
+
+    void remember(String id, Map<String, dynamic>? fields, {
+      bool preserveEcchi = false,
+    }) {
+      final at = now();
+      final status = fields == null ? null : provider._statusFromHit(fields);
+      final airing = fields != null && status == ShowStatus.ongoing
+          ? provider._broadcastAiringFromHit(
+              fields,
+              provider._readHitMap(fields['details']),
+            )
+          : null;
+      final future = airingInstantFromUnixTime(airing?.unixTime ?? 0)
+              ?.isAfter(at) ==
+          true;
+      final previous = _entries.remove(id);
+      _entries[id] = (
+        airing: future ? airing : null,
+        ecchi: (preserveEcchi && previous?.ecchi == true) ||
+            provider._containsEcchiTag(
+          provider._stringList(fields?['tags']),
+        ),
+        expiresAt: at.add(future ? _ttl : _absentTtl),
+      );
+      resolved.add(id);
+      _retryAfter.remove(id);
+      if (status == ShowStatus.ongoing && airing == null) {
+        noDeadline.add(id);
+      } else {
+        noDeadline.remove(id);
+      }
+    }
+
+    bool denied(int? status) => status == 401 || status == 403;
+    var blocked = false;
+    bool ok(Response<dynamic> response) =>
+        response.statusCode == null ||
+        (response.statusCode! >= 200 && response.statusCode! < 300);
+
     try {
       final response = await provider._dio.post<dynamic>(
         provider._firestoreBatchGetUrl(),
@@ -133,41 +206,120 @@ class _UpcomingAiringCache {
           'documents': names.keys.toList(growable: false),
           'mask': {'fieldPaths': _mask},
         },
-        options: provider._jsonOptions(timeout: const Duration(seconds: 8)),
+        options: provider._jsonOptions(timeout: const Duration(seconds: 8))
+          ..responseType = ResponseType.plain,
       );
-      final at = now();
-      for (final raw in provider._list(response.data)) {
-        final row = provider._readHitMap(raw);
-        final found = provider._readHitMap(row['found']);
-        final id = names[provider._text(found['name'] ?? row['missing'])];
-        if (id == null || !resolved.add(id)) continue;
-        final fields = provider._firestoreFields(found['fields']);
-        final status = provider._statusFromHit(fields);
-        final airing = status == ShowStatus.ongoing
-            ? provider._broadcastAiringFromHit(
-                fields,
-                provider._readHitMap(fields['details']),
-              )
-            : null;
-        final future = airingInstantFromUnixTime(airing?.unixTime ?? 0)
-                ?.isAfter(at) ==
-            true;
-        _entries.remove(id);
-        _entries[id] = (
-          airing: future ? airing : null,
-          ecchi: provider._containsEcchiTag(provider._stringList(fields['tags'])),
-          expiresAt: at.add(future ? _ttl : _absentTtl),
-        );
-        _retryAfter.remove(id);
+      blocked = denied(response.statusCode);
+      if (ok(response)) {
+        for (final raw in _rows(response.data)) {
+          final row = provider._readHitMap(raw);
+          final found = provider._readHitMap(row['found']);
+          final id = names[provider._text(found['name'] ?? row['missing'])];
+          if (id == null || resolved.contains(id)) continue;
+          if (found.isNotEmpty) {
+            final rawFields = found['fields'];
+            if (rawFields != null && rawFields is! Map) continue;
+            remember(id, provider._firestoreFields(rawFields));
+          } else if (row['missing'] != null) {
+            remember(id, null);
+          }
+        }
       }
+    } on DioException catch (error) {
+      blocked = denied(error.response?.statusCode);
     } catch (_) {
       // Preserve still-future cached dates on offline or partial failure.
-      // Do not mark an unreturned document as conclusively unscheduled.
+    }
+
+    // Some deployments reject batchGet but allow the same public anime_list
+    // query the original broadcast schedule uses. Query ONLY unresolved
+    // document names, with the identical mask, not a whole day or week.
+    final unresolved = names.keys
+        .where((name) => !resolved.contains(names[name]))
+        .toList(growable: false);
+    if (!blocked && unresolved.isNotEmpty) {
+      try {
+        final response = await provider._dio.post<dynamic>(
+          provider._firestoreRunQueryUrl(),
+          data: {
+            'structuredQuery': {
+              'select': {
+                'fields': [for (final path in _mask) {'fieldPath': path}],
+              },
+              'from': [{'collectionId': 'anime_list'}],
+              'where': {
+                'fieldFilter': {
+                  'field': {'fieldPath': '__name__'},
+                  'op': 'IN',
+                  'value': {
+                    'arrayValue': {
+                      'values': [
+                        for (final name in unresolved) {'referenceValue': name},
+                      ],
+                    },
+                  },
+                },
+              },
+              'limit': unresolved.length,
+            },
+          },
+          options: provider._jsonOptions(timeout: const Duration(seconds: 8))
+            ..responseType = ResponseType.plain,
+        );
+        blocked = denied(response.statusCode);
+        if (ok(response)) {
+          for (final raw in _rows(response.data)) {
+            final document = provider._readHitMap(
+              provider._readHitMap(raw)['document'],
+            );
+            final id = names[provider._text(document['name'])];
+            if (id == null || resolved.contains(id)) continue;
+            final fields = document['fields'];
+            if (fields != null && fields is! Map) continue;
+            remember(id, provider._firestoreFields(fields));
+          }
+        }
+      } on DioException catch (error) {
+        blocked = denied(error.response?.statusCode);
+      } catch (_) {
+        // An interrupted query is not proof of a missing date.
+      }
+    }
+
+    // The original broadcast grid searches the series index first. If the
+    // catalog index has a deadline absent from a document projection, recover
+    // it via the same configured schedule source, filtered to these exact IDs.
+    // Do not bootstrap another configuration request purely for an empty shelf.
+    final indexed = ids.where((id) =>
+        !resolved.contains(id) || noDeadline.contains(id)).toSet();
+    if (!blocked && indexed.isNotEmpty && provider._algoliaApiKey.isNotEmpty) {
+      try {
+        final payload = await provider._algoliaQuery(
+          'series',
+          hitsPerPage: indexed.length,
+          maxHitsPerPage: _batchSize,
+          filters: provider._filterGroup('objectID', indexed, 'OR'),
+          attributes: ['objectID', ..._mask],
+          throwOnFailure: true,
+          highlight: false,
+        );
+        for (final raw in provider._list(payload['hits'])) {
+          final hit = provider._readHitMap(raw);
+          final id = provider._text(hit['objectID']);
+          if (!indexed.contains(id)) continue;
+          remember(id, hit, preserveEcchi: true);
+        }
+      } catch (_) {
+        // Keep any confirmed Firestore projections.
+      }
     }
     final at = now();
     final retryAt = at.add(_retryDelay);
     for (final id in ids) {
-      if (!resolved.contains(id)) _retryAfter[id] = retryAt;
+      if (!resolved.contains(id)) {
+        if (blocked) _entries.remove(id);
+        _retryAfter[id] = retryAt;
+      }
     }
     while (_entries.length > _maxEntries) {
       _entries.remove(_entries.keys.first);

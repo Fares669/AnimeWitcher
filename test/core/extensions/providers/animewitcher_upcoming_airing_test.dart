@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -23,9 +26,18 @@ void main() {
     var clock = DateTime.utc(2026, 12, 29, 8);
     final deadline = clock.add(const Duration(hours: 2));
     final requests = <List<String>>[];
+    final fallbackRequests = <RequestOptions>[];
     var omitLast = false;
     var hidden = true;
     dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      if (options.uri.path.endsWith('/documents:runQuery')) {
+        fallbackRequests.add(options);
+        handler.resolve(Response<dynamic>(
+          requestOptions: options,
+          data: '[{"readTime":"2026-12-29T08:00:00Z"}]',
+        ));
+        return;
+      }
       expect(options.uri.path, endsWith('/documents:batchGet'));
       final names = List<String>.from(options.data['documents'] as List);
       final ids = names.map((name) => name.split('/').last).toList();
@@ -109,10 +121,217 @@ void main() {
     expect(source.hasCompleteUpcomingAiring(partial, now: clock), isFalse);
     await source.refreshUpcomingAiring(partial, now: now);
     expect(requests, hasLength(5), reason: 'Missing response body backs off');
+    expect(fallbackRequests, hasLength(1));
     clock = clock.add(const Duration(minutes: 2));
     omitLast = false;
     await source.refreshUpcomingAiring(partial, now: now);
     expect(requests, hasLength(6));
     expect(source.hasCompleteUpcomingAiring(partial, now: clock), isTrue);
   });
+
+  for (final newlineDelimited in [true, false]) {
+    test('real Dio wire accepts ${newlineDelimited ? 'NDJSON' : 'JSON array'}', () async {
+      final clock = DateTime.utc(2026, 12, 29, 8);
+      final deadline = clock.add(const Duration(hours: 3));
+      final adapter = _WireAdapter((request) {
+        expect(request.uri.path, endsWith('/documents:batchGet'));
+        expect(request.responseType, ResponseType.plain);
+        final names = List<String>.from(request.data['documents'] as List);
+        final rows = [
+          {'missing': names.last},
+          {'found': _document(names.first, deadline)},
+        ];
+        return _wire(newlineDelimited
+          ? rows.map(jsonEncode).join('\n')
+          : jsonEncode(rows));
+      });
+      final dio = Dio()..httpClientAdapter = adapter;
+      addTearDown(() => dio.close(force: true));
+      final source = AnimeWitcherNativeProvider(
+        dio, SettingsRepository(MemoryStorageService()),
+      );
+      final items = [_item('known'), _item('missing')];
+      await source.refreshUpcomingAiring(items, now: () => clock);
+      expect(source.cachedUpcomingAiring(items, now: clock).single.title, 'known');
+      expect(source.hasCompleteUpcomingAiring(items, now: clock), isTrue);
+      expect(adapter.requests, hasLength(1));
+    });
+  }
+
+  test('truncated batch retains good rows, queries only unresolved names', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final deadline = clock.add(const Duration(hours: 2));
+    final adapter = _WireAdapter((request) {
+      if (request.uri.path.endsWith(':batchGet')) {
+        final names = List<String>.from(request.data['documents'] as List);
+        return _wire('${jsonEncode({'found': _document(names.first, deadline)})}\n{"found":');
+      }
+      expect(request.uri.path, endsWith('/documents:runQuery'));
+      final query = request.data['structuredQuery'] as Map;
+      expect(query['limit'], 1);
+      final filter = query['where']['fieldFilter'];
+      expect(filter['field']['fieldPath'], '__name__');
+      expect(filter['op'], 'IN');
+      final refs = filter['value']['arrayValue']['values'] as List;
+      expect(refs, hasLength(1));
+      final name = refs.single['referenceValue'] as String;
+      expect(name, endsWith('/anime_list/late'));
+      final fields = (query['select']['fields'] as List)
+          .map((field) => field['fieldPath']);
+      expect(fields, contains('nextEpTimeInSec'));
+      expect(fields, isNot(contains('poster')));
+      return _wire(jsonEncode([
+        {'document': _document(name, deadline.add(const Duration(hours: 2)))},
+      ]));
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+    );
+    final items = [_item('early'), _item('late')];
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock).map((item) => item.title),
+        ['early', 'late']);
+    expect(source.hasCompleteUpcomingAiring(items, now: clock), isTrue);
+    expect(adapter.requests, hasLength(2));
+  });
+
+  test('unsupported batch uses the exact public schedule query, denied data does not', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final deadline = clock.add(const Duration(hours: 2));
+    var firstStatus = 405;
+    final adapter = _WireAdapter((request) {
+      if (request.uri.path.endsWith(':batchGet')) {
+        return _wire('{"error":{}}', status: firstStatus);
+      }
+      expect(request.uri.path, endsWith('/documents:runQuery'));
+      final query = request.data['structuredQuery'] as Map;
+      final refs = query['where']['fieldFilter']['value']['arrayValue']['values'] as List;
+      final name = refs.single['referenceValue'] as String;
+      expect(name, endsWith('/anime_list/available'));
+      return _wire(jsonEncode([{'document': _document(name, deadline)}]));
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+    );
+    final items = [_item('available')];
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock), hasLength(1));
+    expect(adapter.requests, hasLength(2));
+
+    firstStatus = 403;
+    final denied = [_item('denied')];
+    await source.refreshUpcomingAiring(denied, now: () => clock);
+    expect(source.hasCompleteUpcomingAiring(denied, now: clock), isFalse);
+    expect(source.cachedUpcomingAiring(denied, now: clock), isEmpty);
+    expect(adapter.requests, hasLength(3));
+    await source.refreshUpcomingAiring(denied, now: () => clock);
+    expect(adapter.requests, hasLength(3), reason: 'retry cooldown');
+    await source.refreshUpcomingAiring(denied, now: () => clock, retry: true);
+    expect(adapter.requests, hasLength(4), reason: 'explicit retry');
+  });
+
+
+  test('missing date can use the original series index, filtered to exact IDs', () async {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final deadline = clock.add(const Duration(hours: 2));
+    final adapter = _WireAdapter((request) {
+      if (request.uri.path.endsWith(':batchGet')) {
+        final names = List<String>.from(request.data['documents'] as List);
+        return _wire(jsonEncode([
+          {
+            'found': {
+              'name': names.single,
+              'fields': {'state': {'stringValue': 'مستمر'}},
+            },
+          },
+        ]));
+      }
+      if (request.uri.path.endsWith('/Settings/constants')) {
+        return _wire(jsonEncode({
+          'fields': {
+            'search_settings': {
+              'mapValue': {
+                'fields': {
+                  'app_id_v3': {'stringValue': 'SCHEDAPP'},
+                  'api_key': {'stringValue': 'fixture-key'},
+                },
+              },
+            },
+          },
+        }));
+      }
+      expect(request.uri.path, endsWith('/indexes/series/query'));
+      final params = Uri.splitQueryString(request.data['params'] as String);
+      expect(params['filters'], 'objectID:"indexed"');
+      expect(params['hitsPerPage'], '1');
+      expect(jsonDecode(params['attributesToRetrieve']!),
+          contains('details.nextAiringAt'));
+      return _wire(jsonEncode({
+        'hits': [
+          {'objectID': 'unrelated', 'nextEpTimeInSec': deadline.toIso8601String()},
+          {
+            'objectID': 'indexed',
+            'details': {
+              'state': 'مستمر',
+              'nextAiringAt': deadline.toIso8601String(),
+            },
+          },
+        ],
+      }));
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(MemoryStorageService()),
+      algoliaSearchApiKey: 'fixture-key',
+    );
+    final items = [_item('indexed')];
+    await source.refreshUpcomingAiring(items, now: () => clock);
+    expect(source.cachedUpcomingAiring(items, now: clock).single.title, 'indexed');
+    expect(source.hasCompleteUpcomingAiring(items, now: clock), isTrue);
+    expect(adapter.requests, hasLength(3));
+  });
+
 }
+
+class _WireAdapter implements HttpClientAdapter {
+  _WireAdapter(this.respond);
+
+  final ResponseBody Function(RequestOptions) respond;
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return respond(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ResponseBody _wire(String data, {int status = 200}) => ResponseBody.fromString(
+  data,
+  status,
+  headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+);
+
+Map<String, dynamic> _document(String name, DateTime date) => {
+  'name': name,
+  'fields': {
+    'details': {
+      'mapValue': {
+        'fields': {'state': {'stringValue': 'مستمر'}},
+      },
+    },
+    'nextEpTimeInSec': {'timestampValue': date.toIso8601String()},
+  },
+};
