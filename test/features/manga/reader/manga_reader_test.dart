@@ -120,6 +120,7 @@ final class _EmptyReaderPageCache extends MangaReaderPageCache {
 
 final class _MemoryReaderPageCache extends MangaReaderPageCache {
   final entries = <String, List<MangaPage>>{};
+  final writtenChapterIds = <String>[];
 
   @override
   Future<List<MangaPage>?> get(String mangaId, MangaChapter chapter) async =>
@@ -131,7 +132,13 @@ final class _MemoryReaderPageCache extends MangaReaderPageCache {
     MangaChapter chapter,
     List<MangaPage> pages,
   ) async {
+    writtenChapterIds.add(chapter.id);
     entries[chapter.id] = List.unmodifiable(pages);
+  }
+
+  @override
+  Future<void> remove(String mangaId, MangaChapter chapter) async {
+    entries.remove(chapter.id);
   }
 }
 
@@ -991,7 +998,7 @@ void main() {
     );
   });
 
-  test('stream request shares an in-flight adjacent chapter fetch', () async {
+  test('stream request shares an adjacent fetch and its cache write', () async {
     const first = MangaChapter(
       id: 'a',
       mangaId: 'm1',
@@ -1015,6 +1022,7 @@ void main() {
         await allowResponse.future;
       },
     );
+    final cache = _MemoryReaderPageCache();
     final controller = MangaReaderController(
       provider: provider,
       progressRepository: _ReaderProgressRepository(),
@@ -1026,7 +1034,7 @@ void main() {
       ),
       chapter: first,
       chapters: const [first, second],
-      pageCache: _EmptyReaderPageCache(),
+      pageCache: cache,
     );
     addTearDown(controller.dispose);
 
@@ -1039,6 +1047,72 @@ void main() {
 
     expect(await appended, orderedEquals(pages));
     expect(provider.requestedChapterIds, ['a', 'b']);
+    expect(cache.writtenChapterIds, ['a', 'b']);
+  });
+
+  test('visible open shares one cache write but an explicit reload writes again',
+      () async {
+    const first = MangaChapter(
+      id: 'a',
+      mangaId: 'm1',
+      url: 'https://example.test/a',
+      name: 'A',
+      number: 1,
+    );
+    const second = MangaChapter(
+      id: 'b',
+      mangaId: 'm1',
+      url: 'https://example.test/b',
+      name: 'B',
+      number: 2,
+    );
+    final started = Completer<void>();
+    final allowResponse = Completer<void>();
+    final provider = _ReaderProvider(
+      onMangaPageRequest: (chapter) async {
+        if (chapter != second) return;
+        if (!started.isCompleted) started.complete();
+        await allowResponse.future;
+      },
+    );
+    final cache = _MemoryReaderPageCache();
+    final controller = MangaReaderController(
+      provider: provider,
+      progressRepository: _ReaderProgressRepository(),
+      manga: MultimediaItem(
+        title: 'Reader Manga',
+        url: 'https://example.test/title',
+        posterUrl: '',
+        contentType: MultimediaContentType.manga,
+      ),
+      chapter: first,
+      chapters: const [first, second],
+      pageCache: cache,
+    );
+    addTearDown(controller.close);
+
+    await controller.load();
+    await started.future;
+    final opening = controller.openChapter(second);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.isLoading, isTrue);
+    allowResponse.complete();
+    await opening;
+
+    expect(controller.currentChapter, second);
+    expect(controller.pages, orderedEquals(pages));
+    expect(controller.error, isNull);
+    expect(provider.requestedChapterIds, ['a', 'b']);
+    expect(cache.writtenChapterIds, ['a', 'b']);
+
+    // The provider deliberately returns the same constant list again;
+    // publication is tied to a request, not the identity of its contents.
+    await controller.reload();
+    expect(controller.currentChapter, second);
+    expect(controller.pages, orderedEquals(pages));
+    expect(controller.error, isNull);
+    expect(provider.requestedChapterIds, ['a', 'b', 'b']);
+    expect(cache.writtenChapterIds, ['a', 'b', 'b']);
   });
 
   test('older chapter preloads fall back to the page-list cache', () async {

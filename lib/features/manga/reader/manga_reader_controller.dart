@@ -19,6 +19,15 @@ export 'manga_reader_settings.dart' show MangaReaderMode;
 
 typedef _PageListKey = (String, String, String);
 
+// Only consumers of the very same remote request share its publication.
+// Neither chapter keys nor provider page-list identity identify a refresh.
+final class _RemoteChapterPages {
+  _RemoteChapterPages(this.pages);
+
+  final List<MangaPage> pages;
+  Future<void>? cacheWrite;
+}
+
 /// A clamped display position that is not yet a reading checkpoint.
 typedef MangaClampedResumeArtwork = ({
   MangaPage page,
@@ -115,7 +124,7 @@ class MangaReaderController extends ChangeNotifier {
   Timer? _progressTimer;
   final _preloadedChapterPages = <_PageListKey, List<MangaPage>>{};
   final _preloadingChapters = <_PageListKey>{};
-  final _remotePageRequests = <_PageListKey, Future<List<MangaPage>>>{};
+  final _remotePageRequests = <_PageListKey, Future<_RemoteChapterPages>>{};
   final Set<Future<void>> _cacheOperations = <Future<void>>{};
   bool _disposed = false;
   Future<void>? _closing;
@@ -265,9 +274,9 @@ class MangaReaderController extends ChangeNotifier {
       if (stale()) return;
       final pages = localPages.isNotEmpty
           ? localPages
-          : preloaded ?? cached ?? remote ?? const <MangaPage>[];
-      if (remote != null && remote.isNotEmpty) {
-        await _trackCacheOperation(_pageCache.put(mangaId, chapter, remote));
+          : preloaded ?? cached ?? remote?.pages ?? const <MangaPage>[];
+      if (remote != null && remote.pages.isNotEmpty) {
+        await _publishRemotePages(mangaId, chapter, remote);
         if (stale()) return;
       }
       _pages = pages;
@@ -310,23 +319,33 @@ class MangaReaderController extends ChangeNotifier {
     }
   }
 
-  Future<List<MangaPage>> _requestRemotePages(MangaChapter chapter) {
+  Future<_RemoteChapterPages> _requestRemotePages(MangaChapter chapter) async {
     final provider = _providerForRequest();
     if (provider == null) throw const MangaReaderSourceUnavailable();
-    return provider.getMangaChapterPages(manga.url, chapter);
+    return _RemoteChapterPages(
+      await provider.getMangaChapterPages(manga.url, chapter),
+    );
   }
 
-  Future<List<MangaPage>> _fetchRemotePages(MangaChapter chapter) {
+  Future<_RemoteChapterPages> _fetchRemotePages(MangaChapter chapter) {
     final key = _pageListKey(chapter);
     return _remotePageRequests.putIfAbsent(key, () {
       // The visible request can arrive while a speculative preload is still
-      // downloading. Share the fetch, not the cache/reader side effects.
-      return Future<List<MangaPage>>.sync(() => _requestRemotePages(chapter))
-          .whenComplete(() {
-            _remotePageRequests.remove(key);
-          });
+      // downloading. Share the fetch and its eventual cache publication,
+      // not the reader state or any caller's decision that the load is stale.
+      return _requestRemotePages(chapter).whenComplete(() {
+        _remotePageRequests.remove(key);
+      });
     });
   }
+
+  Future<void> _publishRemotePages(
+    String mangaId,
+    MangaChapter chapter,
+    _RemoteChapterPages remote,
+  ) => remote.cacheWrite ??= _trackCacheOperation(
+    _pageCache.put(mangaId, chapter, remote.pages),
+  );
 
   /// Resolves a chapter's pages without opening it: downloaded pages
   /// first, then the preload this controller already fetched, then the
@@ -354,10 +373,10 @@ class MangaReaderController extends ChangeNotifier {
       }
       final remote = await _fetchRemotePages(chapter);
       if (_disposed) return const <MangaPage>[];
-      if (remote.isNotEmpty) {
-        await _trackCacheOperation(_pageCache.put(mangaId, chapter, remote));
+      if (remote.pages.isNotEmpty) {
+        await _publishRemotePages(mangaId, chapter, remote);
       }
-      return List<MangaPage>.unmodifiable(remote);
+      return List<MangaPage>.unmodifiable(remote.pages);
     } catch (_) {
       return const <MangaPage>[];
     }
@@ -439,9 +458,10 @@ class MangaReaderController extends ChangeNotifier {
               ? await _trackCacheOperation(_pageCache.get(mangaId, chapter))
               : null;
           if (_disposed) return;
-          final pages = local.isNotEmpty
-              ? local
-              : cached ?? await _fetchRemotePages(chapter);
+          final remote = local.isEmpty && cached == null
+              ? await _fetchRemotePages(chapter)
+              : null;
+          final pages = local.isNotEmpty ? local : cached ?? remote!.pages;
           if (_disposed) return;
           // Local pages must be validated again when actually navigating.
           if (pages.isNotEmpty && local.isEmpty) {
@@ -450,10 +470,8 @@ class MangaReaderController extends ChangeNotifier {
               pages,
               frozen: cached != null && _frozenCachePages,
             );
-            if (local.isEmpty && cached == null) {
-              await _trackCacheOperation(
-                _pageCache.put(mangaId, chapter, pages),
-              );
+            if (remote != null) {
+              await _publishRemotePages(mangaId, chapter, remote);
             }
           }
         } catch (_) {

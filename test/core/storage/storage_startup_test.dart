@@ -56,6 +56,12 @@ void main() {
         'timestamp': 250,
         'animeWitcherSyncedUid': owner,
       };
+      const episodeKey = 'EP_https://fixture.invalid/episode';
+      const episodeResume = <String, dynamic>{
+        ...resume,
+        'position': 90,
+        'episode': 2,
+      };
       final library = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
       await library.put(url, <String, dynamic>{
         'title': 'Fixture',
@@ -71,7 +77,11 @@ void main() {
         'unrelated_setting': 'keep',
       });
       final history = await Hive.openBox<dynamic>(StorageService.kHistoryBox);
-      await history.put(url, resume);
+      await history.putAll({
+        url: resume,
+        episodeKey: episodeResume,
+        'legacy_scalar': 42,
+      });
       final extensions = await Hive.openBox<dynamic>(
         StorageService.kExtensionsBox,
       );
@@ -167,6 +177,9 @@ void main() {
       );
       expect(store.getContinueWatching(), [resume]);
       expect(store.getWatchHistory(), [resume]);
+      final migrated = Hive.box<dynamic>(StorageService.kContinueWatchingBox);
+      expect(migrated.get(episodeKey), episodeResume);
+      expect(migrated.containsKey('legacy_scalar'), isFalse);
       expect(
         Hive.box<dynamic>(StorageService.kSettingsBox).get(_migrationKey),
         isTrue,

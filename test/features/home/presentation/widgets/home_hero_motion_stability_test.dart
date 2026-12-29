@@ -205,4 +205,190 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  testWidgets(
+    'leading Hero skips fully offscreen scroll work and resumes in the first frame',
+    (tester) async {
+      final scroll = ScrollController();
+      final mode = ValueNotifier((leading: false, reducedMotion: false));
+      final visibility = VisibilityDetectorController.instance;
+      final originalInterval = visibility.updateInterval;
+      final originalFallback = artworkFallbackEnabled.value;
+      // Deliberately leave the visibility callback throttled during return.
+      visibility.updateInterval = const Duration(seconds: 1);
+      artworkFallbackEnabled.value = false;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 720);
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        visibility.notifyNow();
+        await tester.pump();
+        scroll.dispose();
+        mode.dispose();
+        visibility.updateInterval = originalInterval;
+        artworkFallbackEnabled.value = originalFallback;
+        tester.view.reset();
+      });
+
+      final movies = [
+        MultimediaItem(
+          title: 'Leading hero trace',
+          url: 'https://fixture.invalid/leading-hero',
+          posterUrl: '',
+        ),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(isDesktopOS: true),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: ValueListenableBuilder(
+                valueListenable: mode,
+                builder: (context, state, _) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    disableAnimations: state.reducedMotion,
+                    reduceMotion: state.reducedMotion,
+                  ),
+                  child: CustomScrollView(
+                    controller: scroll,
+                    slivers: [
+                      SliverToBoxAdapter(
+                        child: HomeHeroCarousel(
+                          scrollController: scroll,
+                          parallaxStartsAtScrollOrigin: state.leading,
+                          movies: movies,
+                        ),
+                      ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 3000)),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      visibility.notifyNow();
+      await tester.pump();
+
+      final hero = find.byType(HomeHeroCarousel, skipOffstage: false);
+      final artwork = find.byType(FallbackPosterImage, skipOffstage: false);
+      final caption = find.text('Leading hero trace', skipOffstage: false);
+      final clip = find
+          .ancestor(
+            of: artwork,
+            matching: find.byType(ClipRect, skipOffstage: false),
+          )
+          .first;
+      double artTop() =>
+          tester.getTopLeft(artwork).dy - tester.getTopLeft(hero).dy;
+      double captionTop() =>
+          tester.getTopLeft(caption).dy - tester.getTopLeft(hero).dy;
+      final initialArtTop = artTop();
+      final initialCaptionTop = captionTop();
+      final originalHeight = tester.getSize(hero).height;
+
+      Future<int> countHiddenBuilds() async {
+        final height = tester.getSize(hero).height;
+        scroll.jumpTo(height + 100);
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.getBottomLeft(hero).dy, lessThan(0));
+        visibility.notifyNow();
+        await tester.pump();
+        // The leading SliverToBoxAdapter retains its child while the
+        // viewport is on a different rail.
+        expect(hero, findsOneWidget);
+        final layers = find
+            .descendant(
+              of: clip,
+              matching: find.byWidgetPredicate(
+                (w) => w is ValueListenableBuilder<int>,
+                skipOffstage: false,
+              ),
+              skipOffstage: false,
+            )
+            .evaluate()
+            .toSet();
+        expect(layers, hasLength(2));
+        var builds = 0;
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previous?.call(element, builtOnce);
+          if (layers.contains(element)) builds++;
+        };
+        try {
+          for (var i = 1; i <= 120; i++) {
+            scroll.jumpTo(height + 100 + i * 5);
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+        } finally {
+          debugOnRebuildDirtyWidget = previous;
+        }
+        return builds;
+      }
+
+      // Same widget, viewport, offset sequence and artwork state. With no
+      // geometric contract, preserve the previous unrestricted behavior.
+      final unbounded = await countHiddenBuilds();
+      scroll.jumpTo(0);
+      await tester.pump(const Duration(milliseconds: 16));
+      mode.value = (leading: true, reducedMotion: false);
+      await tester.pump();
+      final leading = await countHiddenBuilds();
+      scroll.jumpTo(72);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(artTop(), closeTo(initialArtTop + 72 * .1, .01));
+      expect(captionTop(), closeTo(initialCaptionTop - 72 * .2, .01));
+
+      // A height change can make a previously culled layer visible while
+      // its raw scroll offset has not changed at all. The next frame must
+      // already paint from the actual offset, including with Reduce Motion.
+      mode.value = (leading: true, reducedMotion: true);
+      await tester.pump();
+      scroll.jumpTo(originalHeight + 50);
+      await tester.pump(const Duration(milliseconds: 16));
+      scroll.jumpTo(originalHeight + 100);
+      await tester.pump(const Duration(milliseconds: 16));
+      final hiddenOffset = scroll.offset;
+      tester.view.physicalSize = const Size(1200, 1100);
+      await tester.pump();
+      expect(tester.getBottomLeft(hero).dy, greaterThan(0));
+      expect(scroll.offset, hiddenOffset);
+      expect(artTop(), closeTo(initialArtTop + hiddenOffset * .1, .01));
+      final resizedCaptionTop = captionTop();
+      // Revisit the previously notified offset. This must still repaint,
+      // not reuse the stale notification from before the viewport grew.
+      scroll.jumpTo(originalHeight + 50);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(artTop(), closeTo(initialArtTop + scroll.offset * .1, .01));
+      expect(captionTop(), closeTo(resizedCaptionTop + 50 * .2, .01));
+      final resized = await countHiddenBuilds();
+      scroll.jumpTo(72);
+      await tester.pump(const Duration(milliseconds: 16));
+      final reducedCaptionTop = captionTop();
+      expect(artTop(), closeTo(initialArtTop + 72 * .1, .01));
+      scroll.jumpTo(0);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(artTop(), closeTo(initialArtTop, .01));
+      expect(captionTop(), closeTo(reducedCaptionTop + 72 * .2, .01));
+      debugPrint(
+        'HERO_OFFSCREEN_120 unbounded_builds=$unbounded '
+        'leading_builds=$leading resized_reduced_builds=$resized',
+      );
+      expect(unbounded, 240);
+      expect(leading, 0);
+      expect(resized, 0);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
 }

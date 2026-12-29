@@ -44,18 +44,30 @@ class LocalProxyService {
 
   static LocalProxyService get instance => _instance;
 
-  LocalProxyService._internal() : _lookup = InternetAddress.lookup;
+  LocalProxyService._internal()
+    : _lookup = InternetAddress.lookup,
+      _bindServer = _bindLoopback;
 
   @visibleForTesting
-  LocalProxyService.forTesting(this._lookup);
+  LocalProxyService.forTesting(
+    this._lookup, {
+    Future<HttpServer> Function()? bindServer,
+  }) : _bindServer = bindServer ?? _bindLoopback;
 
   final Future<List<InternetAddress>> Function(String) _lookup;
+  final Future<HttpServer> Function() _bindServer;
+
+  static Future<HttpServer> _bindLoopback() =>
+      HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
   void _debugPrint(String? message) {
     debugPrint(redactPlaybackLog(message ?? ''));
   }
 
   HttpServer? _server;
+  Future<void>? _starting;
+  Future<void>? _stopping;
+  int _shutdownGeneration = 0;
   int _serverPort = 0;
   final Map<String, String> _playlists = {};
 
@@ -63,17 +75,42 @@ class LocalProxyService {
 
   int get port => _serverPort;
 
-  Future<void> startServer() async {
-    if (_server != null) return;
+  Future<void> startServer() {
+    final stopping = _stopping;
+    if (stopping != null) {
+      final generation = _shutdownGeneration;
+      return stopping.then<void>((_) async {
+        // A later shutdown cancels a start queued behind this one.
+        if (_shutdownGeneration == generation) await startServer();
+      });
+    }
+    if (_server != null) return Future<void>.value();
+    // Bind is asynchronous. Share the pending operation so two callers
+    // cannot each allocate a port/listener and overwrite the other's handle.
+    return _starting ??= _startServer().whenComplete(() {
+      _starting = null;
+    });
+  }
+
+  Future<void> _startServer() async {
+    HttpServer? server;
     try {
-      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      _serverPort = _server!.port;
+      server = await _bindServer();
+      if (_stopping != null) {
+        // Shutdown happened while the bind was pending. Do not publish or
+        // listen on the newly bound server; shutdown waits for its close.
+        await _closeServer(server);
+        return;
+      }
+      final port = server.port;
+      server.listen(_handleRequest);
+      _server = server;
+      _serverPort = port;
       if (kDebugMode) {
         _debugPrint("LocalProxyService: Started on port $_serverPort");
       }
-
-      _server!.listen(_handleRequest);
     } catch (e) {
+      if (server != null) await _closeServer(server);
       if (kDebugMode) {
         _debugPrint("LocalProxyService: Failed to start server: $e");
       }
@@ -84,18 +121,31 @@ class LocalProxyService {
   /// reused across player sessions, so this is normally only called on app
   /// shutdown (audit B4 — port stays bound for the app lifetime otherwise,
   /// which only matters on desktop / long-running app processes).
-  Future<void> shutdown() async {
+  Future<void> shutdown() {
+    _shutdownGeneration++;
+    return _stopping ??= _shutdown().whenComplete(() {
+      _stopping = null;
+    });
+  }
+
+  Future<void> _shutdown() async {
     final server = _server;
+    final starting = _starting;
     _server = null;
     _serverPort = 0;
     _playlists.clear();
-    if (server != null) {
-      try {
-        await server.close(force: true);
-        if (kDebugMode) _debugPrint("LocalProxyService: shut down cleanly");
-      } catch (e) {
-        if (kDebugMode) _debugPrint("LocalProxyService: shutdown error: $e");
-      }
+    // A pending bind must finish and close its server before shutdown
+    // completes or a new start can allocate another listener.
+    if (starting != null) await starting;
+    if (server != null) await _closeServer(server);
+  }
+
+  Future<void> _closeServer(HttpServer server) async {
+    try {
+      await server.close(force: true);
+      if (kDebugMode) _debugPrint("LocalProxyService: shut down cleanly");
+    } catch (e) {
+      if (kDebugMode) _debugPrint("LocalProxyService: shutdown error: $e");
     }
   }
 

@@ -211,22 +211,35 @@ class ArtworkFallbackService {
     }
   }
 
-  String? cached(int malId) => _cachedUrl(_cache[malId]);
+  // First-frame consumers bypass posterFor/bannerFor. Touch positive
+  // hits here as well so scrolling through unrelated results cannot evict
+  // repeatedly displayed artwork; leave negative entries to age normally.
+  static String? _readHot<K>(Map<K, String> cache, K key) {
+    final value = cache[key];
+    if (value != null && value.isNotEmpty) {
+      cache.remove(key);
+      cache[key] = value;
+    }
+    return value;
+  }
 
-  String? cachedBanner(int malId) => _cachedUrl(_bannerCache[malId]);
+  String? cached(int malId) => _cachedUrl(_readHot(_cache, malId));
+
+  String? cachedBanner(int malId) => _cachedUrl(_readHot(_bannerCache, malId));
 
   static String? _cachedUrl(String? value) => value == '' ? null : value;
 
   /// A single cache read: null is unresolved, an empty string is a known miss.
   String? cachedAnimeResolution(int malId, {required bool preferBanner}) =>
-      (preferBanner ? _bannerCache : _cache)[malId];
+      _readHot(preferBanner ? _bannerCache : _cache, malId);
 
   bool hasResolvedBanner(int malId) => _bannerCache.containsKey(malId);
 
   bool hasResolved(int malId) => _cache.containsKey(malId);
 
   /// Null means unresolved and an empty string means a known miss.
-  String? cachedTitleResolution(String title) => _titleCache[_titleKey(title)];
+  String? cachedTitleResolution(String title) =>
+      _readHot(_titleCache, _titleKey(title));
 
   String? cachedForTitle(String title) {
     final cached = cachedTitleResolution(title);
@@ -311,7 +324,7 @@ class ArtworkFallbackService {
   Future<String?> posterForTitle(String title) {
     final key = _titleKey(title);
     if (key.isEmpty || _disposed) return Future<String?>.value();
-    final cached = _titleCache[key];
+    final cached = _readHot(_titleCache, key);
     if (cached != null)
       return Future<String?>.value(cached.isEmpty ? null : cached);
     final pending = _titleFlights.pending(key);

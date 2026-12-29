@@ -18,6 +18,7 @@ import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/layout_constants.dart';
+import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/cards_wrapper.dart';
@@ -47,6 +48,11 @@ class HeroCarouselController {
 class HomeHeroCarousel extends ConsumerStatefulWidget {
   final List<MultimediaItem> movies;
   final ScrollController? scrollController;
+
+  /// True only when the complete Hero frame is the first content at
+  /// offset zero in its downward parent scroll view. This allows parallax
+  /// notifications to stop while the whole frame is above the viewport.
+  final bool parallaxStartsAtScrollOrigin;
   final void Function(MultimediaItem)? onTap;
   final void Function(MultimediaItem)? onPlay;
   final VoidCallback? onNavigateUp;
@@ -59,6 +65,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
     super.key,
     required this.movies,
     this.scrollController,
+    this.parallaxStartsAtScrollOrigin = false,
     this.onTap,
     this.onPlay,
     this.onNavigateUp,
@@ -88,7 +95,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   final ValueNotifier<int> _currentIndexNotifier = ValueNotifier<int>(0);
   final HeroCarouselController _heroCarouselController =
       HeroCarouselController();
-  final ValueNotifier<double> _scrollOffset = ValueNotifier(0.0);
+  final ValueNotifier<int> _parallaxRevision = ValueNotifier(0);
+  double _actualScrollOffset = 0;
+  double? _leadingParallaxExtent;
   // Single anchor focus node so the carousel acts as ONE focus target on TV/
   // keyboard. Otherwise each slide is independently focusable and pages cause
   // focus to drop into the next row when slides unmount.
@@ -203,7 +212,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       oldWidget.scrollController?.removeListener(_onParentScroll);
       final scroll = widget.scrollController;
       scroll?.addListener(_onParentScroll);
-      _scrollOffset.value = 0;
+      if (_actualScrollOffset != 0) {
+        _actualScrollOffset = 0;
+        _parallaxRevision.value++;
+      }
       if (scroll != null) {
         _onParentScroll();
         _syncRestoredOffset();
@@ -337,17 +349,31 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   void _onParentScroll() {
-    // Always update — do NOT gate on _isVisibleOnScreen. Earlier we tried
-    // to skip rebuilds while the carousel was off-screen, but that left
-    // _scrollOffset frozen at a stale value; when the user scrolled back
-    // up, syncing the offset on visibility-change caused a visible snap
-    // (VisibilityDetector throttles, so the catch-up frame lands after
-    // the user has already scrolled past it). The scroll listener moves
-    // stable slide layers rather than rebuilding artwork and text.
+    // Always retain the real offset. VisibilityDetector is throttled, so
+    // pausing on its visible flag and catching up on a later callback can
+    // snap the Hero as it returns onscreen. Only a guaranteed leading
+    // frame has a synchronous, geometry-based offscreen bound.
     final scroll = widget.scrollController;
     if (scroll == null || !scroll.hasClients) return;
     final position = scroll.positions.last;
-    if (position.hasPixels) _scrollOffset.value = position.pixels;
+    if (!position.hasPixels) return;
+    final previousOffset = _actualScrollOffset;
+    _actualScrollOffset = position.pixels;
+    if (previousOffset == _actualScrollOffset) return;
+    final extent = widget.parallaxStartsAtScrollOrigin
+        ? _leadingParallaxExtent
+        : null;
+    if (extent != null &&
+        position.axisDirection == AxisDirection.down &&
+        position.hasContentDimensions &&
+        position.minScrollExtent == 0 &&
+        previousOffset >= extent &&
+        _actualScrollOffset >= extent) {
+      return;
+    }
+    // A revision rather than a cached offset avoids missing a frame when
+    // a newly expanded viewport reveals an offset we previously notified.
+    _parallaxRevision.value++;
   }
 
   void _activateCurrent() {
@@ -375,7 +401,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     _transitionController.dispose();
     _fillController.dispose();
     widget.scrollController?.removeListener(_onParentScroll);
-    _scrollOffset.dispose();
+    _parallaxRevision.dispose();
     _currentIndexNotifier.dispose();
     _carouselFocusNode.dispose();
     super.dispose();
@@ -396,10 +422,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     return HomeHeroFrame(
       builder: (context, heroHeight) => VisibilityDetector(
         key: const Key('explore-carousel-visibility'),
-        // Visibility is still tracked — but only to gate the 5s auto-advance
-        // timer (so we don't fire page transitions for an audience that
-        // isn't watching). Parallax offset updates ignore this flag; see
-        // [_onParentScroll] for the rationale.
+        // Visibility is tracked only to gate the 5s auto-advance timer.
+        // Parallax ignores this throttled flag; see [_onParentScroll].
         onVisibilityChanged: (info) {
           final visible = info.visibleFraction > 0.1;
           if (visible != _isVisibleOnScreen && mounted) {
@@ -594,6 +618,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   Widget _buildCarouselStack(double height, {required bool isDesktop}) {
+    // Update once with the current frame, never from an outgoing slide's
+    // retained builder. Include any portrait status-bar band; without one
+    // this conservative cutoff only stops a little later than necessary.
+    _leadingParallaxExtent =
+        widget.scrollController != null && widget.parallaxStartsAtScrollOrigin
+        ? height + ArtworkStatusBarBand.heightOf(context)
+        : null;
     final content = Stack(
       children: [
         // Previous slide (exiting) — only during transition
@@ -953,12 +984,16 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             left: 0,
             right: 0,
             child: parallax
-                ? ValueListenableBuilder<double>(
-                    valueListenable: _scrollOffset,
+                ? ValueListenableBuilder<int>(
+                    valueListenable: _parallaxRevision,
                     child: backdrop,
-                    builder: (context, scrollOffset, child) =>
+                    // Read the real offset, not an old notification value.
+                    // If a larger frame is revealed during resize,
+                    // its first rebuilt paint is correct without waiting
+                    // for even one more scroll/visibility notification.
+                    builder: (context, _, child) =>
                         Transform.translate(
-                          offset: Offset(0, scrollOffset * 0.1),
+                          offset: Offset(0, _actualScrollOffset * 0.1),
                           child: child,
                         ),
                   )
@@ -970,10 +1005,11 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             right: safe.right + captionInset,
             bottom: 48,
             child: parallax
-                ? ValueListenableBuilder<double>(
-                    valueListenable: _scrollOffset,
+                ? ValueListenableBuilder<int>(
+                    valueListenable: _parallaxRevision,
                     child: content,
-                    builder: (context, scrollOffset, child) {
+                    builder: (context, _, child) {
+                      final scrollOffset = _actualScrollOffset;
                       final opacity = (1.0 - (scrollOffset / (height * 0.5)))
                           .clamp(0.0, 1.0);
                       // A zero-opacity caption must not accept taps or focus.

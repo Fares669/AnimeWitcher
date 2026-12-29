@@ -20,7 +20,6 @@ class _MangaPreviewSeeds {
 
   final _entries = <String, (DateTime, MultimediaItem)>{};
   final _pending = <String, Future<void>>{};
-  final _opening = <String, Future<MultimediaItem>>{};
   DateTime? _backoffUntil;
 
   bool _hasSummary(MultimediaItem item) =>
@@ -86,12 +85,8 @@ class _MangaPreviewSeeds {
       final warmed = cached(provider, item);
       if (warmed != null) return warmed;
     }
-    late final Future<MultimediaItem> request;
-    request = _opening[id] ??= provider.getMangaDetails(item.url).whenComplete(() {
-      if (identical(_opening[id], request)) _opening.remove(id);
-    });
     try {
-      return _project(item, await request);
+      return _project(item, await provider.getMangaDetails(item.url));
     } catch (_) {
       // Retain the source card when public details are offline/unavailable.
       return null;
@@ -107,7 +102,9 @@ class _MangaPreviewSeeds {
     final ids = <String>{};
     for (final item in items) {
       final id = AnimeWitcherSyncIds.nativePreviewMangaId(item);
-      if (id == null || _pending.containsKey(id) || _opening.containsKey(id) ||
+      if (id == null ||
+          _pending.containsKey(id) ||
+          provider._mangaDetailsRequests.containsKey(id) ||
           cached(provider, item) != null) {
         continue;
       }

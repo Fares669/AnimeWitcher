@@ -191,6 +191,8 @@ jobs:
               find test/core/storage test/core/network test/core/services/gopeed -name '*_test.dart'
               printf '%s\n' test/core/extensions/providers/animewitcher_{cast_batch,details_seed,poster_quality,characters,upcoming_airing}_test.dart
               printf '%s\n' test/features/player/presentation/tizen_video_backend_test.dart
+              printf '%s\n' test/core/services/artwork_*_test.dart test/core/services/local_proxy_*_test.dart
+              printf '%s\n' test/core/extensions/providers/animewitcher_manga_provider_test.dart test/features/manga/reader/manga_reader_progress_safety_test.dart
             fi
           } | sort -u)
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}"

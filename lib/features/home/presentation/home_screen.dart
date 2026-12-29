@@ -900,6 +900,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               (context) => HomeHeroCarousel(
                 movies: items,
                 scrollController: leading ? _scrollController : null,
+                parallaxStartsAtScrollOrigin:
+                    leading && state is! HomeError && state is! HomeOffline,
                 onTap: (item) => item.openDetails(context),
                 onPlay: (item) => item.openDetails(context, autoPlay: true),
               ),
@@ -1163,6 +1165,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 child: HomeHeroCarousel(
                   movies: heroMovies,
                   scrollController: _scrollController,
+                  parallaxStartsAtScrollOrigin: true,
                   onTap: (item) {
                     item.openDetails(context);
                   },

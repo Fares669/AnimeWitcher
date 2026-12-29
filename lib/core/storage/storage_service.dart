@@ -1462,6 +1462,37 @@ class StorageService {
   bool _continueWatchingCacheDirty = true;
   int _continueWatchingWritesInFlight = 0;
 
+  @visibleForTesting
+  void debugBindHistoryBoxes({
+    required Box<dynamic> history,
+    required Box<dynamic> continueWatching,
+  }) {
+    _historyBox = history;
+    _continueWatchingBox = continueWatching;
+    _historyCacheDirty = true;
+    _continueWatchingCacheDirty = true;
+  }
+
+  // Hive's eager box keys and values follow the same keystore order. Pair
+  // their sequential iterators instead of seeking by index from the head
+  // of the skip list for every row. Callers fully drain this before awaiting
+  // any writes, so no mutation can shift the two iterators out of alignment.
+  static Iterable<({dynamic key, dynamic value})> _historyRows(
+    Box<dynamic> box, {
+    bool includeEpisodes = false,
+  }) sync* {
+    final values = box.values.iterator;
+    for (final key in box.keys) {
+      if (!values.moveNext()) {
+        throw StateError('Hive history keys and values are out of sync');
+      }
+      if (!includeEpisodes && key is String && key.startsWith('EP_')) {
+        continue;
+      }
+      yield (key: key, value: values.current);
+    }
+  }
+
   Future<void> _migrateContinueWatchingStorage() async {
     if (_settingsBox.get(_kContinueWatchingMigrationV1, defaultValue: false) ==
         true) {
@@ -1474,9 +1505,9 @@ class StorageService {
     // this box.
     if (_continueWatchingBox.isEmpty) {
       final migrated = <dynamic, dynamic>{};
-      for (var i = 0; i < _historyBox.length; i++) {
-        final key = _historyBox.keyAt(i);
-        final value = _historyBox.get(key);
+      for (final row in _historyRows(_historyBox, includeEpisodes: true)) {
+        final key = row.key;
+        final value = row.value;
         if (key != null && value is Map) {
           migrated[key] = Map<dynamic, dynamic>.from(value);
         }
@@ -1809,10 +1840,8 @@ class StorageService {
       return _cachedContinueWatching!;
     }
     final items = <Map<String, dynamic>>[];
-    for (var i = 0; i < _continueWatchingBox.length; i++) {
-      final key = _continueWatchingBox.keyAt(i);
-      if (key is String && key.startsWith('EP_')) continue;
-      final raw = _continueWatchingBox.getAt(i);
+    for (final row in _historyRows(_continueWatchingBox)) {
+      final raw = row.value;
       if (raw is Map) items.add(Map<String, dynamic>.unmodifiable(raw));
     }
     items.sort(
@@ -2059,14 +2088,9 @@ class StorageService {
     }
 
     final newestByAnime = <String, Map<String, dynamic>>{};
-    // Hive exposes keys in the same order used by getAt. Walk them once
-    // and only look up values for the main history rows.
-    var index = -1;
-    for (final key in _historyBox.keys) {
-      index++;
-      if (key is String && key.startsWith('EP_')) continue;
-
-      final raw = _historyBox.getAt(index);
+    for (final row in _historyRows(_historyBox)) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map) continue;
       final map = Map<String, dynamic>.from(raw);
       final rawUrl = (map['url'] ?? '').toString();

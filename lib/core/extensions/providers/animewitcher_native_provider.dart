@@ -273,6 +273,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<String, MultimediaItem> _mangaDetailsCache =
       <String, MultimediaItem>{};
   final Map<String, DateTime> _mangaDetailsExpiresAt = <String, DateTime>{};
+  final _mangaDetailsRequests = <String, Future<MultimediaItem>>{};
   final Map<String, List<MangaChapter>> _mangaChapterCache =
       <String, List<MangaChapter>>{};
   final Map<String, DateTime> _mangaChapterExpiresAt = <String, DateTime>{};
@@ -3574,17 +3575,31 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       return cached;
     }
 
-    final fields = await _firestoreDocumentFields('manga_list/$id');
-    if (fields.isEmpty) {
-      throw StateError('AnimeWitcher Manga was not found.');
+    // Quick previews, the details route and chapter source fallback can all
+    // need the same canonical document before its cache has warmed.
+    final inFlight = _mangaDetailsRequests[id];
+    if (inFlight != null) return inFlight;
+    final request = () async {
+      final fields = await _firestoreDocumentFields('manga_list/$id');
+      if (fields.isEmpty) {
+        throw StateError('AnimeWitcher Manga was not found.');
+      }
+      final item = mapAnimeWitcherMangaHit(<String, Object?>{
+        'objectID': id,
+        ...fields,
+      }, includeReferenceDetails: true);
+      _mangaDetailsCache[id] = item;
+      _mangaDetailsExpiresAt[id] = DateTime.now().add(_detailDataTtl);
+      return item;
+    }();
+    _mangaDetailsRequests[id] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_mangaDetailsRequests[id], request)) {
+        _mangaDetailsRequests.remove(id);
+      }
     }
-    final item = mapAnimeWitcherMangaHit(<String, Object?>{
-      'objectID': id,
-      ...fields,
-    }, includeReferenceDetails: true);
-    _mangaDetailsCache[id] = item;
-    _mangaDetailsExpiresAt[id] = DateTime.now().add(_detailDataTtl);
-    return item;
   }
 
   Future<String> _mangaHtml(

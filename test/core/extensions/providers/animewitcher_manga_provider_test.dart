@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
@@ -9,6 +10,8 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'firestore_wire_fixture.dart';
 
 Map<String, dynamic> _stringField(String value) => <String, dynamic>{
   'stringValue': value,
@@ -385,6 +388,125 @@ MultimediaItem _mangaPreviewCard(String id, {String? provider}) =>
     );
 
 void main() {
+  for (final denied in [false, true]) {
+    test(
+      'manga preview and Details share the canonical read (denied=$denied)',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        var reject = denied;
+        final wire = FirestoreWireAdapter((request) async {
+          expect(request.path, endsWith('/manga_list/m1'));
+          if (!started.isCompleted) started.complete();
+          await release.future;
+          return ResponseBody.fromString(
+            jsonEncode(
+              reject
+                  ? {
+                      'error': {'code': 403},
+                    }
+                  : _mangaDocument(),
+            ),
+            reject ? 403 : 200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+        final dio = Dio()..httpClientAdapter = wire;
+        addTearDown(dio.close);
+        final provider = _provider(dio);
+        final card = _mangaPreviewCard('m1');
+        // Exercise both entry orders. In particular, if Details starts first,
+        // speculative warmup must not issue a second masked read for this ID.
+        final first = denied
+            ? provider.getMangaDetails(card.url)
+            : provider.loadMangaPreview(card);
+        final firstCheck = denied
+            ? expectLater(first, throwsStateError)
+            : first.then<void>((item) => expect(item?.description, 'Story'));
+        await started.future.timeout(const Duration(seconds: 5));
+        final warmup = provider.prefetchMangaPreviewSeeds([card]);
+        final details = provider.getMangaDetails(card.url);
+        final detailsCheck = denied
+            ? expectLater(details, throwsStateError)
+            : details.then<void>((item) {
+                expect(item.syncData, containsPair('awMalRank', '27'));
+              });
+        final preview = provider.loadMangaPreview(card);
+        release.complete();
+        await Future.wait<void>([firstCheck, detailsCheck, warmup]);
+        final projected = await preview;
+        if (denied) {
+          expect(projected, isNull);
+          expect(provider.cachedMangaPreview(card), isNull);
+        } else {
+          expect(projected?.description, 'Story');
+          expect(projected?.syncData, isNot(contains('awOtherNames')));
+        }
+        expect(wire.requests, hasLength(1));
+        reject = false;
+        final reopened = await provider.getMangaDetails(card.url);
+        expect(reopened.syncData, containsPair('awMalRank', '27'));
+        expect(provider.cachedMangaPreview(card)?.description, 'Story');
+        expect(wire.requests, hasLength(denied ? 2 : 1));
+      },
+    );
+  }
+
+  test('pending full manga read skips only its own speculative ID', () async {
+    const prefix = 'projects/animewitcher-1c66d/databases/(default)/documents';
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final wire = FirestoreWireAdapter((request) async {
+      if (request.path.endsWith(':batchGet')) {
+        expect(request.data['documents'], ['$prefix/manga_list/m2']);
+        return firestoreNdjson([
+          {
+            'found': {
+              'name': '$prefix/manga_list/m2',
+              'fields': {
+                'name': _stringField('Masked two'),
+                'story': _stringField('Preview two'),
+              },
+            },
+          },
+        ]);
+      }
+      if (request.path.endsWith('/manga_list/m1')) {
+        started.complete();
+        await release.future;
+      } else {
+        expect(request.path, endsWith('/manga_list/m2'));
+      }
+      return ResponseBody.fromString(
+        jsonEncode(_mangaDocument()),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    });
+    final dio = Dio()..httpClientAdapter = wire;
+    addTearDown(dio.close);
+    final provider = _provider(dio);
+    final first = _mangaPreviewCard('m1');
+    final other = _mangaPreviewCard('m2');
+    final loading = provider.getMangaDetails(first.url);
+    await started.future.timeout(const Duration(seconds: 5));
+    try {
+      await provider.prefetchMangaPreviewSeeds([first, other]);
+      expect(provider.cachedMangaPreview(other)?.description, 'Preview two');
+      expect(wire.requests, hasLength(2));
+    } finally {
+      release.complete();
+    }
+    await loading;
+    final canonical = await provider.getMangaDetails(other.url);
+    expect(canonical.syncData, containsPair('awMalRank', '27'));
+    expect(wire.requests, hasLength(3));
+  });
+
   test('manga preview warms exact masked catalog rows from NDJSON only', () async {
     const prefix =
         'projects/animewitcher-1c66d/databases/(default)/documents';
