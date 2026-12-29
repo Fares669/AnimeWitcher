@@ -324,8 +324,9 @@ class _LibrarySelectionPaneState<Owner extends Object>
       if (revision ==
               ref.read(accountDataRevisionProvider.notifier).catalogRevision &&
           provider == ref.read(activeProviderProvider)?.packageName) {
-        _toggle(row);
+        return _toggle(row);
       }
+      return false;
     });
     return Focus(
       focusNode: _focus,

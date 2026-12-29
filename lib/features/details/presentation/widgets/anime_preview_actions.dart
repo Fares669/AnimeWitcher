@@ -542,9 +542,10 @@ class _InlinePreviewLists extends ConsumerWidget {
     );
     final active = currentOwner();
     final colors = Theme.of(context).colorScheme;
+    final categories = _previewCategoriesFor(item);
     final items = _previewMenuFor(item).items(
       context,
-      _previewCategoriesFor(item),
+      categories,
       current: membership.category,
       removeValue: _removeValue,
     );

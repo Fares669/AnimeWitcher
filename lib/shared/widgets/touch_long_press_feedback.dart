@@ -40,10 +40,14 @@ class TouchLongPressFeedback extends StatefulWidget {
       // The app already detects Android TV using the device's Leanback
       // feature. Prefer that result over the layout heuristic, which can
       // mistake a rotated phone with hidden status bar for a television.
-      final scope =
-          context.getInheritedWidgetOfExactType<UncontrolledProviderScope>();
-      final profile = scope?.container.read(deviceProfileProvider).asData?.value;
-      if (profile?.isTv ?? context.isTv) return;
+      bool? isTv;
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        isTv = container.read(deviceProfileProvider).asData?.value?.isTv;
+      } catch (_) {
+        // Standalone widgets may lack the app's provider scope.
+      }
+      if (isTv ?? context.isTv) return;
     }
     unawaited(HapticFeedback.mediumImpact());
   }

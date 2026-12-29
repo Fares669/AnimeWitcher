@@ -139,6 +139,7 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
       - name: Analyze
+        id: instant_analyze
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - name: Capture actual instant details and long press
         env:
@@ -179,7 +180,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_prep.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -256,6 +257,7 @@ jobs:
           flutter gen-l10n
           dart run build_runner build
       - name: Analyze
+        id: upcoming_analyze
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - name: Test and capture actual upcoming Home and Settings screens
         env:
@@ -274,7 +276,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Run account, timing, library and Home regressions
-        if: ${{ !cancelled() && steps.upcoming_prep.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.upcoming_analyze.outcome == 'success' }}
         run: |
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
             test/core/account/animewitcher_watching_shelf_cache_test.dart \
