@@ -358,11 +358,24 @@ class _UpcomingAiringTransport {
         return;
       }
       final documents = List<String>.from(request.data['documents'] as List);
+      final mask = List<String>.from(request.data['mask']['fieldPaths'] as List);
+      if (!mask.contains('nextEpTimeInSec')) {
+        // The real card still warms its own CardFlight detail metadata.
+        // Keep that independent batch offline and count only timing traffic.
+        handler.resolve(Response<dynamic>(
+          requestOptions: request,
+          data: [
+            for (final name in documents) {'missing': name},
+          ],
+        ));
+        return;
+      }
       final ids = documents.map((path) => path.split('/').last).toList();
       batches.add(ids);
-      final mask = List<String>.from(request.data['mask']['fieldPaths'] as List);
-      expect(mask, contains('nextEpTimeInSec'));
-      expect(mask, isNot(contains(anyOf('episode', 'latest_episode', 'name', 'poster_uri'))));
+      expect(
+        mask,
+        isNot(contains(anyOf('episode', 'latest_episode', 'name', 'poster_uri'))),
+      );
       final response = <Map<String, Object>>[];
       for (final (index, id) in ids.indexed.toList().reversed) {
         final wait = switch (id) {
