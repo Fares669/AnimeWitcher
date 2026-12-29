@@ -14,6 +14,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/legacy.dart';
 
 import 'core/network/poster_cache.dart';
+import 'core/platform/desktop_window_state_refresh.dart';
 import 'core/platform/platform_capabilities.dart';
 import 'core/platform/tv_remote_keys.dart';
 import 'core/theme/theme_provider.dart';
@@ -993,16 +994,36 @@ class CustomTitleBar extends StatefulWidget {
 class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
   bool _isMaximized = false;
   bool _isFullScreen = false;
+  late final DesktopWindowStateRefresh _windowStateRefresh;
 
   @override
   void initState() {
     super.initState();
+    _windowStateRefresh = DesktopWindowStateRefresh(
+      readMaximized: windowManager.isMaximized,
+      readFullScreen: windowManager.isFullScreen,
+      onChanged: (state) {
+        if (!mounted ||
+            (_isMaximized == state.maximized &&
+                _isFullScreen == state.fullScreen)) {
+          return;
+        }
+        setState(() {
+          _isMaximized = state.maximized;
+          _isFullScreen = state.fullScreen;
+        });
+      },
+      onError: (error, _) {
+        if (kDebugMode) debugPrint('Title bar window state: $error');
+      },
+    );
     windowManager.addListener(this);
     _updateStates();
   }
 
   @override
   void dispose() {
+    _windowStateRefresh.dispose();
     windowManager.removeListener(this);
     super.dispose();
   }
@@ -1027,19 +1048,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
     _updateStates();
   }
 
-  Future<void> _updateStates() async {
-    // A short delay gives the OS window manager time to finalize transitions (fullscreen/maximize/etc.)
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    if (!mounted) return;
-    final isMax = await windowManager.isMaximized();
-    final isFull = await windowManager.isFullScreen();
-    if (mounted) {
-      setState(() {
-        _isMaximized = isMax;
-        _isFullScreen = isFull;
-      });
-    }
-  }
+  void _updateStates() => _windowStateRefresh.request();
 
   @override
   Widget build(BuildContext context) {
@@ -1143,7 +1152,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
                               } else {
                                 await windowManager.maximize();
                               }
-                              await _updateStates();
+                              _updateStates();
                             },
                             child: Center(
                               child: _isMaximized

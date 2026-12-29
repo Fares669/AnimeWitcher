@@ -365,6 +365,7 @@ typedef _ContinueCheckpoint = ({
   String? streamUrl,
   String? episodeUrl,
   int accountRevision,
+  ({int session, int opening})? liveOwner,
 });
 
 class _PendingContinueCheckpoint {
@@ -867,6 +868,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
+    _retireLiveCheckpoint();
     final nextSessionId = ++_sourceSessionSerial;
     // A replacement may open while the old renderer is still waiting for
     // duration or seek acknowledgement. It reads its own bookmark; it must
@@ -3685,6 +3687,7 @@ class PlayerController extends Notifier<PlayerState> {
 
     _awaitingEpisodeMedia = false;
     final opening = ++_rendererOpen;
+    _retireLiveCheckpoint();
     _userSeek = null;
     _cancelBufferOverlayTimers();
     if (state.useExoPlayer != useVideoView) _resetBufferWatchdog();
@@ -5259,15 +5262,9 @@ class PlayerController extends Notifier<PlayerState> {
 
       // Livestreams: save to history without progress (position=0, duration=0)
       if (isLivestream) {
-        ref
-            .read(continueWatchingProvider.notifier)
-            .saveProgress(
-              _item,
-              0,
-              0,
-              lastStreamUrl: null, // Don't save temporary links for livestreams
-              lastEpisodeUrl: null,
-            );
+        // Reuse the ordinary pending-write gate for overlapping pause/Back.
+        // Do not save temporary live URLs or any episode metadata.
+        _writeContinueCheckpoint(position: 0, duration: 0);
         return;
       }
 
@@ -5352,12 +5349,16 @@ class PlayerController extends Notifier<PlayerState> {
     Episode? episode,
   }) {
     final item = _item;
+    final live = item.contentType == MultimediaContentType.livestream;
     final values = (
       position: position,
       duration: duration,
       streamUrl: streamUrl,
       episodeUrl: episodeUrl,
       accountRevision: ref.read(accountDataRevisionProvider),
+      liveOwner: live
+          ? (session: state.sourceSessionId, opening: _rendererOpen)
+          : null,
     );
     final pending = _pendingContinueCheckpoint;
     // Pause, progress thresholds and Back can meet while Hive is still
@@ -5373,7 +5374,7 @@ class PlayerController extends Notifier<PlayerState> {
 
     final notifier = ref.read(continueWatchingProvider.notifier);
     final checkpoint = _PendingContinueCheckpoint(item, episode, values);
-    final artwork = _episodeArtwork(episode);
+    final artwork = live ? null : _episodeArtwork(episode);
     final title = episode == null
         ? null
         : episodeTitleForStorage(
@@ -5420,6 +5421,15 @@ class PlayerController extends Notifier<PlayerState> {
         }
       }
     }());
+  }
+
+  void _retireLiveCheckpoint() {
+    // Live checkpoints deliberately omit temporary stream URLs. A source
+    // replacement (even a same-session quality change) must not share an
+    // older open's pending write or retry its failed history intent.
+    if (_pendingContinueCheckpoint?.values.liveOwner != null) {
+      _pendingContinueCheckpoint = null;
+    }
   }
 
   void disposeController({

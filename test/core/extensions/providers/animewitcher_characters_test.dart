@@ -1,9 +1,14 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'firestore_wire_fixture.dart';
 
 class _TestStorageService extends StorageService {
   @override
@@ -334,6 +339,91 @@ _RecordedDio _stubDio({
 }
 
 void main() {
+  for (final denied in [false, true]) {
+    test(
+      'rankings and character works join only exact pending MAL sets (denied=$denied)',
+      () async {
+        final firstStarted = Completer<void>();
+        final release = Completer<void>();
+        var reject = denied;
+        final batches = <List<String>>[];
+        final wire = FirestoreWireAdapter((request) async {
+          expect(request.path, endsWith('/documents:runQuery'));
+          final query = Map<String, dynamic>.from(
+            (request.data as Map)['structuredQuery'] as Map,
+          );
+          final ids = _malIdsFromQuery(query);
+          batches.add(ids);
+          final sameSet = ids.length == 2 &&
+              ids.contains('1575') && ids.contains('13759');
+          if (sameSet) {
+            if (!firstStarted.isCompleted) firstStarted.complete();
+            await release.future;
+            if (reject) {
+              return ResponseBody.fromString(
+                '{"error":{"code":403,"status":"PERMISSION_DENIED"}}', 403,
+                headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+              );
+            }
+          }
+          final result = _runQueryResponse(request);
+          return ResponseBody.fromString(
+            jsonEncode(result.data), result.status,
+            headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+          );
+        });
+        final dio = Dio()..httpClientAdapter = wire;
+        addTearDown(dio.close);
+        final provider = _provider(dio);
+        final ranked = provider.getAnimesByMalIds([1575, 13759]);
+        final rankCheck = denied
+            ? expectLater(ranked, throwsStateError)
+            : ranked.then<void>((items) {
+                expect(items.map((item) => item.title), [
+                  'Code Geass', 'Code Geass: Akito the Exiled',
+                ]);
+              });
+        await firstStarted.future.timeout(const Duration(seconds: 5));
+        final character = AnimeWitcherCharacterDocument(
+          id: '417', name: 'Character', likes: 0,
+          animes: [
+            AnimeWitcherCharacterAnimeRef(malId: '13759', role: 'Supporting'),
+            AnimeWitcherCharacterAnimeRef(malId: '1575', role: 'Main'),
+          ],
+        );
+        final works = provider.getCharacterAnimes(character);
+        final worksCheck = denied
+            ? expectLater(works, throwsStateError)
+            : works.then<void>((shows) {
+                expect(shows.map((show) => show.item.title), [
+                  'Code Geass: Akito the Exiled', 'Code Geass',
+                ]);
+                expect(shows.map((show) => show.roleLabel), [
+                  'شخصية ثانوية', 'شخصية رئيسية',
+                ]);
+              });
+        try {
+          // A partly overlapping, but not identical, set is independent. Its
+          // result arrives while the first set is held, which proves overlap.
+          final other = await provider.getAnimesByMalIds([16498, 1575])
+              .timeout(const Duration(seconds: 5));
+          expect(other.map((item) => item.title), ['هجوم العمالقة', 'Code Geass']);
+        } finally {
+          release.complete();
+        }
+        await Future.wait<void>([rankCheck, worksCheck]);
+        expect(batches, [['1575', '13759'], ['16498', '1575']]);
+        reject = false;
+        final fresh = await provider.getAnimesByMalIds([13759, 1575]);
+        expect(fresh.map((item) => item.title), [
+          'Code Geass: Akito the Exiled', 'Code Geass',
+        ]);
+        expect(batches.last, ['13759', '1575']);
+        expect(batches, hasLength(3));
+      },
+    );
+  }
+
   test(
     'character catalog browses the characters index with the browse key',
     () async {

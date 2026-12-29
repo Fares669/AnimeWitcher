@@ -292,6 +292,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<int, DateTime> _animeByMalIdExpiresAt = <int, DateTime>{};
   final Map<int, Future<void>> _malIdResolutionRequests = <int, Future<void>>{};
   final _nativeFranchiseRequests = <String, Future<List<dynamic>>>{};
+  final _animeListMalIdRequests = <String, Future<List<dynamic>>>{};
   List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
@@ -1433,26 +1434,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         ),
     ];
     final results = await Future.wait(<Future<List<dynamic>>>[
-      for (final batch in batches)
-        _firestoreRestRunQueryOrThrow(<String, dynamic>{
-          'from': const <Map<String, dynamic>>[
-            <String, dynamic>{'collectionId': 'anime_list'},
-          ],
-          'where': <String, dynamic>{
-            'fieldFilter': <String, dynamic>{
-              'field': const <String, dynamic>{'fieldPath': 'mal_id'},
-              'op': 'IN',
-              'value': <String, dynamic>{
-                'arrayValue': <String, dynamic>{
-                  'values': <Map<String, dynamic>>[
-                    for (final id in batch)
-                      <String, dynamic>{'stringValue': id},
-                  ],
-                },
-              },
-            },
-          },
-        }),
+      for (final batch in batches) _readAnimeListMalIdBatch(batch),
     ]);
     for (final raw in results) {
       for (final row in raw) {
@@ -1469,6 +1451,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       }
     }
     return hitsByMalId;
+  }
+
+  Future<List<dynamic>> _readAnimeListMalIdBatch(List<String> batch) async {
+    // IN is set-based. Preserve the first caller's wire order, but join an
+    // identical set regardless of another character/ranking's display order.
+    // Keep completed results uncached, as before.
+    final key = jsonEncode([...batch]..sort());
+    final pending = _animeListMalIdRequests[key];
+    if (pending != null) return pending;
+    final request = _firestoreRestRunQueryOrThrow(<String, dynamic>{
+      'from': const <Map<String, dynamic>>[
+        <String, dynamic>{'collectionId': 'anime_list'},
+      ],
+      'where': <String, dynamic>{
+        'fieldFilter': <String, dynamic>{
+          'field': const <String, dynamic>{'fieldPath': 'mal_id'},
+          'op': 'IN',
+          'value': <String, dynamic>{
+            'arrayValue': <String, dynamic>{
+              'values': <Map<String, dynamic>>[
+                for (final id in batch) <String, dynamic>{'stringValue': id},
+              ],
+            },
+          },
+        },
+      },
+    });
+    _animeListMalIdRequests[key] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_animeListMalIdRequests[key], request)) {
+        _animeListMalIdRequests.remove(key);
+      }
+    }
   }
 
   Future<List<dynamic>> _firestoreRestRunQueryOrThrow(
@@ -5021,6 +5038,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _remoteConstantsRequest = null;
     _officialHomeSectionsRequest = null;
     _nativeFranchiseRequests.clear();
+    _animeListMalIdRequests.clear();
     _invalidateMangaCatalogRequests();
     resetStaleHttpClient(_dio);
   }

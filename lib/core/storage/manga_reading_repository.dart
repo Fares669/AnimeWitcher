@@ -89,16 +89,19 @@ class MangaReadingRepository {
     MangaCloudReadSync? syncReadStates,
     MangaCloudReadSync? enqueueReadStates,
     void Function()? onChanged,
+    JsonDecoder localDecoder = const JsonDecoder(),
   }) : _isCloudRead = isCloudRead,
        _syncReadStates = syncReadStates,
        _enqueueReadStates = enqueueReadStates,
-       _onChanged = onChanged;
+       _onChanged = onChanged,
+       _localDecoder = localDecoder;
 
   final StorageService _storage;
   final MangaCloudReadLookup? _isCloudRead;
   final MangaCloudReadSync? _syncReadStates;
   final MangaCloudReadSync? _enqueueReadStates;
   final void Function()? _onChanged;
+  final JsonDecoder _localDecoder;
 
   // Only remember one normalized storage key. Saving another page of the
   // same chapter still reads and writes fresh storage as before.
@@ -142,7 +145,7 @@ class MangaReadingRepository {
     }
     if (raw.trim().isEmpty) return null;
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = _localDecoder.convert(raw);
       if (decoded is! Map) return null;
       final progress = MangaReadingProgress.fromJson(
         Map<String, Object?>.from(decoded),
@@ -168,9 +171,14 @@ class MangaReadingRepository {
 
   bool _localReadFlag(String mangaId, String chapterId) {
     final raw = _storage.getString(_key(mangaId, chapterId));
-    if (raw == null || raw.trim().isEmpty) return false;
+    if (raw == null) return false;
+    if (raw.length <= _recentLocalMaxRawLength) {
+      final cached = _recentLocal[raw];
+      if (cached != null) return cached.isRead;
+    }
+    if (raw.trim().isEmpty) return false;
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = _localDecoder.convert(raw);
       if (decoded is! Map || decoded['isRead'] != true) return false;
 
       // Range badges and the unread filter do not need a page position,
@@ -268,14 +276,17 @@ class MangaReadingRepository {
   }
 
   Future<void> save(MangaReadingProgress progress) async {
-    final previous = _local(progress.mangaId, progress.chapterId);
+    // The prior row is needed only for its local completion bit. Always
+    // re-read its raw storage value; a previously decoded identical row
+    // (for example markRead's current chapter) need not be parsed again.
+    final previousRead = _localReadFlag(progress.mangaId, progress.chapterId);
     final cloudRead =
         _isCloudRead?.call(progress.mangaId, progress.chapterId) ?? false;
     final normalized = _normalize(progress);
     await _write(normalized);
     _onChanged?.call();
 
-    if (normalized.isRead && previous?.isRead != true && !cloudRead) {
+    if (normalized.isRead && !previousRead && !cloudRead) {
       await _sync(
         normalized.mangaId,
         <String>[normalized.chapterId],
@@ -328,7 +339,7 @@ class MangaReadingRepository {
     String chapterId, {
     int pageCount = 1,
   }) async {
-    final current = _local(mangaId, chapterId);
+    final current = _local(mangaId, chapterId, reuseDecoded: true);
     final count = current == null || current.pageCount <= 0
         ? pageCount.clamp(1, 1 << 30).toInt()
         : current.pageCount;

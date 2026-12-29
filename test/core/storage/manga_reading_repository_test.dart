@@ -7,9 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 final class _MemoryStorage extends StorageService {
   final Map<String, String> values = <String, String>{};
+  int reads = 0;
+  bool rejectWrites = false;
 
   @override
   Future<void> setString(String key, String? value) async {
+    if (rejectWrites) throw StateError('fixture write rejected');
     if (value == null) {
       values.remove(key);
     } else {
@@ -18,7 +21,10 @@ final class _MemoryStorage extends StorageService {
   }
 
   @override
-  String? getString(String key) => values[key];
+  String? getString(String key) {
+    reads++;
+    return values[key];
+  }
 
   @override
   Future<void> remove(String key) async {
@@ -27,6 +33,110 @@ final class _MemoryStorage extends StorageService {
 }
 
 void main() {
+  test('markRead reuses decode while rechecking storage and cloud', () async {
+    final storage = _MemoryStorage();
+    var decodes = 0;
+    final events = <String>[];
+    final repository = MangaReadingRepository(
+      storage,
+      localDecoder: JsonDecoder((key, value) {
+        if (key == null) decodes++;
+        return value;
+      }),
+      isCloudRead: (manga, chapter) {
+        events.add('cloud:$manga:$chapter');
+        return false;
+      },
+      enqueueReadStates: (manga, chapters, read) async {
+        events.add('enqueue:$manga:${chapters.single}:$read');
+      },
+      onChanged: () => events.add('changed'),
+    );
+    await repository.save(const MangaReadingProgress(
+      mangaId: 'm1', chapterId: 'c1', pageIndex: 2,
+      pageCount: 10, updatedAt: 100, isBookmarked: true,
+    ));
+    final key = storage.values.keys.single;
+    storage.reads = 0;
+    events.clear();
+    decodes = 0;
+    await repository.markRead(' m1 ', ' c1 ');
+    expect(storage.reads, 2, reason: 'Both authoritative storage reads remain');
+    expect(decodes, 1, reason: 'The second read has identical raw JSON');
+    expect(events, ['cloud:m1:c1', 'changed', 'enqueue:m1:c1:true']);
+    final completed = repository.get('m1', 'c1')!;
+    expect((completed.pageIndex, completed.pageCount, completed.isBookmarked),
+        (9, 10, true));
+    expect(completed.isRead, isTrue);
+    final cachedDecodes = decodes;
+    events.clear();
+    expect(repository.isChapterRead('m1', 'c1'), isTrue);
+    expect(decodes, cachedDecodes);
+    expect(events, ['cloud:m1:c1']);
+    events.clear();
+    await repository.markRead('m1', 'c1');
+    expect(decodes, cachedDecodes);
+    expect(events, ['cloud:m1:c1', 'changed']);
+
+    // A raw change is not hidden by the previous decoded progress snapshot.
+    final changedRaw = jsonDecode(storage.values[key]!) as Map<String, dynamic>;
+    changedRaw['isRead'] = false;
+    changedRaw['pageIndex'] = 3;
+    final unreadRaw = jsonEncode(changedRaw);
+    storage.values[key] = unreadRaw;
+    events.clear();
+    await repository.markRead('m1', 'c1');
+    expect(decodes, cachedDecodes + 1);
+    expect(events, ['cloud:m1:c1', 'changed', 'enqueue:m1:c1:true']);
+    storage.values[key] = unreadRaw;
+    storage.rejectWrites = true;
+    events.clear();
+    await expectLater(repository.markRead('m1', 'c1'), throwsStateError);
+    expect(storage.values[key], unreadRaw);
+    expect(events, ['cloud:m1:c1']);
+  });
+
+  test('mis-keyed legacy row still checks actual destination before syncing', () async {
+    final storage = _MemoryStorage();
+    var decodes = 0;
+    final syncs = <String>[];
+    final repository = MangaReadingRepository(
+      storage,
+      localDecoder: JsonDecoder((key, value) {
+        if (key == null) decodes++;
+        return value;
+      }),
+      enqueueReadStates: (manga, chapters, read) async {
+        syncs.add('$manga:${chapters.single}:$read');
+      },
+    );
+    await repository.save(const MangaReadingProgress(
+      mangaId: 'source', chapterId: 'c1', pageIndex: 1,
+      pageCount: 6, updatedAt: 1,
+    ));
+    await repository.save(const MangaReadingProgress(
+      mangaId: 'destination', chapterId: 'c2', pageIndex: 11,
+      pageCount: 12, updatedAt: 2, isRead: true,
+    ));
+    final keys = storage.values.keys.toList();
+    final misKeyed = jsonEncode(const MangaReadingProgress(
+      mangaId: 'destination', chapterId: 'c2', pageIndex: 2,
+      pageCount: 6, updatedAt: 3,
+    ).toJson());
+    storage.values[keys.first] = misKeyed;
+    syncs.clear();
+    storage.reads = 0;
+    decodes = 0;
+    await repository.markRead('source', 'c1');
+    expect(storage.reads, 2);
+    expect(decodes, 2, reason: 'Different raw destination must be parsed');
+    expect(syncs, isEmpty, reason: 'Destination was already read');
+    expect(storage.values[keys.first], misKeyed);
+    final destination = repository.get('destination', 'c2')!;
+    expect((destination.pageIndex, destination.pageCount, destination.isRead),
+        (5, 6, true));
+  });
+
   test(
     'read-only manga flag keeps legacy validation and reads mutations',
     () async {

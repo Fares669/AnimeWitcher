@@ -273,6 +273,66 @@ void main() {
   );
 
   test(
+    'a large canceled decode burst unlinks only waiters and grants survivors FIFO',
+    () async {
+      final queue = PosterDecodeQueue(concurrency: 1);
+      final delegates = List.generate(257, (_) => _Codec());
+      final codecs = delegates
+          .map((c) => PosterDecodeCodec.wrap(c, queue: queue))
+          .toList();
+      const survivors = [0, 2, 17, 80, 160, 220];
+      final futures = <Future<ui.FrameInfo>>[];
+      final canceled = <Future<void>>[];
+      for (var index = 0; index < codecs.length; index++) {
+        final request = codecs[index].getNextFrame();
+        futures.add(request);
+        if (!survivors.contains(index)) {
+          canceled.add(expectLater(request, throwsStateError));
+        }
+      }
+      expect(queue.activeCount, 1);
+      expect(queue.queuedCount, 256);
+      // Dispose newest-to-oldest, including tail, middle and original head.
+      for (var index = codecs.length - 1; index > 0; index--) {
+        if (!survivors.contains(index)) {
+          codecs[index].dispose();
+          codecs[index].dispose();
+        }
+      }
+      await Future.wait(canceled);
+      expect(queue.activeCount, 1);
+      expect(queue.queuedCount, survivors.length - 1);
+      // A native request already running must hold its slot until settled.
+      codecs[0].dispose();
+      codecs[0].dispose();
+      expect(queue.activeCount, 1);
+      for (final (position, index) in survivors.indexed) {
+        expect(delegates[index].requests, hasLength(1));
+        expect(queue.activeCount, 1);
+        expect(queue.queuedCount, survivors.length - position - 1);
+        for (final later in survivors.skip(position + 1)) {
+          expect(delegates[later].requests, isEmpty);
+        }
+        delegates[index].finish(image);
+        final frame = await futures[index];
+        expect(frame.image.debugDisposed, isFalse);
+        frame.image.dispose();
+        codecs[index].dispose();
+        await _flush();
+      }
+      for (var index = 0; index < delegates.length; index++) {
+        expect(delegates[index].disposals, 1);
+        expect(
+          delegates[index].requests,
+          hasLength(survivors.contains(index) ? 1 : 0),
+        );
+      }
+      expect(queue.activeCount, 0);
+      expect(queue.queuedCount, 0);
+    },
+  );
+
+  test(
     'dispose rejects queued/new calls, without releasing running native work',
     () async {
       final queue = PosterDecodeQueue(concurrency: 1);

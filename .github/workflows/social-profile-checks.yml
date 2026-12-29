@@ -410,3 +410,38 @@ jobs:
             --dart-define=EPISODE_HISTORY_ROW_BASELINE=true \
             --plain-name 'history refresh rebuilds only episode rows with changed watch presentation' \
             test/features/details/presentation/widgets/episode_card_rebuild_test.dart
+
+  search-editor-chrome-baseline:
+    # Match native typing and IME traces against the exact pre-projection
+    # code, using only the candidate's deterministic widget-test fixture.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[search-editor-chrome-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 266f98ac7f2912461917d83d4ca2aacef8876223
+          persist-credentials: false
+      - name: Copy the identical search editor fixture from the candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          path=test/features/search/presentation/widgets/search_header_bar_domain_test.dart
+          git show "$GITHUB_SHA:$path" > "$path"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Count pre-optimization search editor chrome rebuilds
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=SEARCH_EDITOR_CHROME_BASELINE=true \
+            --plain-name 'search toolbar chrome ignores same-direction typing and IME changes' \
+            test/features/search/presentation/widgets/search_header_bar_domain_test.dart
