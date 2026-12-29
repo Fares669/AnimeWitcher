@@ -23,6 +23,8 @@ class MediaHorizontalList extends StatefulWidget {
   final ViewAllCategory category;
   final void Function(MultimediaItem)? onTap;
   final bool showViewAll;
+  final VoidCallback? onViewAll;
+  final MultimediaCardTiming? cardTiming;
   final String? heroTagPrefix;
 
   /// Stable section provenance, not a localized title or a hero/index tag.
@@ -48,6 +50,8 @@ class MediaHorizontalList extends StatefulWidget {
     required this.category,
     this.onTap,
     this.showViewAll = true,
+    this.onViewAll,
+    this.cardTiming,
     this.heroTagPrefix,
     this.flightShelfIdentity,
     this.loadViewAllPage,
@@ -205,11 +209,11 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
         ? null
         : _flightSources ??= CardFlightSourceRegistry(_hasUniqueFlightSource);
     final isPortrait = widget.forcePortrait || _isPortrait;
-    final timing =
-        widget.category == ViewAllCategory.providerContent &&
-            isLatestEpisodesSectionTitle(widget.title)
-        ? MultimediaCardTiming.latestEpisode
-        : MultimediaCardTiming.catalog;
+    final timing = widget.cardTiming ??
+        (widget.category == ViewAllCategory.providerContent &&
+                isLatestEpisodesSectionTitle(widget.title)
+            ? MultimediaCardTiming.latestEpisode
+            : MultimediaCardTiming.catalog);
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
     return buildHomeShelfFrame(
@@ -218,7 +222,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
       // the wheel, and a pair of chevrons in every header was two more
       // things to look at on a page made of artwork.
       onViewAll: widget.showViewAll
-          ? () {
+          ? widget.onViewAll ?? () {
               ViewAllRoute(
                 $extra: ViewAllRouteExtra(
                   title: widget.title,

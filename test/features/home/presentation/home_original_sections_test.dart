@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -13,6 +14,8 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/characters/presentation/character_details_screen.dart';
@@ -24,14 +27,17 @@ import 'package:animewitcher/features/home/presentation/home_section_preferences
 import 'package:animewitcher/features/home/presentation/home_sections_provider.dart';
 import 'package:animewitcher/features/home/presentation/home_state.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
+import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/poster_plate.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -49,9 +55,12 @@ import '../../../support/arabic_surface_capture.dart'
 const _art = 'https://home152-visual.fixture.invalid';
 const _native = 'com.fares669.animewitcher.native';
 const _shotBoundary = ValueKey('home-152-shot');
+const _upcomingTitle = 'حلقاتك القادمة';
+final _upcomingShots = Platform.environment['AW_UPCOMING_SCREEN_DIR'];
 const _ids = [
   'featured',
   'continue_watching',
+  upcomingEpisodesHomeSectionId,
   'recent',
   'latest_episodes:anime3rb',
   'latest_episodes:witanime',
@@ -106,8 +115,8 @@ MultimediaItem _item(
 );
 
 class _Source extends AnimeWitcherNativeProvider {
-  _Source(MemoryStorageService settings, this.packageName)
-    : super(Dio(), SettingsRepository(settings));
+  _Source(MemoryStorageService settings, this.packageName, {Dio? dio})
+    : super(dio ?? Dio(), SettingsRepository(settings));
 
   @override
   final String packageName;
@@ -297,6 +306,90 @@ class _Guest extends AnimeWitcherAccountController {
       const AnimeWitcherAccountSnapshot();
 }
 
+class _UpcomingAccount extends AnimeWitcherAccountService {
+  _UpcomingAccount(MemoryStorageService storage)
+    : super(storage: storage, secureStorage: SecureTokenStorage(storage));
+
+  Object? owner = 'fixture-owner';
+  int watchingReads = 0;
+  List<MultimediaItem> watching = [
+    _item('later', 3, title: 'حارس الغابة'),
+    _item('next', 2, title: 'نجمة المساء', latest: true),
+    _item('early', 0, title: 'رحلة الأفق'),
+    _item('completed', 4, title: 'مكتمل لا يظهر'),
+    _item('no-date', 1, title: 'بلا موعد'),
+    _item('third-party', 1, title: 'مصدر خارجي', source: 'anime3rb'),
+  ];
+
+  @override
+  bool get isSignedIn => owner != null;
+
+  @override
+  String? get accountUid => owner?.toString();
+
+  @override
+  Object? get animeLibrarySessionIdentity => owner;
+
+  @override
+  Future<AnimeWitcherLibraryPage> fetchLibraryPage({
+    required LibraryCategory category,
+    bool manga = false,
+    AnimeWitcherLibraryCursor? cursor,
+  }) async {
+    expect(category, LibraryCategory.watching);
+    expect(manga, isFalse);
+    watchingReads++;
+    return AnimeWitcherLibraryPage(
+      items: watching,
+      total: watching.length,
+      nextCursor: null,
+    );
+  }
+}
+
+class _UpcomingAiringTransport {
+  final batches = <List<String>>[];
+  final now = DateTime.now();
+
+  Dio get dio => Dio()..interceptors.add(
+    InterceptorsWrapper(onRequest: (request, handler) {
+      if (!request.path.endsWith(':batchGet')) {
+        handler.reject(DioException(requestOptions: request));
+        return;
+      }
+      final documents = List<String>.from(request.data['documents'] as List);
+      final ids = documents.map((path) => path.split('/').last).toList();
+      batches.add(ids);
+      final mask = List<String>.from(request.data['mask']['fieldPaths'] as List);
+      expect(mask, contains('nextEpTimeInSec'));
+      expect(mask, isNot(contains(anyOf('episode', 'latest_episode', 'name', 'poster_uri'))));
+      final response = <Map<String, Object>>[];
+      for (final (index, id) in ids.indexed.toList().reversed) {
+        final wait = switch (id) {
+          'early' => const Duration(hours: 2, minutes: 30),
+          'next' => const Duration(hours: 4, minutes: 30),
+          'later' => const Duration(days: 1, hours: 1),
+          'completed' => const Duration(hours: 1, minutes: 30),
+          _ => null,
+        };
+        response.add({
+          'found': {
+            'name': documents[index],
+            'fields': {
+              'state': {'stringValue': id == 'completed' ? 'مكتمل' : 'مستمر'},
+              if (wait != null)
+                'nextEpTimeInSec': {
+                  'integerValue': '${now.add(wait).millisecondsSinceEpoch ~/ 1000}',
+                },
+            },
+          },
+        });
+      }
+      handler.resolve(Response<dynamic>(requestOptions: request, data: response));
+    }),
+  );
+}
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.dir);
   final String dir;
@@ -360,8 +453,12 @@ Future<List<int>> _image(int index, {bool banner = false}) async {
 }
 
 class _Fixture {
-  _Fixture() {
-    native = _Source(storage, _native);
+  _Fixture({bool upcoming = false}) {
+    if (upcoming) {
+      account = _UpcomingAccount(storage);
+      transport = _UpcomingAiringTransport();
+    }
+    native = _Source(storage, _native, dio: transport?.dio);
     anime3rb = _Source(storage, 'anime3rb');
     witanime = _Source(storage, 'witanime');
     scope = ProviderContainer(
@@ -374,6 +471,8 @@ class _Fixture {
         ]),
         activeProviderProvider.overrideWithValue(native),
         animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
+        if (account case final signedIn?)
+          animeWitcherAccountServiceProvider.overrideWithValue(signedIn),
         continueWatchingProvider.overrideWith(_History.new),
         mangaHasOwnTabProvider.overrideWithValue(true),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
@@ -390,6 +489,8 @@ class _Fixture {
   }
 
   final storage = MemoryStorageService();
+  _UpcomingAccount? account;
+  _UpcomingAiringTransport? transport;
   late final _Source native, anime3rb, witanime;
   late final ProviderContainer scope;
   int oldRankingRequests = 0;
@@ -402,6 +503,10 @@ class _Fixture {
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
+    if (account != null) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    }
     addTearDown(tester.view.reset);
     addTearDown(scope.dispose);
     await tester.pumpWidget(
@@ -411,7 +516,9 @@ class _Fixture {
           locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          theme: AppTheme.createDarkTheme(null),
+          theme: account == null
+              ? AppTheme.createDarkTheme(null)
+              : AppTheme.createPaletteTheme(AppTheme.oceanPalette),
           home: const RepaintBoundary(key: _shotBoundary, child: HomeScreen()),
         ),
       ),
@@ -486,7 +593,7 @@ void main() {
     paths = PathProviderPlatform.instance;
     cache = await Directory.systemTemp.createTemp('aw-home-152-posters-');
     PathProviderPlatform.instance = _Paths(cache.path);
-    if (debugShotDirectory() != null) {
+    if (debugShotDirectory() != null || _upcomingShots?.isNotEmpty == true) {
       await loadArabicSurfaceFonts();
       final bytes = {
         '/banner.png': await _image(0, banner: true),
@@ -582,6 +689,129 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Arabic Home renders the native upcoming shelf and toggles it', (
+    tester,
+  ) async {
+    final f = _Fixture(upcoming: true);
+    // Hide unrelated catalogue artwork to capture the real Home rail and its
+    // adjacent resume shelf at phone size. No data or UI is mocked visually.
+    await _onlyShow(f, {'continue_watching', upcomingEpisodesHomeSectionId});
+    await f.pump(tester, settle: false, size: const Size(428, 926));
+    await _pumpHomeFrames(tester, frames: 22);
+
+    final rail = _rail(upcomingEpisodesHomeSectionId);
+    Finder inside(Finder finder) => find.descendant(of: rail, matching: finder);
+    expect(inside(find.text(_upcomingTitle)), findsOneWidget);
+    expect(inside(find.text('بعد ساعتين')), findsOneWidget);
+    expect(inside(find.text('بعد 4 ساعات')), findsOneWidget);
+    expect(inside(find.text('بعد يوم')), findsOneWidget);
+    expect(find.text('مكتمل لا يظهر'), findsNothing);
+    expect(find.text('بلا موعد'), findsNothing);
+    expect(find.text('مصدر خارجي'), findsNothing);
+    expect(inside(find.text('الحلقة 11')), findsNothing);
+    expect(f.account!.watchingReads, 1);
+    expect(f.transport!.batches, [
+      ['later', 'next', 'early', 'completed', 'no-date'],
+    ]);
+    expect(
+      tester.getTopLeft(_rail('continue_watching')).dy,
+      lessThan(tester.getTopLeft(rail).dy),
+    );
+    expect(
+      tester.getCenter(inside(find.text('رحلة الأفق'))).dx,
+      greaterThan(tester.getCenter(inside(find.text('نجمة المساء'))).dx),
+    );
+
+    final output = _upcomingShots;
+    if (output != null && output.isNotEmpty) {
+      for (var n = 0; n < 120; n++) {
+        if (inside(find.byElementPredicate(
+          (element) => element.widget is RawImage &&
+              (element.widget as RawImage).image != null,
+        )).evaluate().length >= 3) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(
+        inside(find.byElementPredicate(
+          (element) => element.widget is RawImage &&
+              (element.widget as RawImage).image != null,
+        )).evaluate().length,
+        greaterThanOrEqualTo(3),
+      );
+      await _pumpHomeFrames(tester, frames: 22);
+      await tester.runAsync(() async {
+        final dir = Directory(output)..createSync(recursive: true);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(
+          find.byKey(_shotBoundary),
+        );
+        final frame = await boundary.toImage(pixelRatio: 2);
+        try {
+          final png = (await frame.toByteData(format: ui.ImageByteFormat.png))!;
+          File('${dir.path}/upcoming-episodes-home-ar.png')
+              .writeAsBytesSync(png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes));
+        } finally {
+          frame.dispose();
+        }
+      });
+    }
+
+    await tester.tap(inside(find.byType(HomeViewAllButton)));
+    await _pumpHomeFrames(tester, frames: 20);
+    expect(find.byType(ViewAllScreen), findsOneWidget);
+    expect(find.text('بعد ساعتين'), findsOneWidget);
+    expect(f.account!.watchingReads, 1);
+    expect(f.transport!.batches, hasLength(1));
+    await tester.tap(find.byType(AppBackButton));
+    await _pumpHomeFrames(tester, frames: 20);
+
+    final cache = f.scope.read(animeWitcherWatchingShelfCacheProvider);
+    final owner = f.account!.animeLibrarySessionIdentity;
+    cache.applyCategory(
+      owner: owner,
+      url: 'https://animewitcher.com/watch/early',
+      category: LibraryCategory.completed,
+    );
+    await _pumpHomeFrames(tester);
+    expect(inside(find.text('رحلة الأفق')), findsNothing);
+    expect(inside(find.byType(MultimediaCard)), findsNWidgets(2));
+
+    await _onlyShow(f, {'continue_watching'});
+    await _pumpHomeFrames(tester);
+    expect(rail, findsNothing);
+    await _onlyShow(f, {'continue_watching', upcomingEpisodesHomeSectionId});
+    await _pumpHomeFrames(tester, frames: 20);
+    expect(inside(find.text(_upcomingTitle)), findsOneWidget);
+    expect(inside(find.text('رحلة الأفق')), findsNothing);
+    expect(f.account!.watchingReads, 1);
+    expect(f.transport!.batches, hasLength(1));
+
+    f.account!.owner = null;
+    f.scope.read(accountDataRevisionProvider.notifier).bump();
+    await _pumpHomeFrames(tester);
+    expect(find.text(_upcomingTitle), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    if (output?.isNotEmpty == true) await tester.pump(const Duration(seconds: 11));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('initially hidden upcoming shelf makes no Watching or timing read', (
+    tester,
+  ) async {
+    final f = _Fixture(upcoming: true);
+    await _onlyShow(f, {'continue_watching'});
+    await f.pump(tester, settle: false);
+    await _pumpHomeFrames(tester);
+    expect(find.text(_upcomingTitle), findsNothing);
+    expect(f.account!.watchingReads, 0);
+    expect(f.transport!.batches, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('English Home aligns New Chapters with its neighboring shelves', (
     tester,

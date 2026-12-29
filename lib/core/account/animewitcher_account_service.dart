@@ -44,6 +44,7 @@ class AnimeWitcherLibraryCursor {
     this.manga,
     this.total,
     this.loaded,
+    this.totalIsConfirmed,
   );
   final FirestoreDocument document;
   final String uid;
@@ -53,6 +54,7 @@ class AnimeWitcherLibraryCursor {
   final bool manga;
   final int total;
   final int loaded;
+  final bool totalIsConfirmed;
 }
 
 class AnimeWitcherLibraryPage {
@@ -60,10 +62,12 @@ class AnimeWitcherLibraryPage {
     required this.items,
     required this.total,
     required this.nextCursor,
+    this.incomplete = false,
   });
   final List<MultimediaItem> items;
   final int total;
   final AnimeWitcherLibraryCursor? nextCursor;
+  final bool incomplete;
   bool get hasMore => nextCursor != null;
 }
 
@@ -2989,7 +2993,7 @@ class AnimeWitcherAccountService {
         '${favorite ? 'fav' : 'user'}_${manga ? 'manga' : 'anime'}';
     final path = 'users/${profile.documentId}/$collection';
     final type = favorite ? null : _cloudType(category);
-    final (int total, List<FirestoreDocument> docs) = await _authenticated((
+    final (total, docs, totalIsConfirmed) = await _authenticated((
       token,
     ) async {
       final docsFuture = _firestore.queryLibraryDocumentsPage(
@@ -3000,7 +3004,7 @@ class AnimeWitcherAccountService {
         limit: 30,
       );
       if (cursor != null) {
-        return (cursor.total, await docsFuture);
+        return (cursor.total, await docsFuture, cursor.totalIsConfirmed);
       }
       final countFuture = _firestore
           .countLibraryDocuments(path, token, type: type)
@@ -3011,7 +3015,7 @@ class AnimeWitcherAccountService {
         // The first page already contains the entire shelf; avoid waiting on
         // the aggregation round-trip.
         unawaited(countFuture);
-        return (pageDocs.length, pageDocs);
+        return (pageDocs.length, pageDocs, true);
       }
       final counted = await countFuture;
       final effectiveTotal =
@@ -3022,7 +3026,7 @@ class AnimeWitcherAccountService {
                 mediaKindKey: manga ? 'manga' : 'anime',
               )[category.storageKey] ??
               pageDocs.length);
-      return (effectiveTotal, pageDocs);
+      return (effectiveTotal, pageDocs, counted != null);
     });
     final pendingDeletes = {
       for (final mutation in _readPendingMutations(
@@ -3232,8 +3236,11 @@ class AnimeWitcherAccountService {
     return AnimeWitcherLibraryPage(
       items: List.unmodifiable(resolved),
       total: visibleTotal,
+      incomplete: resolved.length < visibleDocs.length,
       nextCursor:
-          docs.length < 30 || (cursor?.loaded ?? 0) + docs.length >= total
+          docs.length < 30 ||
+              ((manga || category != LibraryCategory.watching || totalIsConfirmed) &&
+                  (cursor?.loaded ?? 0) + docs.length >= total)
           ? null
           : AnimeWitcherLibraryCursor._(
               docs.last,
@@ -3244,6 +3251,7 @@ class AnimeWitcherAccountService {
               manga,
               total,
               (cursor?.loaded ?? 0) + docs.length,
+              totalIsConfirmed,
             ),
     );
   }

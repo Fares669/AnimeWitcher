@@ -16,6 +16,13 @@ AnimeWitcherNativeProvider? originalHomeSource(AnimeWitcherProvider? source) =>
     ? source
     : null;
 
+const upcomingEpisodesHomeSectionId = 'upcoming_episodes';
+const _upcomingEpisodesSection = HomeSectionDescriptor(
+  id: upcomingEpisodesHomeSectionId,
+  title: 'حلقاتك القادمة',
+  englishTitle: 'Your upcoming episodes',
+);
+
 const _nativeDefaults = [
   HomeSectionDescriptor(
     id: 'featured',
@@ -27,6 +34,7 @@ const _nativeDefaults = [
     title: 'أكمل المشاهدة',
     englishTitle: 'Continue watching',
   ),
+  _upcomingEpisodesSection,
   HomeSectionDescriptor(
     id: 'recent',
     title: 'حلقات جديدة',
@@ -140,9 +148,18 @@ final originalHomeSlotsProvider = Provider.autoDispose<List<HomeSectionSlot>>((
     result.add(slot);
     if (slot.id == 'recent') result.addAll(extras);
   }
-  if (!ids.contains('recent')) {
+  if (!ids.contains(upcomingEpisodesHomeSectionId)) {
     final at = result.lastIndexWhere(
       (slot) => slot.id == 'featured' || slot.id == 'continue_watching',
+    );
+    result.insert(at + 1, const HomeSectionSlot(_upcomingEpisodesSection));
+  }
+  if (!ids.contains('recent')) {
+    final at = result.lastIndexWhere(
+      (slot) =>
+          slot.id == 'featured' ||
+          slot.id == 'continue_watching' ||
+          slot.id == upcomingEpisodesHomeSectionId,
     );
     result.insertAll(at + 1, extras);
   }

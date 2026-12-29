@@ -1,0 +1,301 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+
+import '../domain/entity/multimedia_item.dart';
+import '../storage/library_category.dart';
+import '../storage/storage_service.dart';
+import 'animewitcher_account_service.dart';
+import 'animewitcher_sync_ids.dart';
+
+/// The native Watching list's device-local snapshot, shared by Library and
+/// Home. Only Library entry/refresh and an incomplete cold fill read the list
+/// remotely; refreshing the airing dates does not read membership again.
+class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
+  AnimeWitcherWatchingShelfCache(this._account, this._storage);
+
+  static const _maxCards = 300;
+  static const _pagesPerFill = 6;
+  static const _retryDelay = Duration(minutes: 2);
+
+  final AnimeWitcherAccountService _account;
+  final StorageService _storage;
+  final _cards = <String, MultimediaItem>{};
+  final _edits = <String, ({int version, MultimediaItem? item})>{};
+  final _pageReads = <AnimeWitcherLibraryCursor?, Future<AnimeWitcherLibraryPage>>{};
+  Object? _owner;
+  String? _storageKey;
+  int _changeVersion = 0;
+  int _firstGeneration = 0;
+  AnimeWitcherLibraryCursor? _cursor;
+  bool _hasSnapshot = false;
+  bool _complete = false;
+  bool _truncated = false;
+  bool _projectionIncomplete = false;
+  bool _disposed = false;
+  DateTime? _retryAfter;
+  Future<void>? _fill;
+  Future<void> _diskWrites = Future<void>.value();
+
+  bool _isCurrent(Object owner) =>
+      !_disposed &&
+      owner == _owner &&
+      owner == _account.animeLibrarySessionIdentity;
+
+  /// Empty while switching accounts, including during an old account's read.
+  List<MultimediaItem> get cards {
+    final owner = _owner;
+    return owner != null && _isCurrent(owner)
+        ? List.unmodifiable(_cards.values)
+        : const [];
+  }
+
+  bool get hasCompleteSnapshot {
+    final owner = _owner;
+    return owner != null && _isCurrent(owner) && _complete;
+  }
+
+  Object? _activate() {
+    if (_disposed) return null;
+    final owner = _account.animeLibrarySessionIdentity;
+    if (owner == _owner) return owner;
+    _owner = owner;
+    _storageKey = null;
+    _cards.clear();
+    _edits.clear();
+    _pageReads.clear();
+    _cursor = null;
+    _hasSnapshot = false;
+    _complete = false;
+    _truncated = false;
+    _projectionIncomplete = false;
+    _retryAfter = null;
+    _fill = null;
+
+    if (owner == null) return null;
+    final uid = _account.accountUid;
+    if (uid == null) return owner;
+    final profile = _account.snapshot.profile?.documentId;
+    final scope = base64Url.encode(utf8.encode(jsonEncode([uid, profile])));
+    final key = 'native_watching_shelf_v1:$scope';
+    _storageKey = key;
+    try {
+      final raw = _storage.getString(key);
+      if (raw == null) return owner;
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final rows = (data['cards'] as List).take(_maxCards);
+      for (final row in rows) {
+        final item = MultimediaItem.fromJson(Map<String, dynamic>.from(row as Map));
+        final id = _nativeId(item);
+        if (id != null) _cards[id] = item;
+      }
+      _hasSnapshot = data['hasSnapshot'] == true;
+      _truncated = data['truncated'] == true;
+      _complete = _hasSnapshot && !_truncated && data['complete'] == true;
+      if (_cards.isNotEmpty) notifyListeners();
+    } catch (_) {
+      _cards.clear();
+    }
+    return owner;
+  }
+
+  static String? _nativeId(MultimediaItem item) {
+    if (item.provider != AnimeWitcherAccountService.animeWitcherProvider &&
+        item.provider != 'AnimeWitcher') {
+      return null;
+    }
+    return AnimeWitcherSyncIds.nativePreviewAnimeId(item);
+  }
+
+  /// Called by the ordinary Watching grid as well as a bounded cold Home fill.
+  /// Sharing in-flight pages prevents two surfaces duplicating a shelf request.
+  Future<AnimeWitcherLibraryPage> readPage({
+    AnimeWitcherLibraryCursor? cursor,
+  }) {
+    final owner = _activate();
+    if (owner == null) {
+      return Future.error(StateError('No native Watching account'));
+    }
+    final existing = _pageReads[cursor];
+    if (existing != null) return existing;
+    final changes = _changeVersion;
+    final generation = cursor == null ? ++_firstGeneration : _firstGeneration;
+    final read = _account
+        .fetchLibraryPage(category: LibraryCategory.watching, cursor: cursor)
+        .timeout(const Duration(seconds: 25));
+    late final Future<AnimeWitcherLibraryPage> request;
+    request = read.then((page) {
+      if (_isCurrent(owner) &&
+          generation == _firstGeneration &&
+          (cursor == null || identical(cursor, _cursor))) {
+        if (cursor == null) {
+          _cards.clear();
+          _truncated = false;
+          _projectionIncomplete = false;
+        }
+        _projectionIncomplete |= page.incomplete;
+        // The display cache holds only canonical native anime cards, never
+        // auth headers, playback data, or an episode badge from a recent row.
+        for (final item in page.items) {
+          final id = _nativeId(item);
+          if (id == null) continue;
+          if (!_cards.containsKey(id) && _cards.length >= _maxCards) {
+            _truncated = true;
+            break;
+          }
+          _cards[id] = _card(item, id);
+        }
+        _edits.removeWhere(
+          (id, edit) =>
+              edit.version <= changes &&
+              !_account.hasPendingAnimeLibraryChange(id),
+        );
+        for (final MapEntry(key: id, value: edit) in _edits.entries) {
+          final item = edit.item;
+          if (item == null) {
+            _cards.remove(id);
+          } else {
+            _cards[id] = item;
+          }
+        }
+        _trim();
+        _hasSnapshot = true;
+        final next = page.nextCursor;
+        final advanced = next != null &&
+            (cursor == null ||
+                (next.loaded > cursor.loaded &&
+                    next.document.path != cursor.document.path));
+        _cursor = advanced ? next : null;
+        _complete = !page.hasMore && !_projectionIncomplete && !_truncated;
+        _publish(owner);
+      }
+      return page;
+    }).whenComplete(() {
+      if (identical(_pageReads[cursor], request)) _pageReads.remove(cursor);
+    });
+    _pageReads[cursor] = request;
+    return request;
+  }
+
+  /// Refresh an absent or incomplete prefix only, and cap background work.
+  /// A partial/error response never becomes a confirmed empty library.
+  Future<void> ensureSnapshot({
+    bool retry = false,
+    bool Function()? isDemanded,
+  }) {
+    final owner = _activate();
+    if (owner == null || _complete || _cards.length >= _maxCards) {
+      return Future.value();
+    }
+    if (_fill case final pending?) return pending;
+    if (!retry && _retryAfter?.isAfter(DateTime.now()) == true) {
+      return Future.value();
+    }
+    late final Future<void> fill;
+    fill = () async {
+      try {
+        var cursor = _cursor;
+        for (var page = 0; page < _pagesPerFill; page++) {
+          if (!_isCurrent(owner) ||
+              isDemanded?.call() == false ||
+              _cards.length >= _maxCards) {
+            break;
+          }
+          final result = await readPage(cursor: cursor);
+          if (!result.hasMore || _cursor == null || identical(_cursor, cursor)) {
+            break;
+          }
+          cursor = _cursor;
+        }
+      } catch (_) {
+        // Retain any successful prefix. Ordinary Library opens can still
+        // refresh immediately; Home does not spin on a failed read.
+      } finally {
+        if (_isCurrent(owner)) _retryAfter = DateTime.now().add(_retryDelay);
+      }
+    }().whenComplete(() {
+      if (identical(_fill, fill)) _fill = null;
+    });
+    return _fill = fill;
+  }
+
+  /// Optimistic updates follow only a known category change, not a favorite
+  /// change or storage from a different native sign-in session.
+  void applyCategory({
+    required Object? owner,
+    required String url,
+    MultimediaItem? item,
+    required LibraryCategory? category,
+  }) {
+    if (owner == null || owner != _account.animeLibrarySessionIdentity) return;
+    if (_activate() != owner) return;
+    final id = item == null
+        ? AnimeWitcherSyncIds.animeIdFromUrl(url)
+        : _nativeId(item);
+    if (id == null) return;
+    final card = category == LibraryCategory.watching && item != null
+        ? _card(item, id)
+        : null;
+    _edits[id] = (version: ++_changeVersion, item: card);
+    if (card == null) {
+      if (_cards.remove(id) == null) return;
+    } else {
+      _cards[id] = card;
+    }
+    _trim();
+    _publish(owner);
+  }
+
+  static MultimediaItem _card(MultimediaItem item, String id) => MultimediaItem(
+    url: AnimeWitcherSyncIds.mainUrl(id),
+    title: item.title,
+    posterUrl: item.posterUrl,
+    provider: AnimeWitcherAccountService.animeWitcherProvider,
+    contentType: item.contentType,
+    catalogType: item.catalogType,
+    score: item.score,
+    syncData: {
+      for (final key in const [
+        'awMalScore', 'awImdbScore', 'awScore', 'awEnglishTitle', 'englishTitle',
+      ])
+        if (item.syncData?[key] case final value?) key: value,
+    },
+    tags: item.tags,
+    status: item.status,
+  );
+
+  void _trim() {
+    while (_cards.length > _maxCards) {
+      _truncated = true;
+      _complete = false;
+      _cards.remove(_cards.keys.first);
+    }
+    while (_edits.length > _maxCards) {
+      _edits.remove(_edits.keys.first);
+    }
+  }
+
+  void _publish(Object owner) {
+    if (!_isCurrent(owner)) return;
+    final key = _storageKey;
+    if (key != null) {
+      final encoded = jsonEncode({
+        'hasSnapshot': _hasSnapshot,
+        'complete': _complete,
+        'truncated': _truncated,
+        'cards': [for (final item in _cards.values) item.toJson()],
+      });
+      _diskWrites = _diskWrites.then((_) async {
+        if (_isCurrent(owner)) await _storage.setString(key, encoded);
+      }).catchError((Object _) {});
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}

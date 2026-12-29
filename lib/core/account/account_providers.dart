@@ -7,6 +7,7 @@ import '../storage/secure_token_storage.dart';
 import '../storage/storage_service.dart';
 import 'animewitcher_account_models.dart';
 import 'animewitcher_account_service.dart';
+import 'animewitcher_watching_shelf_cache.dart';
 
 final animeWitcherAccountServiceProvider = Provider<AnimeWitcherAccountService>(
   (ref) {
@@ -16,6 +17,16 @@ final animeWitcherAccountServiceProvider = Provider<AnimeWitcherAccountService>(
     );
   },
 );
+
+final animeWitcherWatchingShelfCacheProvider =
+    Provider<AnimeWitcherWatchingShelfCache>((ref) {
+      final cache = AnimeWitcherWatchingShelfCache(
+        ref.watch(animeWitcherAccountServiceProvider),
+        ref.watch(storageServiceProvider),
+      );
+      ref.onDispose(cache.dispose);
+      return cache;
+    });
 
 final accountDataRevisionProvider = NotifierProvider<AccountDataRevision, int>(
   AccountDataRevision.new,

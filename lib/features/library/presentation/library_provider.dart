@@ -368,7 +368,11 @@ class Library extends _$Library {
       loaded: loaded,
       total: total,
       hasMore:
-          (total == null || loaded < total) &&
+          (total == null ||
+              loaded < total ||
+              (kind == LibraryMediaKind.anime &&
+                  category == LibraryCategory.watching &&
+                  page.cursor?.totalIsConfirmed == false)) &&
           (page.hasMore ||
               page.loading ||
               page.loadFailed ||
@@ -705,11 +709,14 @@ class Library extends _$Library {
     final mutationVersion = page.mutationVersion;
     final elapsed = Stopwatch()..start();
     try {
-      final result = await service
-          .fetchLibraryPage(
-            category: shelf,
-            manga: kind == LibraryMediaKind.manga,
-          )
+      final result = await (kind == LibraryMediaKind.anime &&
+                  shelf == LibraryCategory.watching &&
+                  service.animeLibrarySessionIdentity != null
+              ? ref.read(animeWitcherWatchingShelfCacheProvider).readPage()
+              : service.fetchLibraryPage(
+                  category: shelf,
+                  manga: kind == LibraryMediaKind.manga,
+                ))
           .timeout(const Duration(seconds: 25));
       if (!ref.mounted ||
           account != service.accountUid ||
@@ -816,7 +823,11 @@ class Library extends _$Library {
       if (!page.hasMore || page.visibleLimit > pageSize) return;
     }
     final total = _knownTotal(mediaKind, category);
-    if (total != null && page.items.length >= total) {
+    if (total != null &&
+        page.items.length >= total &&
+        !(mediaKind == LibraryMediaKind.anime &&
+            category == LibraryCategory.watching &&
+            page.hasMore)) {
       page.hasMore = false;
       return;
     }
@@ -832,12 +843,17 @@ class Library extends _$Library {
         page.loadFailed = true;
         return;
       }
-      final result = await service
-          .fetchLibraryPage(
-            category: category,
-            manga: mediaKind == LibraryMediaKind.manga,
-            cursor: cursor,
-          )
+      final result = await (mediaKind == LibraryMediaKind.anime &&
+                  category == LibraryCategory.watching &&
+                  service.animeLibrarySessionIdentity != null
+              ? ref
+                    .read(animeWitcherWatchingShelfCacheProvider)
+                    .readPage(cursor: cursor)
+              : service.fetchLibraryPage(
+                  category: category,
+                  manga: mediaKind == LibraryMediaKind.manga,
+                  cursor: cursor,
+                ))
           .timeout(const Duration(seconds: 25));
       if (!ref.mounted ||
           account != service.accountUid ||

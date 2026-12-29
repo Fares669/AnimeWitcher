@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/services/notification_service.dart';
+import '../../../core/account/account_providers.dart';
 
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
@@ -33,6 +34,7 @@ import 'widgets/home_poster_rail_layout.dart';
 import 'widgets/home_popular_characters_section.dart';
 import 'widgets/home_section_header.dart';
 import 'widgets/home_watching_episodes.dart';
+import 'widgets/home_upcoming_episodes_section.dart';
 import 'widgets/latest_manga_chapters_section.dart';
 import 'widgets/media_horizontal_list.dart';
 import 'view_all_screen.dart';
@@ -236,6 +238,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_refreshFuture != null) return _refreshFuture!;
     ref.invalidate(secondaryLatestEpisodesProvider);
     refreshHomeWatchingEpisodes(ref);
+    refreshHomeUpcomingEpisodes(ref);
     if (originalHomeSource(ref.read(activeProviderProvider)) != null) {
       ref.invalidate(originalHomeConfigurationProvider);
       ref.invalidate(originalHomeCharactersProvider);
@@ -801,6 +804,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   topPadding: isWidescreen ? 0 : null,
                 ),
               ),
+            ));
+          }
+        case upcomingEpisodesHomeSectionId:
+          final account = ref.watch(animeWitcherAccountServiceProvider);
+          final hasAccount = ref.watch(
+            accountDataRevisionProvider.select(
+              (_) => account.animeLibrarySessionIdentity != null,
+            ),
+          );
+          if (content != null && hasAccount) {
+            builders.add((
+              id,
+              (_) => HomeUpcomingEpisodesSection(title: title, source: source),
             ));
           }
         case 'manga_recent':

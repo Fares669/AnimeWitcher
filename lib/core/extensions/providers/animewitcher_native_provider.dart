@@ -33,6 +33,7 @@ import 'witanime_transport.dart';
 
 part 'animewitcher_native_cast.dart';
 part 'animewitcher_native_detail_seed.dart';
+part 'animewitcher_upcoming_airing.dart';
 
 class AnimeWitcherSeasonConfig extends ProviderSeasonConfig {
   const AnimeWitcherSeasonConfig({
@@ -145,6 +146,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final AnimeWitcherMalIdResolver? _resolveAnimeByMalIds;
   final bool Function() _isEcchiHidden;
   final HtmlUnescape _unescape = HtmlUnescape();
+
+  final _upcomingAiring = _UpcomingAiringCache();
+
+  /// Same scheduled deadlines as Broadcast, limited to known Watching IDs;
+  /// never walks the weekly catalogue or requests episode numbers.
+  Future<void> refreshUpcomingAiring(
+    Iterable<MultimediaItem> watching, {
+    DateTime Function() now = DateTime.now,
+    bool Function()? isDemanded,
+  }) => _upcomingAiring.refresh(this, watching, now, isDemanded);
+
+  List<MultimediaItem> cachedUpcomingAiring(
+    Iterable<MultimediaItem> watching, {
+    DateTime? now,
+  }) => _upcomingAiring.project(this, watching, now ?? DateTime.now());
+
+  bool hasCompleteUpcomingAiring(
+    Iterable<MultimediaItem> watching, {
+    DateTime? now,
+  }) => _upcomingAiring.isComplete(watching, now ?? DateTime.now());
 
   /// The account preference that can change native discovery pages.
   bool get hidesEcchiInDiscovery => _isEcchiHidden();

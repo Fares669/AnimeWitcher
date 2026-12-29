@@ -60,6 +60,7 @@ class ViewAllScreen extends StatefulWidget {
 
   /// Marks titles currently in the signed-in user's Watching list.
   final bool highlightWatching;
+  final MultimediaCardTiming? cardTiming;
 
   const ViewAllScreen({
     super.key,
@@ -75,6 +76,7 @@ class ViewAllScreen extends StatefulWidget {
     this.fitHeaderTitle = false,
     this.emptyMessage,
     this.highlightWatching = false,
+    this.cardTiming,
   });
 
   @override
@@ -404,9 +406,10 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   @override
   Widget build(BuildContext context) {
     final items = _isProvider ? _providerItems : widget.initialMediaList;
-    final timing = _isProvider && isLatestEpisodesSectionTitle(widget.title)
-        ? MultimediaCardTiming.latestEpisode
-        : MultimediaCardTiming.catalog;
+    final timing = widget.cardTiming ??
+        (_isProvider && isLatestEpisodesSectionTitle(widget.title)
+            ? MultimediaCardTiming.latestEpisode
+            : MultimediaCardTiming.catalog);
     final isLoading = _isProvider && _providerLoading;
     final hasProviderLoadError = _isProvider && _providerLoadError != null;
 
