@@ -60,6 +60,7 @@ class _CardsWrapperState extends State<CardsWrapper>
   Animation<double>? _scaleAnimation;
   bool _isFocused = false;
   bool _isHovered = false;
+  bool _focusRevealScheduled = false;
   late FocusNode _node;
 
   /// Whether the select/enter key is currently held down.
@@ -153,9 +154,14 @@ class _CardsWrapperState extends State<CardsWrapper>
       _isFocused = hasFocus;
     });
     _updateAnimation();
-    if (hasFocus) {
+    if (hasFocus && !_focusRevealScheduled) {
+      _focusRevealScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        _focusRevealScheduled = false;
+        // Multiple D-pad/focus changes can arrive before the next frame.
+        // Reveal only the card that still owns focus (including a descendant)
+        // and coalesce a loss/regain by this same card into one scroll.
+        if (!mounted || !_node.hasFocus) return;
         final ro = context.findRenderObject();
         if (ro is! RenderBox || !ro.hasSize) return;
         const duration = Duration(milliseconds: 380);

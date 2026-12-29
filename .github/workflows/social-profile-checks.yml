@@ -445,3 +445,38 @@ jobs:
             --dart-define=SEARCH_EDITOR_CHROME_BASELINE=true \
             --plain-name 'search toolbar chrome ignores same-direction typing and IME changes' \
             test/features/search/presentation/widgets/search_header_bar_domain_test.dart
+
+  manga-chapter-reading-baseline:
+    # Compare full-screen and embedded chapter rows with the same real
+    # repository saves and account changes on the exact pre-change tree.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[manga-chapter-reading-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 552a5f2e0bc05ffc2ae867614450f234e5cfdb2b
+          persist-credentials: false
+      - name: Copy the identical chapter reading fixture from the candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          path=test/features/manga/presentation/manga_chapter_projection_work_test.dart
+          git show "$GITHUB_SHA:$path" > "$path"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Count pre-optimization chapter reading rebuilds
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=MANGA_CHAPTER_READING_BASELINE=true \
+            --plain-name 'Manga chapter reading updates stay within affected rows' \
+            test/features/manga/presentation/manga_chapter_projection_work_test.dart

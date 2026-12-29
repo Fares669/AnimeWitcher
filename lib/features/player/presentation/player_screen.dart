@@ -44,6 +44,7 @@ import 'widgets/player_subtitle_overlay.dart';
 import 'player_controller.dart';
 import 'player_shortcuts.dart';
 import 'player_teardown.dart';
+import 'player_post_layout_work.dart';
 import 'player_startup_watchdog.dart';
 import 'player_platform_service.dart';
 import 'player_gesture_handler.dart';
@@ -150,8 +151,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   late final PlayerController _playerController;
   StreamSubscription<VideoDisplayGeometry>? _displayParams;
   final _displayWrites = UpscalingMutations();
-  bool _displayScheduled = false;
   bool _displayHidden = false;
+  late final _displayGeometryWork = PlayerPostLayoutWork(
+    enabled: () =>
+        mounted &&
+        !_isExiting &&
+        !_displayHidden &&
+        _player != null &&
+        _videoController != null &&
+        !_playerController.currentState.useExoPlayer,
+    update: () => unawaited(
+      _applyDisplayGeometry().catchError((Object error) {
+        if (kDebugMode) debugPrint('Video display sizing unavailable: $error');
+      }),
+    ),
+  );
+  late final _upscalingViewportWork = PlayerPostLayoutWork(
+    enabled: () =>
+        mounted &&
+        !_isExiting &&
+        _player != null &&
+        _playerController.observesAnime4kViewport,
+    update: () => _playerController.upscalingViewportChanged(_player!),
+  );
   ({int session, VideoPixelSize decoded, VideoPixelSize target})?
   _lastDisplayWrite;
   ProviderSubscription<AsyncValue<PlayerSettings>>? _settingsSub;
@@ -379,21 +401,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   // libmpv has to own the final scale. Its stock Flutter surface normally
   // follows decoded dimensions, so merely setting scale=lanczos is not enough.
   // Subscribe only to source/geometry changes. Do not copy pixels into Dart.
-  void _scheduleDisplayGeometry() {
-    if (!mounted || _isExiting || _displayHidden || _displayScheduled) return;
-    _displayScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _displayScheduled = false;
-      if (!mounted || _isExiting || _displayHidden) return;
-      unawaited(
-        _applyDisplayGeometry().catchError((Object error) {
-          if (kDebugMode)
-            debugPrint('Video display sizing unavailable: $error');
-        }),
-      );
-    });
-    WidgetsBinding.instance.ensureVisualUpdate();
-  }
+  void _scheduleDisplayGeometry() => _displayGeometryWork.request();
 
   Future<void> _applyDisplayGeometry() => _displayWrites.run((current) async {
     bool open() => current() && mounted && !_isExiting && !_displayHidden;
@@ -469,12 +477,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   void didChangeMetrics() {
     _scheduleDisplayGeometry();
     // Defer reading actual render bounds until the layout after a resize.
-    if (!_playerController.observesAnime4kViewport) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_isExiting && _player != null) {
-        _playerController.upscalingViewportChanged(_player!);
-      }
-    });
+    _upscalingViewportWork.request();
   }
 
   @override
@@ -1602,11 +1605,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
       NotificationListener<SizeChangedLayoutNotification>(
         onNotification: (_) {
           _scheduleDisplayGeometry();
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && !_isExiting && _player != null) {
-              _playerController.upscalingViewportChanged(_player!);
-            }
-          });
+          _upscalingViewportWork.request();
           return false;
         },
         child: SizeChangedLayoutNotifier(key: _playerViewport, child: child),

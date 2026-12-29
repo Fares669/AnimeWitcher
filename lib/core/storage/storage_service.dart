@@ -696,21 +696,35 @@ class StorageService {
     required String category,
     required bool manga,
     required int limit,
+  }) => _projectLocalLibraryShelf(
+    category,
+    rawRows: _libraryBox.values,
+    sourceLength: _libraryBox.length,
+    manga: manga,
+    limit: limit,
+  );
+
+  ({List<MultimediaItem> items, int total}) _projectLocalLibraryShelf(
+    String? category, {
+    required Iterable<dynamic> rawRows,
+    required int sourceLength,
+    required bool manga,
+    required int limit,
   }) {
     if (limit > 0 &&
         limit <= 120 &&
-        _libraryBox.length >= 240 &&
-        _libraryBox.length >= limit * 8) {
-      final rows = _orderedLibraryRows(category, sort: false);
+        sourceLength >= 240 &&
+        sourceLength >= limit * 8) {
+      final rows = _orderedLibraryRows(category, rows: rawRows, sort: false);
       if (rows.length >= 240 && rows.length >= limit * 8) {
         final prefix = _boundedLocalShelf(rows, manga: manga, limit: limit);
         if (prefix != null) return prefix;
       }
-      rows.sort(_compareLibraryRows);
+      _sortLibraryRows(rows);
       return _hydrateLocalShelf(rows, manga: manga, limit: limit);
     }
     return _hydrateLocalShelf(
-      _orderedLibraryRows(category),
+      _orderedLibraryRows(category, rows: rawRows),
       manga: manga,
       limit: limit,
     );
@@ -751,7 +765,8 @@ class StorageService {
       // A discarded equal-rank row may still tie at the visible boundary.
       if (_compareLibraryRows(worst, winners.first) == 0) return null;
     }
-    final visible = winners.toUnorderedList()..sort(_compareLibraryRows);
+    final visible = winners.toUnorderedList();
+    _sortLibraryRows(visible);
     for (var i = 1; i < visible.length; i++) {
       // Dart's full sort may order equal comparator results differently;
       // only use the prefix when its visible order is fully determined.
@@ -775,17 +790,18 @@ class StorageService {
     required bool manga,
   }) {
     final rowsByShelf = _localLibraryBuckets(limits.keys, _libraryBox.values);
-    return {
-      for (final entry in limits.entries)
-        entry.key: _hydrateLocalShelf(
-          _orderedLibraryRows(
-            null,
-            rows: rowsByShelf[_normalizeLibraryCategory(entry.key)]!,
-          ),
-          manga: manga,
-          limit: entry.value,
-        ),
-    };
+    final result = <String, ({List<MultimediaItem> items, int total})>{};
+    for (final entry in limits.entries) {
+      final bucket = rowsByShelf[_normalizeLibraryCategory(entry.key)]!;
+      result[entry.key] = _projectLocalLibraryShelf(
+        null,
+        rawRows: bucket,
+        sourceLength: bucket.length,
+        manga: manga,
+        limit: entry.value,
+      );
+    }
+    return result;
   }
 
   Map<String, List<Map<dynamic, dynamic>>> _localLibraryBuckets(
@@ -924,14 +940,16 @@ class StorageService {
         updatedAt: (raw['updatedAt'] as num?)?.toInt() ?? 0,
       ));
     }
-    if (sort) {
-      entries.sort((a, b) {
-        final cmp = b.updatedAt.compareTo(a.updatedAt);
-        if (cmp != 0) return cmp;
-        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-      });
-    }
+    if (sort) _sortLibraryRows(entries);
     return entries;
+  }
+
+  @visibleForTesting
+  void Function(int)? debugLibrarySort;
+
+  void _sortLibraryRows(List<_StoredLibraryCard> rows) {
+    debugLibrarySort?.call(rows.length);
+    rows.sort(_compareLibraryRows);
   }
 
   // Exact same ranking as the direct legacy path above.

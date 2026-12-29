@@ -8,6 +8,7 @@ import 'package:octo_image/octo_image.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/image_utils.dart';
@@ -264,7 +265,12 @@ class NewsCard extends StatelessWidget {
 
         Widget cover(int width, int height, {int? maxWidth}) => OctoImage(
           image: _NewsCover(
-            CachedNetworkImageProvider(url),
+            kIsWeb || defaultTargetPlatform == TargetPlatform.windows
+                ? CachedNetworkImageProvider(url)
+                : QueuedPosterImageProvider.defaultCacheDisk(
+                    url,
+                    reportProgress: false,
+                  ),
             width,
             height,
             maxWidth,

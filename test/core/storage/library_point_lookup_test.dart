@@ -171,6 +171,40 @@ void main() {
         );
       }
 
+      final sortedSizes = <int>[];
+      storage.debugLibrarySort = sortedSizes.add;
+      ({List<int> full, List<int> batch}) verifyBatch(
+        bool manga,
+        Map<String, int> limits,
+      ) {
+        sortedSizes.clear();
+        final expected = <String, List<MultimediaItem>>{
+          for (final category in limits.keys)
+            category: storage.getLibraryItems(category: category).where(
+              (item) => (item.contentType == MultimediaContentType.manga) == manga,
+            ).toList(),
+        };
+        final fullSizes = List<int>.of(sortedSizes);
+        sortedSizes.clear();
+        final batch = storage.getLocalLibraryShelves(limits: limits, manga: manga);
+        final batchSizes = List<int>.of(sortedSizes);
+        for (final entry in limits.entries) {
+          final shelf = batch[entry.key]!;
+          final legacy = expected[entry.key]!;
+          expect(shelf.total, legacy.length);
+          expect(shelf.items.map((item) => item.toJson()),
+              legacy.take(entry.value).map((item) => item.toJson()));
+        }
+        return (full: fullSizes, batch: batchSizes);
+      }
+      for (final manga in [false, true]) {
+        final work = verifyBatch(manga, {'watching': 30, 'favorite': 30});
+        expect(work.full, [3200, 1600]);
+        expect(work.batch, [30, 30]);
+        final edge = verifyBatch(manga, {'watching': 0, 'favorite': 4000});
+        expect(edge.batch, [3200, 1600]);
+      }
+
       for (final manga in [false, true]) {
         for (final limit in [0, 1, 30, 120, 121, 4000]) {
           verify('watching', manga, limit);
@@ -195,6 +229,9 @@ void main() {
         'type': 'anime',
       });
       verify('watching', false, 30);
+      final tiedWork = verifyBatch(false, {'watching': 30, 'favorite': 30});
+      expect(tiedWork.batch, contains(length + 1),
+          reason: 'Ambiguous rank must use original full sort order');
 
       // No retained index or sort snapshot can hide live Hive updates.
       await box.put(3, {
@@ -211,6 +248,11 @@ void main() {
             .title,
         'محدّث للتو',
       );
+
+      verifyBatch(false, {'watching': 30, 'favorite': 30});
+      expect(storage.getLocalLibraryShelves(
+        limits: {'watching': 30, 'favorite': 30}, manga: false,
+      )['watching']!.items.first.title, 'محدّث للتو');
 
       // Unhydrated malformed row error behavior stays observable.
       await box.put(length + 3, {
@@ -229,6 +271,9 @@ void main() {
         ),
         throwsA(isA<TypeError>()),
       );
+      expect(() => storage.getLocalLibraryShelves(
+        limits: {'watching': 30, 'favorite': 30}, manga: false,
+      ), throwsA(isA<TypeError>()));
     },
   );
 

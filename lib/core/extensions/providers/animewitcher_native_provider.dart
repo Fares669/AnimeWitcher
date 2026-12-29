@@ -293,6 +293,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<int, Future<void>> _malIdResolutionRequests = <int, Future<void>>{};
   final _nativeFranchiseRequests = <String, Future<List<dynamic>>>{};
   final _animeListMalIdRequests = <String, Future<List<dynamic>>>{};
+  final _aniZipEpisodeMappingRequests = <int, Future<Map<String, dynamic>?>>{};
   List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
@@ -5005,12 +5006,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   void invalidateDetailCaches(String url) {
     final key = _parseAnimeUrl(url).animeId.trim();
     if (key.isEmpty) return;
-    // A forced Details refresh must not join its older franchise query.
-    for (final group in [
-      _detailSourceCache[key]?['franchise_id'],
-      _animeDocumentCache[key]?['franchise_id'],
+    // A forced Details refresh must not join older auxiliary reads.
+    for (final source in [
+      _detailSourceCache[key],
+      _animeDocumentCache[key],
     ]) {
+      if (source == null) continue;
+      final group = source['franchise_id'];
       if (group is String) _nativeFranchiseRequests.remove(group);
+      final malId = _malId(source);
+      if (malId > 0) _aniZipEpisodeMappingRequests.remove(malId);
     }
     _preparedCatalogReads.remove(key);
     _detailsSeedCache.invalidate(key);
@@ -5039,6 +5044,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _officialHomeSectionsRequest = null;
     _nativeFranchiseRequests.clear();
     _animeListMalIdRequests.clear();
+    _aniZipEpisodeMappingRequests.clear();
     _invalidateMangaCatalogRequests();
     resetStaleHttpClient(_dio);
   }
@@ -6337,6 +6343,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         .toList(growable: false);
   }
 
+  Future<Map<String, dynamic>?> _readAniZipEpisodeMapping(int malId) async {
+    // Details and Player can request the same large source mapping together.
+    // Share only its pending bytes/decoded data. Keep each consumer's native
+    // episode matching and live feature setting independent and do not cache
+    // completed results or failures.
+    final pending = _aniZipEpisodeMappingRequests[malId];
+    if (pending != null) return pending;
+    final request = _getJson(
+      _aniZipUrl + '?mal_id=' + Uri.encodeQueryComponent('$malId'),
+      timeout: _aniZipTimeout,
+    );
+    _aniZipEpisodeMappingRequests[malId] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_aniZipEpisodeMappingRequests[malId], request)) {
+        _aniZipEpisodeMappingRequests.remove(malId);
+      }
+    }
+  }
+
   @override
   Future<List<Episode>> getEpisodeMetadata(String url) async {
     try {
@@ -6355,10 +6382,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         return _animeWitcherEpisodeMetadata(route, resolvedRecords);
       }
 
-      final payload = await _getJson(
-        _aniZipUrl + '?mal_id=' + Uri.encodeQueryComponent('$malId'),
-        timeout: _aniZipTimeout,
-      );
+      final payload = await _readAniZipEpisodeMapping(malId);
       if (payload == null) {
         return _animeWitcherEpisodeMetadata(route, resolvedRecords);
       }

@@ -2,6 +2,7 @@ import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_r
 
 import 'dart:collection';
 
+import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
@@ -11,6 +12,7 @@ import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/manga/presentation/widgets/manga_chapter_list.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
 // Keep the Material compatibility API used by the Details widgets.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -117,6 +119,217 @@ Future<void> _downloaded(WidgetTester tester) async {
 }
 
 void main() {
+  for (final embedded in [false, true]) {
+    testWidgets(
+      'Manga chapter reading updates stay within affected rows '
+      '(embedded=$embedded)',
+      (tester) async {
+        tester.view.physicalSize = const Size(800, 1150);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final storage = MemoryStorageService();
+        final chapters = _CountedChapterList(6);
+        final cloudRead = <String>{'c6'};
+        final container = ProviderContainer(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            mangaReadingRepositoryProvider.overrideWith((ref) {
+              // Match the real repository's lifetime: account changes
+              // create a new merged cloud/local view.
+              ref.watch(accountDataRevisionProvider);
+              return MangaReadingRepository(
+                storage,
+                isCloudRead: (mangaId, chapterId) =>
+                    mangaId == 'manga' && cloudRead.contains(chapterId),
+                onChanged: () =>
+                    ref.read(mangaReadingRevisionProvider.notifier).bump(),
+              );
+            }),
+            episodeSortAscendingProvider.overrideWith(_Sort.new),
+            downloadProgressProvider.overrideWith((ref) => ref.watch(_progress)),
+          ],
+        );
+        addTearDown(container.dispose);
+        final opened = <MangaChapter>[];
+        final list = MangaChapterList(
+          chapters: chapters,
+          embedded: embedded,
+          onOpen: opened.add,
+        );
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: Scaffold(
+                body: embedded ? CustomScrollView(slivers: [list]) : list,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(MangaChapterRow), findsNWidgets(6));
+        MangaChapterRow row(int n) => tester.widget<MangaChapterRow>(_row(n));
+        expect(row(6).progress?.isRead, isTrue);
+        final toolbar = find.byKey(
+          const ValueKey('manga-chapter-filter-all'),
+        );
+        final toolbarElement = tester.element(toolbar);
+
+        MangaReadingRepository repository() =>
+            container.read(mangaReadingRepositoryProvider);
+        Future<void> save(
+          String mangaId,
+          String chapterId,
+          int index,
+        ) async {
+          await repository().save(
+            MangaReadingProgress(
+              mangaId: mangaId,
+              chapterId: chapterId,
+              pageIndex: index,
+              pageCount: 20,
+              updatedAt: index + 1,
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        var listBuilds = 0;
+        final rowBuilds = <String>[];
+        void resetCounts() {
+          listBuilds = 0;
+          rowBuilds.clear();
+        }
+
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previous?.call(element, builtOnce);
+          final widget = element.widget;
+          if (widget is MangaChapterList) listBuilds++;
+          if (widget is MangaChapterRow) rowBuilds.add(widget.chapter.id);
+        };
+        const baseline = bool.fromEnvironment('MANGA_CHAPTER_READING_BASELINE');
+        try {
+          for (var i = 0; i < 8; i++) {
+            await save('unrelated-manga', 'c2', i);
+          }
+          debugPrint(
+            'MANGA_CHAPTER_READING embedded=$embedded '
+            'unrelated_list_builds=$listBuilds '
+            'unrelated_row_builds=${rowBuilds.length}',
+          );
+          expect(listBuilds, baseline ? 8 : 0);
+          expect(rowBuilds.length, baseline ? 48 : 0);
+          expect(tester.element(toolbar), same(toolbarElement));
+          expect(row(2).progress, isNull);
+          // A cloud-only read state is newly allocated by get() each time,
+          // but it remains the same exact displayed/account-visible record.
+          expect(row(6).progress?.isRead, isTrue);
+
+          resetCounts();
+          await save('manga', 'c2', 3);
+          debugPrint(
+            'MANGA_CHAPTER_READING embedded=$embedded '
+            'one_save_list_builds=$listBuilds '
+            'one_save_row_builds=${rowBuilds.length}',
+          );
+          expect(listBuilds, baseline ? 1 : 0);
+          expect(rowBuilds.length, baseline ? 6 : 1);
+          expect(rowBuilds, contains('c2'));
+          expect(row(2).progressLabel, '4/20');
+          final meter = find.descendant(
+            of: _row(2),
+            matching: find.byKey(
+              const ValueKey('manga-chapter-current-progress'),
+            ),
+          );
+          expect(tester.widget<LinearProgressIndicator>(meter).value, .2);
+
+          resetCounts();
+          await repository().setReadStates('manga', ['c2'], read: true);
+          await tester.pumpAndSettle();
+          expect(listBuilds, baseline ? 1 : 0);
+          expect(rowBuilds.length, baseline ? 6 : 1);
+          expect(row(2).progress?.isRead, isTrue);
+          expect(row(2).progressLabel, isNull);
+          expect(meter, findsNothing);
+
+          // Preserve all fields, not just the pixels shown by the row.
+          resetCounts();
+          expect(await repository().toggleBookmark('manga', 'c3'), isTrue);
+          await tester.pumpAndSettle();
+          expect(listBuilds, baseline ? 1 : 0);
+          expect(rowBuilds.length, baseline ? 6 : 1);
+          expect(row(3).progress?.isBookmarked, isTrue);
+
+          resetCounts();
+          cloudRead.clear();
+          container.read(accountDataRevisionProvider.notifier).bump();
+          await tester.pumpAndSettle();
+          expect(row(6).progress, isNull);
+          expect(row(2).progress?.isRead, isTrue);
+          expect(row(3).progress?.isBookmarked, isTrue);
+
+          // A reading update must not retire an active selection or change
+          // its gestures in either the embedded or full-screen layout.
+          await tester.longPress(_row(3).hitTestable());
+          await tester.pumpAndSettle();
+          expect(row(3).selected, isTrue);
+          await save('manga', 'c4', 4);
+          expect(row(3).selected, isTrue);
+          expect(row(4).progressLabel, '5/20');
+          await tester.tap(_row(3).hitTestable());
+          await tester.pumpAndSettle();
+          expect(row(3).selecting, isFalse);
+          await tester.tap(_row(1).hitTestable());
+          await tester.pumpAndSettle();
+          expect(opened.single.id, 'c1');
+
+          // The download subset still uses its independent membership and
+          // shows live reading state without rebuilding the subset on
+          // unrelated progress.
+          final downloads = container.read(_progress.notifier);
+          downloads.publish({
+            chapters[2].url: _status(TaskStatus.complete),
+            chapters[3].url: _status(TaskStatus.complete),
+          });
+          await _downloaded(tester);
+          expect(find.byType(MangaChapterRow), findsNWidgets(2));
+          resetCounts();
+          await save('manga', 'c4', 9);
+          expect(listBuilds, baseline ? 1 : 0);
+          expect(rowBuilds.length, baseline ? 2 : 1);
+          expect(row(4).progressLabel, '10/20');
+          expect(_row(3), findsOneWidget);
+
+          // Unread membership is the list-level dependency that must
+          // still refresh when a chapter is explicitly marked.
+          await tester.tap(
+            find.byKey(const ValueKey('manga-chapter-filter-unread')),
+          );
+          await tester.pumpAndSettle();
+          expect(_row(2), findsNothing);
+          expect(_row(4), findsOneWidget);
+          await repository().setReadStates('manga', ['c4'], read: true);
+          await tester.pumpAndSettle();
+          expect(_row(4), findsNothing);
+          await repository().setReadStates('manga', ['c2'], read: false);
+          await tester.pumpAndSettle();
+          expect(_row(2), findsOneWidget);
+          expect(row(2).progress?.isRead, isFalse);
+        } finally {
+          debugOnRebuildDirtyWidget = previous;
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  }
+
   testWidgets('Manga row actions do not hash chapters for foreign progress', (
     tester,
   ) async {

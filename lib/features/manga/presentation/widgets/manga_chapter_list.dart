@@ -115,6 +115,47 @@ final class _ChapterActionProgress {
       rows.length > 16 || rows.keys.any((key) => key.startsWith('manga_'));
 }
 
+/// The merged repository value has identity equality, so an unchanged
+/// cloud-confirmed chapter can be represented by a fresh object on every
+/// reader revision. Compare the full immutable record, including its
+/// non-rendered metadata, rather than retaining any stale account data.
+final class _ChapterRowReading {
+  const _ChapterRowReading(this.progress);
+
+  final MangaReadingProgress? progress;
+
+  Object? get _snapshot {
+    final value = progress;
+    return value == null
+        ? null
+        : (
+            value.mangaId,
+            value.chapterId,
+            value.pageIndex,
+            value.pageCount,
+            value.updatedAt,
+            value.isRead,
+            value.isBookmarked,
+          );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ChapterRowReading && _snapshot == other._snapshot;
+
+  @override
+  int get hashCode => _snapshot.hashCode;
+}
+
+/// Only mounted rows read progress. Repo replacement on account scope
+/// changes and explicit reading revisions both refresh the same authority.
+final _chapterRowReadingProvider = Provider.autoDispose
+    .family<_ChapterRowReading, (String, String)>((ref, identity) {
+      ref.watch(mangaReadingRevisionProvider);
+      final repository = ref.watch(mangaReadingRepositoryProvider);
+      return _ChapterRowReading(repository.get(identity.$1, identity.$2));
+    });
+
 class MangaChapterSortButton extends ConsumerWidget {
   const MangaChapterSortButton({super.key});
 
@@ -1018,8 +1059,15 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       return widget.embedded ? SliverToBoxAdapter(child: note) : note;
     }
 
-    final readingRevision = ref.watch(mangaReadingRevisionProvider);
-    final repository = ref.watch(mangaReadingRepositoryProvider);
+    // Only Unread membership depends on the state of the full catalogue.
+    // All/Downloaded keep their toolbar and sliver delegate still while
+    // an individual reading row changes.
+    final readingRevision = _filter == MangaChapterFilter.unread
+        ? ref.watch(mangaReadingRevisionProvider)
+        : 0;
+    final repository = _filter == MangaChapterFilter.unread
+        ? ref.watch(mangaReadingRepositoryProvider)
+        : null;
     final downloadedProgress = _filter == MangaChapterFilter.downloaded
         ? ref.watch(
             downloadProgressProvider.select(_ChapterProgressMembership.from),
@@ -1034,7 +1082,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
       MangaChapterFilter.all => narrowed,
       MangaChapterFilter.unread => _unreadChapters(
         narrowed,
-        repository,
+        repository!,
         readingRevision,
       ),
       MangaChapterFilter.downloaded => _downloadedChapters(
@@ -1068,25 +1116,32 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         chapter.publishedAt,
         english: appUsesEnglish(context),
       );
-      final progress = repository.get(chapter.mangaId, chapter.id);
       final selecting = _selecting;
       final action = _chapterDownloadAction(context, chapter);
       bool readSelected() => _selectedChapterIds.contains(chapter.id);
-      Widget buildRow(bool selected) => MangaChapterRow(
-        key: ValueKey<String>('manga-chapter-row-${chapter.id}'),
-        chapter: chapter,
-        progress: progress,
-        publishedLabel: publishedLabel,
-        selected: selected,
-        selecting: selecting,
-        action: action,
-        onLongPress: () => _beginSelection(chapter),
-        onTap: () {
-          if (_selecting) {
-            _toggleSelection(chapter);
-          } else {
-            widget.onOpen?.call(chapter);
-          }
+      Widget buildRow(bool selected) => Consumer(
+        key: ValueKey((chapter.mangaId, chapter.id, chapter.url)),
+        builder: (_, rowRef, _) {
+          final reading = rowRef.watch(
+            _chapterRowReadingProvider((chapter.mangaId, chapter.id)),
+          );
+          return MangaChapterRow(
+            key: ValueKey<String>('manga-chapter-row-${chapter.id}'),
+            chapter: chapter,
+            progress: reading.progress,
+            publishedLabel: publishedLabel,
+            selected: selected,
+            selecting: selecting,
+            action: action,
+            onLongPress: () => _beginSelection(chapter),
+            onTap: () {
+              if (_selecting) {
+                _toggleSelection(chapter);
+              } else {
+                widget.onOpen?.call(chapter);
+              }
+            },
+          );
         },
       );
       return widget.embedded
