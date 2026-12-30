@@ -250,7 +250,27 @@ void main(){
         }finally{debugOnRebuildDirtyWidget=previous;for(final shot in before.values){shot.image.dispose();}}
         focus.unfocus();await t.pumpAndSettle();
       }
-      scroll.jumpTo(scroll.position.maxScrollExtent);await t.pumpAndSettle();await _waitImages(t,_mounted(),'$tag final page');expect(_card(71,skipOffstage:true).hitTestable(),findsOneWidget);await _verifyReference(t,71,art[_url(71%6)]!,tag:'$tag last');frames.add(await _paint(t));scroll.jumpTo(0);await t.pumpAndSettle();await _waitImages(t,_mounted(),'$tag warm first');expect(_card(0,skipOffstage:true).hitTestable(),findsOneWidget);expect(manager.requests,requests);frames.add(await _paint(t));
+      expect(t.widget<GridView>(grid).childrenDelegate.estimatedChildCount,72);
+      final scroller=find.descendant(of:grid,matching:find.byWidgetPredicate((w)=>w is Scrollable&&w.axisDirection==AxisDirection.down));
+      expect(scroller,findsOneWidget);
+      Future<void> reveal(int id,double delta,String phase) async {
+        final target=_card(id,skipOffstage:true);
+        await t.scrollUntilVisible(target,delta,scrollable:scroller,maxScrolls:40);
+        expect(target,findsOneWidget,reason:'$tag $phase onstage');
+        // Center the real card as far as the actual grid allows; do not
+        // assume a previously estimated scroll extent is still active.
+        await Scrollable.ensureVisible(t.element(target),alignment:0.5);
+        await t.pumpAndSettle();
+        await _waitImages(t,_mounted(),'$tag $phase');
+        debugPrintSynchronously('CHAR_CARD_ART_READY $tag $phase id=$id mounted=${_mounted()} visible=${_mounted(visible:true)} hit=${target.hitTestable().evaluate().length} pixels=${scroll.position.pixels}/${scroll.position.maxScrollExtent}');
+        expect(target.hitTestable(),findsOneWidget,reason:'$tag $phase must be hittable');
+      }
+      await reveal(71,260,'final page');
+      await _verifyReference(t,71,art[_url(71%6)]!,tag:'$tag last');
+      frames.add(await _paint(t));
+      await reveal(0,-260,'warm first');
+      expect(manager.requests,requests);
+      frames.add(await _paint(t));
       expect(catalogue.pages,[0,1,2]);debugPrintSynchronously('CHAR_CARD_ART_POPULAR_FRAMES ${frames.join(",")}');expect(t.takeException(),isNull);
     }finally{for(var i=0;i<catalogue.requests.length;i++){final gate=catalogue.requests[i];if(!gate.isCompleted) gate.complete(AnimeWitcherCharacterPage(items:const[],page:i,hasMore:false));}await t.pumpWidget(const SizedBox.shrink());await t.pump();CachedNetworkImageProvider.defaultCacheManager=priorManager;highQualityArtwork.value=oldQuality;imageCache..clear()..clearLiveImages();t.view.reset();}
   },variant:TargetPlatformVariant.only(TargetPlatform.android));
