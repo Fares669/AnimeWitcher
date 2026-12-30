@@ -72,6 +72,8 @@ final class _EmptyGateway implements BackgroundDownloaderGateway {
   Future<void> removeTracking(String taskId) async {}
 }
 
+const _deadline = Duration(seconds: 5);
+
 Future<void> _emit(WidgetTester t, AppLifecycleState state) async {
   // Let ServicesBinding synthesize the transition sequence, exactly as it
   // does for a native iOS lifecycle message. Do not manually call the helper.
@@ -79,7 +81,20 @@ Future<void> _emit(WidgetTester t, AppLifecycleState state) async {
     SystemChannels.lifecycle.name,
     SystemChannels.lifecycle.codec.encodeMessage(state.toString()),
     (_) {},
-  );
+  ).timeout(_deadline);
+}
+
+Future<void> _resume(WidgetTester t) async {
+  // Explicitly walk the legal foreground transition for the test binding.
+  // In particular, a previously paused listener must see hidden and inactive
+  // before resumed. Descent below still tests the native synthesized sequence.
+  if (t.binding.lifecycleState == AppLifecycleState.paused) {
+    await _emit(t, AppLifecycleState.hidden);
+  }
+  if (t.binding.lifecycleState == AppLifecycleState.hidden) {
+    await _emit(t, AppLifecycleState.inactive);
+  }
+  await _emit(t, AppLifecycleState.resumed);
 }
 
 class _Fixture {
@@ -97,15 +112,13 @@ class _Fixture {
     return future;
   }
 
-  Future<void> initialize(WidgetTester t) async {
-    await t.runAsync(() async {
-      await manager.initialize();
-      await manager.reconcileAdmission();
-    });
+  Future<void> initialize() async {
+    await manager.initialize().timeout(_deadline);
+    await manager.reconcileAdmission().timeout(_deadline);
   }
 
   Future<void> settle() async {
-    await Future.wait(staged);
+    await Future.wait(staged).timeout(_deadline);
   }
 
   void release() {
@@ -114,13 +127,12 @@ class _Fixture {
     if (gate != null && !gate.isCompleted) gate.complete();
   }
 
-  Future<void> dispose(WidgetTester t) async {
+  Future<void> dispose() async {
     release();
     try {
       await settle();
     } finally {
-      // Manager startup constructed its streams in the real async zone.
-      await t.runAsync(manager.dispose);
+      await manager.dispose().timeout(_deadline);
     }
   }
 }
@@ -140,108 +152,127 @@ void main() {
     testWidgets('background lifecycle admission ${legacy ? 'stock' : 'coalesced'}', (
       t,
     ) async {
-      final fixture = _Fixture();
-      await fixture.initialize(t);
-      await _emit(t, AppLifecycleState.resumed);
-      final states = <AppLifecycleState>[];
-      final trace = AppLifecycleListener(onStateChange: states.add);
-      final listener = legacy
-          ? _legacyListener(fixture.stage)
-          : createDownloadBackgroundAdmissionListener(fixture.stage);
-      var disposed = false;
-      try {
-        var before = fixture.store.reads;
-        var beforeStages = fixture.staged.length;
-        // One native pause message creates inactive, hidden and paused in
-        // the binding in the same turn. There is no wall-clock debounce.
-        await _emit(t, AppLifecycleState.paused);
-        await fixture.settle();
-        expect(states, [
-          AppLifecycleState.inactive,
-          AppLifecycleState.hidden,
-          AppLifecycleState.paused,
-        ]);
-        final simultaneousStages = fixture.staged.length - beforeStages;
-        final simultaneousReads = fixture.store.reads - before;
-        expect(simultaneousStages, legacy ? 2 : 1);
-        expect(simultaneousReads, legacy ? 2 : 1);
+      // Keep creation, lifecycle messages, held reads, drains and disposal in
+      // one real async zone. Crossing FakeAsync while retaining manager
+      // futures can strand a pending completion and leave observers attached.
+      final completed = await t.runAsync(() async {
+        final fixture = _Fixture();
+        AppLifecycleListener? trace;
+        AppLifecycleListener? listener;
+        try {
+          await fixture.initialize();
+          await _resume(t);
+          final states = <AppLifecycleState>[];
+          trace = AppLifecycleListener(onStateChange: states.add);
+          listener = legacy
+              ? _legacyListener(fixture.stage)
+              : createDownloadBackgroundAdmissionListener(fixture.stage);
+          var before = fixture.store.reads;
+          var beforeStages = fixture.staged.length;
+          // One native pause message creates inactive, hidden and paused in
+          // the binding in the same turn. There is no wall-clock debounce.
+          await _emit(t, AppLifecycleState.paused);
+          await fixture.settle();
+          expect(states, [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+          ]);
+          final simultaneousStages = fixture.staged.length - beforeStages;
+          final simultaneousReads = fixture.store.reads - before;
+          expect(simultaneousStages, legacy ? 2 : 1);
+          expect(simultaneousReads, legacy ? 2 : 1);
 
-        // Reverse hidden is still observed in the resume transition, as it
-        // was by the previous listener. Later exits must stage again.
-        before = fixture.store.reads;
-        beforeStages = fixture.staged.length;
-        await _emit(t, AppLifecycleState.resumed);
-        await fixture.settle();
-        expect(fixture.staged.length - beforeStages, 1);
-        expect(fixture.store.reads - before, 1);
+          // Reverse hidden is still observed in the resume transition, as it
+          // was by the previous listener. Later exits must stage again.
+          before = fixture.store.reads;
+          beforeStages = fixture.staged.length;
+          await _resume(t);
+          await fixture.settle();
+          expect(fixture.staged.length - beforeStages, 1);
+          expect(fixture.store.reads - before, 1);
 
-        before = fixture.store.reads;
-        beforeStages = fixture.staged.length;
-        fixture.store.hold = Completer<void>();
-        await _emit(t, AppLifecycleState.hidden);
-        await t.pump();
-        expect(fixture.staged.length - beforeStages, 1);
-        expect(fixture.store.reads - before, 1,
-            reason: 'staging starts before a delayed pause arrives');
-        // The hidden pass is deliberately still in flight. A later pause
-        // must request replay using the manager's original drain semantics.
-        await _emit(t, AppLifecycleState.paused);
-        await t.pump();
-        expect(fixture.staged.length - beforeStages, 2);
-        expect(fixture.store.reads - before, 1);
-        fixture.release();
-        await fixture.settle();
-        final delayedReads = fixture.store.reads - before;
-        expect(delayedReads, 2);
+          before = fixture.store.reads;
+          beforeStages = fixture.staged.length;
+          fixture.store.hold = Completer<void>();
+          await _emit(t, AppLifecycleState.hidden);
+          await Future<void>.delayed(Duration.zero);
+          expect(fixture.staged.length - beforeStages, 1);
+          expect(fixture.store.reads - before, 1,
+              reason: 'staging starts before a delayed pause arrives');
+          // The hidden pass is deliberately still in flight. A later pause
+          // must request replay using the manager's original drain semantics.
+          await _emit(t, AppLifecycleState.paused);
+          await Future<void>.delayed(Duration.zero);
+          expect(fixture.staged.length - beforeStages, 2);
+          expect(fixture.store.reads - before, 1);
+          fixture.release();
+          await fixture.settle();
+          final delayedReads = fixture.store.reads - before;
+          expect(delayedReads, 2);
 
-        await _emit(t, AppLifecycleState.resumed);
-        await fixture.settle();
-        before = fixture.store.reads;
-        beforeStages = fixture.staged.length;
-        await _emit(t, AppLifecycleState.paused);
-        await fixture.settle();
-        expect(fixture.staged.length - beforeStages, legacy ? 2 : 1);
-        expect(fixture.store.reads - before, legacy ? 2 : 1);
-        await _emit(t, AppLifecycleState.resumed);
-        await fixture.settle();
-        before = fixture.store.reads;
-        beforeStages = fixture.staged.length;
-        listener.dispose();
-        disposed = true;
-        await _emit(t, AppLifecycleState.paused);
-        await t.pump();
-        expect(fixture.staged.length, beforeStages);
-        expect(fixture.store.reads, before);
-        debugPrint(
-          'BACKGROUND_ADMISSION ${legacy ? 'stock' : 'coalesced'} '
-          'synthesized_stages=$simultaneousStages reads=$simultaneousReads '
-          'delayed_reads=$delayedReads',
-        );
-      } finally {
-        if (!disposed) listener.dispose();
-        trace.dispose();
-        await _emit(t, AppLifecycleState.resumed);
-        await fixture.dispose(t);
-      }
-    });
+          await _resume(t);
+          await fixture.settle();
+          before = fixture.store.reads;
+          beforeStages = fixture.staged.length;
+          await _emit(t, AppLifecycleState.paused);
+          await fixture.settle();
+          expect(fixture.staged.length - beforeStages, legacy ? 2 : 1);
+          expect(fixture.store.reads - before, legacy ? 2 : 1);
+          await _resume(t);
+          await fixture.settle();
+          before = fixture.store.reads;
+          beforeStages = fixture.staged.length;
+          listener.dispose();
+          listener = null;
+          await _emit(t, AppLifecycleState.paused);
+          await Future<void>.delayed(Duration.zero);
+          expect(fixture.staged.length, beforeStages);
+          expect(fixture.store.reads, before);
+          debugPrint(
+            'BACKGROUND_ADMISSION ${legacy ? 'stock' : 'coalesced'} '
+            'synthesized_stages=$simultaneousStages reads=$simultaneousReads '
+            'delayed_reads=$delayedReads',
+          );
+        } finally {
+          listener?.dispose();
+          trace?.dispose();
+          try {
+            await _resume(t);
+          } finally {
+            await fixture.dispose();
+          }
+        }
+        return true;
+      });
+      expect(completed, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 30)));
   }
 
   testWidgets('listener attached after hidden still stages on paused', (t) async {
-    final fixture = _Fixture();
-    await fixture.initialize(t);
-    await _emit(t, AppLifecycleState.resumed);
-    await _emit(t, AppLifecycleState.hidden);
-    final listener = createDownloadBackgroundAdmissionListener(fixture.stage);
-    try {
-      final before = fixture.store.reads;
-      await _emit(t, AppLifecycleState.paused);
-      await fixture.settle();
-      expect(fixture.staged, hasLength(1));
-      expect(fixture.store.reads - before, 1);
-    } finally {
-      listener.dispose();
-      await _emit(t, AppLifecycleState.resumed);
-      await fixture.dispose(t);
-    }
-  });
+    final completed = await t.runAsync(() async {
+      final fixture = _Fixture();
+      AppLifecycleListener? listener;
+      try {
+        await fixture.initialize();
+        await _resume(t);
+        await _emit(t, AppLifecycleState.hidden);
+        listener = createDownloadBackgroundAdmissionListener(fixture.stage);
+        final before = fixture.store.reads;
+        await _emit(t, AppLifecycleState.paused);
+        await fixture.settle();
+        expect(fixture.staged, hasLength(1));
+        expect(fixture.store.reads - before, 1);
+      } finally {
+        listener?.dispose();
+        try {
+          await _resume(t);
+        } finally {
+          await fixture.dispose();
+        }
+      }
+      return true;
+    });
+    expect(completed, isTrue);
+  }, timeout: const Timeout(Duration(seconds: 30)));
 }
