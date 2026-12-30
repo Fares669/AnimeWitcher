@@ -2862,17 +2862,19 @@ void main() {
         provider.overrideWith(() => _ReadyDetailsController(item)),
       ]);
       addTearDown(container.dispose);
-      final visual = ValueNotifier((episode: episode, vertical: initialVertical, placeholder: const Color(0xff344456)));
+      // Episode identity equality deliberately ignores artwork. Track the actual
+      // visible input so URL-only replacement reaches the mounted card.
+      final visual = ValueNotifier((posterUrl: url, vertical: initialVertical, placeholder: const Color(0xff344456)));
       addTearDown(visual.dispose);
       await tester.pumpWidget(UncontrolledProviderScope(container: container, child: MaterialApp(
         locale: const Locale('ar'),
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: Center(child: ValueListenableBuilder<({Episode episode, bool vertical, Color placeholder})>(
+        home: Scaffold(body: Center(child: ValueListenableBuilder<({String posterUrl, bool vertical, Color placeholder})>(
           valueListenable: visual,
           builder: (context, state, _) => Theme(
             data: Theme.of(context).copyWith(colorScheme: Theme.of(context).colorScheme.copyWith(surfaceContainerHighest: state.placeholder)),
-            child: EpisodeCard(episode: state.episode, parentItem: item, width: 360, plain: plain, vertical: state.vertical),
+            child: EpisodeCard(episode: episode.copyWith(posterUrl: state.posterUrl), parentItem: item, width: 360, plain: plain, vertical: state.vertical),
           ),
         ))),
       )));
@@ -2936,20 +2938,20 @@ void main() {
       expect(current().memCacheWidth, actualBudget());
       expect(current().memCacheWidth, lessThan(standardWidth));
       final previous = current();
-      final renewed = episode.copyWith(posterUrl: replacement);
-      visual.value = (episode: renewed, vertical: initialVertical, placeholder: visual.value.placeholder);
+      visual.value = (posterUrl: replacement, vertical: initialVertical, placeholder: visual.value.placeholder);
       await tester.pumpAndSettle();
+      expect(tester.widget<EpisodeCard>(find.byType(EpisodeCard)).episode.posterUrl, replacement);
       expect(current().imageUrl, replacement);
       expect(current(), isNot(same(previous)));
       expect(current().memCacheWidth, actualBudget());
       const newColor = Color(0xff745566);
       final oldThemeImage = current();
-      visual.value = (episode: renewed, vertical: initialVertical, placeholder: newColor);
+      visual.value = (posterUrl: replacement, vertical: initialVertical, placeholder: newColor);
       await tester.pumpAndSettle();
       expect(current(), isNot(same(oldThemeImage)));
       expect((current().placeholder!(tester.element(art), replacement) as ColoredBox).color, newColor);
       final beforeLayoutWidth = tester.getSize(raw).width;
-      visual.value = (episode: renewed, vertical: !initialVertical, placeholder: newColor);
+      visual.value = (posterUrl: replacement, vertical: !initialVertical, placeholder: newColor);
       await tester.pumpAndSettle();
       expect(current().imageUrl, replacement);
       expect(current().memCacheWidth, actualBudget());
