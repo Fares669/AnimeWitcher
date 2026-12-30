@@ -87,12 +87,12 @@ Widget _app(Widget child) => ProviderScope(
 );
 
 class _RetryArtwork implements ArtworkFallbackService {
-  _RetryArtwork({this.cached});
-  final String? cached;
+  _RetryArtwork({this.cachedResolution});
+  final String? cachedResolution;
   final result = Completer<String?>();
   int lookups = 0;
   @override
-  String? cachedAnimeResolution(int malId, {required bool preferBanner}) => cached;
+  String? cachedAnimeResolution(int malId, {required bool preferBanner}) => cachedResolution;
   @override
   String? cachedTitleResolution(String title) => null;
   @override
@@ -322,7 +322,7 @@ void main() {
     const fallback = 'https://fixture.invalid/retired-alternate.png';
     final failure = _pendingPosterFailure(fallback);
     await _seedDecodedPoster(primary);
-    final lookup = _RetryArtwork(cached: fallback);
+    final lookup = _RetryArtwork(cachedResolution: fallback);
     final source = ValueNotifier(primary);
     addTearDown(source.dispose);
     await tester.pumpWidget(_retryPosterApp(lookup, source));
