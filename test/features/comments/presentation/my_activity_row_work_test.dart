@@ -292,6 +292,13 @@ class _Work {
         return true;
       });
     }
+    final allBefore = find.byType(AnimeWitcherAccountActivityCard).evaluate().toSet();
+    final pathsBefore = {
+      for (final card in allBefore)
+        card: (card.widget as AnimeWitcherAccountActivityCard).comment.path,
+    };
+    final allPreviousBuilds = <Element, int>{};
+    var newCardBuilds = 0;
     final previous = debugOnRebuildDirtyWidget;
     debugOnRebuildDirtyWidget = (element, builtOnce) {
       previous?.call(element, builtOnce);
@@ -299,6 +306,13 @@ class _Work {
       if (authors.contains(element)) authorBuilds++;
       if (menus.contains(element)) menuBuilds++;
       if (slots.contains(element)) slotBuilds++;
+      if (element.widget is AnimeWitcherAccountActivityCard) {
+        if (allBefore.contains(element)) {
+          allPreviousBuilds.update(element, (count) => count + 1, ifAbsent: () => 1);
+        } else {
+          newCardBuilds++;
+        }
+      }
     };
     try {
       await action();
@@ -306,6 +320,17 @@ class _Work {
       debugOnRebuildDirtyWidget = previous;
     }
     final currentlyMounted = find.byType(AnimeWitcherAccountActivityCard).evaluate().toSet();
+    final retained = allBefore.intersection(currentlyMounted);
+    final retired = allBefore.difference(currentlyMounted);
+    final entered = currentlyMounted.difference(allBefore);
+    int recordedBuilds(Set<Element> elements) => elements.fold(
+      0, (count, element) => count + (allPreviousBuilds[element] ?? 0),
+    );
+    debugPrint('MY_ACTIVITY_ROW_COHORT anchors=${cards.map((card) => pathsBefore[card]).join(",")} '
+        'retained=${retained.length} retainedBuilds=${recordedBuilds(retained)} '
+        'retired=${retired.map((card) => pathsBefore[card]).join(",")} retiredBuilds=${recordedBuilds(retired)} '
+        'entered=${entered.map((card) => (card.widget as AnimeWitcherAccountActivityCard).comment.path).join(",")} '
+        'newCardBuilds=$newCardBuilds');
     expect(currentlyMounted, containsAll(cards));
   }
 
@@ -331,6 +356,32 @@ _Work _visibleWork(WidgetTester t) {
   // Leave the edge tiles out of the trace; small scroll/extent changes may
   // legitimately add/remove them. Verify retained element identity afterward.
   return _Work(cards.skip(1).take(cards.length - 2));
+}
+
+Future<void> _settleNearAppend(
+  WidgetTester t,
+  ScrollController controller,
+  _Pages service,
+  int expectedRequests,
+) async {
+  // ListView estimates its max extent from the currently laid-out,
+  // variable-height cards. One long jump near that estimate can substantially
+  // revise it, so a second max-relative jump is not necessarily a small
+  // scroll. Approach the threshold through real, bounded scroll updates and
+  // read the position again *after* each layout before taking the sample.
+  for (var i = 0; i < 100; i++) {
+    expect(service.requests, hasLength(expectedRequests));
+    final position = controller.position;
+    final remaining = position.extentAfter;
+    if (remaining >= 530 && remaining <= 550) return;
+    final step = (remaining - 540).clamp(-180.0, 180.0).toDouble();
+    controller.jumpTo(position.pixels + step);
+    expect(service.requests, hasLength(expectedRequests));
+    await t.pump();
+    expect(service.requests, hasLength(expectedRequests));
+    await t.pumpAndSettle();
+  }
+  fail('Could not settle the actual list with extentAfter in [530, 550]');
 }
 
 Future<void> _beginEdit(WidgetTester t, Finder card, String text) async {
@@ -405,13 +456,16 @@ void main() {
       for (var page = 1; page <= 3; page++) {
         final position = controller.position;
         expect(position.maxScrollExtent, greaterThan(560));
-        controller.jumpTo(position.maxScrollExtent - 560);
-        await t.pumpAndSettle();
+        await _settleNearAppend(t, controller, service, page);
         expect(service.requests, hasLength(page));
         final start = _visibleWork(t);
         starts.add(start);
+        final startGeometry = start.geometry();
+        final startOffset = controller.offset;
         await start.during(() async {
-          final targetOffset = position.maxScrollExtent - 510;
+          final step = position.extentAfter - 510;
+          expect(step, inInclusiveRange(20, 40));
+          final targetOffset = position.pixels + step;
           controller.jumpTo(targetOffset);
           await t.pump(const Duration(milliseconds: 16));
           expect(controller.offset, closeTo(targetOffset, 0.001));
@@ -421,6 +475,14 @@ void main() {
           expect(service.requests.last.sort, AnimeWitcherCommentSort.newest);
         });
         start.verify(1);
+        final traveled = controller.offset - startOffset;
+        final startAfter = start.geometry();
+        for (final card in start.cards) {
+          final expected = startGeometry[card]!.shift(Offset(0, -traveled));
+          expect(startAfter[card]!.size, expected.size);
+          expect(startAfter[card]!.left, closeTo(expected.left, 0.001));
+          expect(startAfter[card]!.top, closeTo(expected.top, 0.001));
+        }
 
         // The production loading footer deliberately randomizes its shapes.
         // Keep the same visible viewport, above the footer, in both runs:

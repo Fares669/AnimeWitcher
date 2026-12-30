@@ -109,14 +109,15 @@ void main() {
     final dialog = find.byType(Dialog);
     final heading = find.text('سرعة التشغيل');
     final close = find.widgetWithIcon(IconButton, Icons.close);
-    final theme = find.descendant(
-      of: dialog,
-      matching: find.byWidgetPredicate((widget) =>
-          widget is Theme &&
-          widget.data.colorScheme.surface == HotstarPlayerStyle.background &&
-          widget.data.chipTheme.labelStyle?.color == HotstarPlayerStyle.secondaryText),
-    );
-    expect(theme, findsOneWidget);
+    Theme shellTheme(Dialog shell) {
+      final frame = shell.child! as ConstrainedBox;
+      final theme = frame.child! as Theme;
+      expect(theme.child, isA<Padding>());
+      expect(theme.data.colorScheme.surface, HotstarPlayerStyle.background);
+      expect(theme.data.chipTheme.labelStyle?.color, HotstarPlayerStyle.secondaryText);
+      expect(find.byWidget(theme), findsOneWidget);
+      return theme;
+    }
     expect(Directionality.of(tester.element(slider)), TextDirection.ltr);
     final track = tester.getRect(slider);
     final left = Offset(track.left + 3, track.center.dy);
@@ -164,7 +165,7 @@ void main() {
     changes.clear();
 
     var lastDialog = tester.widget<Dialog>(dialog);
-    var lastTheme = tester.widget<Theme>(theme);
+    var lastTheme = shellTheme(lastDialog);
     var lastClose = tester.widget<IconButton>(close);
     var dialogs = 0, themes = 0, headers = 0;
     for (var i = 0; i < 12; i++) {
@@ -176,7 +177,7 @@ void main() {
       expect(changes.last, rate);
       expect(tester.widget<Slider>(slider).value, rate);
       final nextDialog = tester.widget<Dialog>(dialog);
-      final nextTheme = tester.widget<Theme>(theme);
+      final nextTheme = shellTheme(nextDialog);
       final nextClose = tester.widget<IconButton>(close);
       if (!identical(lastDialog, nextDialog)) dialogs++;
       if (!identical(lastTheme, nextTheme)) themes++;
