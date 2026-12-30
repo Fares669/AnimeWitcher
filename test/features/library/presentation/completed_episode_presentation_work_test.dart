@@ -77,6 +77,11 @@ class _Storage extends MemoryStorageService {
   int historyReads = 0;
 
   @override
+  Future<void> remove(String key) async {
+    settings.remove(key);
+  }
+
+  @override
   List<Map<String, dynamic>> getWatchHistory() {
     historyReads++;
     return snapshot;
