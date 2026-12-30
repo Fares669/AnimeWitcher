@@ -363,6 +363,9 @@ query ($search: String) {
           queryParameters: <String, dynamic>{
             'filter[text]': search,
             'page[limit]': 10,
+            // Only title identity is read before fetching the chosen ID's
+            // mappings. Keep every spelling used by kitsuMatchingId.
+            'fields[anime]': 'canonicalTitle,titles,abbreviatedTitles',
           },
           options: Options(headers: {'Accept': 'application/vnd.api+json'}),
         );

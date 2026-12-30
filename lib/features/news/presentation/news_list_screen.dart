@@ -50,9 +50,22 @@ class _PendingFirstNewsPage {
   final Future<ProviderNewsPage> future;
 }
 
+typedef _NewsCardConfig = ({
+  NewsItem item,
+  int source,
+  bool expandToFill,
+  (int, int)? galleryCoverSize,
+  bool customOpen,
+  bool animeEnabled,
+  Object? timeBucket,
+  NewsCard child,
+});
+
 class _NewsListScreenState extends State<NewsListScreen> {
   static const _sideInset = 12.0;
   static const _columnGap = 12.0;
+  static const _nearbyCardLimit = 24;
+  final _nearbyCards = <int, _NewsCardConfig>{};
 
   late final ScrollController _scrollController;
   final _newsArticleOpener = NewsArticleOpener();
@@ -101,6 +114,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _nearbyCards.clear();
     // Refresh on theme, locale or text-scale changes, not on article appends.
     _appBar = _makeAppBar();
   }
@@ -131,6 +145,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   void _retireRequests() {
     _sourceGeneration++;
+    _nearbyCards.clear();
     _pendingFirstPage = null;
     _pendingSnapshotAppend = null;
     _firstWindow.cancel();
@@ -288,6 +303,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
           _appendWindow.cancel();
           _isLoading = false;
         }
+        _nearbyCards.clear();
         _items = page.items;
         _pageLoadFailed = false;
         _refreshFailed = false;
@@ -517,6 +533,23 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
     final item = _items[index];
     final source = _sourceGeneration;
+    final cacheable = item.runtimeType == NewsItem;
+    final customOpen = widget.onOpen != null;
+    final animeEnabled = widget.onAnimeTap != null;
+    final timeBucket = cacheable ? newsCardTimeBucket(item.publishedAt) : null;
+    final previous = _nearbyCards.remove(index);
+    if (cacheable &&
+        previous != null &&
+        identical(previous.item, item) &&
+        previous.source == source &&
+        previous.expandToFill == expandToFill &&
+        previous.galleryCoverSize == galleryCoverSize &&
+        previous.customOpen == customOpen &&
+        previous.animeEnabled == animeEnabled &&
+        previous.timeBucket == timeBucket) {
+      _nearbyCards[index] = previous;
+      return previous.child;
+    }
     // Delayed pointer/assistive activation must still refer to the same
     // currently visible edition, including in-place duplicate corrections.
     bool isCurrent() =>
@@ -535,20 +568,34 @@ class _NewsListScreenState extends State<NewsListScreen> {
       }
     }
 
-    return NewsCard(
+    final card = NewsCard(
       item: item,
       compact: false,
       expandToFill: expandToFill,
       galleryCoverSize: galleryCoverSize,
-      onOpen: widget.onOpen != null || newsArticleUri(item) != null
-          ? open
-          : null,
-      onAnimeTap: widget.onAnimeTap == null
+      onOpen: customOpen || newsArticleUri(item) != null ? open : null,
+      onAnimeTap: !animeEnabled
           ? null
           : () {
               if (isCurrent()) widget.onAnimeTap?.call(item);
             },
     );
+    if (cacheable) {
+      if (_nearbyCards.length >= _nearbyCardLimit) {
+        _nearbyCards.remove(_nearbyCards.keys.first);
+      }
+      _nearbyCards[index] = (
+        item: item,
+        source: source,
+        expandToFill: expandToFill,
+        galleryCoverSize: galleryCoverSize,
+        customOpen: customOpen,
+        animeEnabled: animeEnabled,
+        timeBucket: timeBucket,
+        child: card,
+      );
+    }
+    return card;
   }
 }
 

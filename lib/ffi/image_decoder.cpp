@@ -247,6 +247,27 @@ static bool decode_bmp_region(BmpDecoderContext* ctx, int left, int top, int rig
         if (batch >= 2 && row >= 0 &&
             last <= (LONG_MAX - ctx->pixel_offset) / row_stride &&
             (size_t)dest_height <= SIZE_MAX / stride) {
+            if (ctx->is_top_down) {
+                // The destination already owns these contiguous display rows.
+                // Read each bounded batch directly there and exchange B/R in
+                // place; green and alpha need no second store.
+                const long offset = (long)ctx->pixel_offset + (long)row * row_stride;
+                if (fseek(ctx->file, offset, SEEK_SET) != 0) return false;
+                for (int consumed = 0; consumed < dest_height;) {
+                    int take = dest_height - consumed;
+                    if (take > batch) take = batch;
+                    auto* dst = out_rgba_buffer + (size_t)consumed * stride;
+                    if (fread(dst, stride, take, ctx->file) != (size_t)take) return false;
+                    const size_t bytes = stride * (size_t)take;
+                    for (size_t x = 0; x < bytes; x += 4) {
+                        const unsigned char blue = dst[x];
+                        dst[x] = dst[x + 2];
+                        dst[x + 2] = blue;
+                    }
+                    consumed += take;
+                }
+                return true;
+            }
             auto* input = (unsigned char*)malloc(stride * batch);
             if (input) {
                 const long offset = (long)ctx->pixel_offset + (long)row * row_stride;

@@ -147,6 +147,14 @@ jobs:
         if: contains(github.event.head_commit.message, '[cycle13-lifecycle-gate]')
         timeout-minutes: 3
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/download_v2/download_background_admission_lifecycle_test.dart --reporter expanded
+      - name: Verify tile retirement and physical reader resume before captures
+        id: reader_cycle14_gate
+        if: contains(github.event.head_commit.message, '[cycle14-reader-gate]')
+        timeout-minutes: 6
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_reader_tile_budget_test.dart test/features/manga/reader/manga_reader_bmp_bulk_test.dart test/shared/widgets/airing_card_lifecycle_observer_test.dart --reporter expanded
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name 'Webtoon resumes a completed chapter and persists physical scroll' test/features/manga/reader/manga_reader_test.dart --reporter expanded
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name 'the chrome follows' test/features/manga/reader/manga_reader_test.dart --reporter expanded
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -158,7 +166,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -179,14 +187,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -768,3 +776,78 @@ jobs:
             --dart-define=CYCLE13_EPISODE_DOWNLOAD_SCAN_BASELINE=true \
             --plain-name 'episode row shares download lookup on each snapshot' \
             test/features/player/presentation/widgets/player_episode_download_action_test.dart
+
+  cycle14-tile-and-lifecycle-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle14-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 95c339a33a158c7e6af02063f649ee9a857b5c74
+          persist-credentials: false
+      - name: Copy identical paired fixtures and expose original cancellation loop
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/features/manga/reader/manga_reader_tile_budget_test.dart test/shared/widgets/airing_card_lifecycle_observer_test.dart test/features/news/presentation/news_pagination_merge_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p = Path('lib/features/manga/reader/subsampling/src/tiling_engine.dart')
+          s = p.read_text()
+          marker = '  /// Determines if the base layer is completely loaded'
+          assert s.count(marker) == 1
+          # Exact original per-tile loop extracted solely for the paired fixture.
+          old = """  bool cancelPendingRegionLoads(FfiImageDecoder decoder) {
+              var changed = false;
+              for (final grid in tileMap.values) {
+                for (final tile in grid) {
+                  if (tile.loading) {
+                    changed = true;
+                    decoder.cancel(tile);
+                    tile.loading = false;
+                  }
+                }
+              }
+              return changed;
+            }
+
+          """
+          p.write_text(s.replace(marker, old + marker))
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure pre-optimization tile queue scans
+        timeout-minutes: 3
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=CYCLE14_TILE_RETIRE_BASELINE=true \
+            --plain-name 'retiring admitted tiles scans unrelated queued regions only once' \
+            test/features/manga/reader/manga_reader_tile_budget_test.dart --reporter expanded
+      - name: Measure pre-optimization airing card lifecycle dispatch
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=AW_AIRING_SHARED_LIFECYCLE=false \
+            test/shared/widgets/airing_card_lifecycle_observer_test.dart --reporter expanded
+
+      - name: Measure pre-optimization news pagination card builds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=NEWS_FEED_CARD_CACHE_BASELINE=true \
+            --plain-name 'news page appends retain unchanged mounted cards' \
+            test/features/news/presentation/news_pagination_merge_test.dart --reporter expanded

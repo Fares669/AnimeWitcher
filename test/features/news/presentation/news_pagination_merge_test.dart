@@ -318,6 +318,129 @@ Future<String> _frame(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('news page appends retain unchanged mounted cards', (tester) async {
+    tester.view.physicalSize = const Size(1800, 1500);
+    tester.view.devicePixelRatio = 1;
+    final oldPlatform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() {
+      tester.view.reset();
+      debugDefaultTargetPlatformOverride = oldPlatform;
+    });
+    final source = _Source();
+    final seed = <NewsItem>[
+      NewsItem(id: 'dated', title: 'خبر حديث', imageUrl: '',
+        newsUrl: 'https://news.fixture.invalid/dated', animeId: 'linked-anime',
+        publishedAt: DateTime.now().subtract(const Duration(hours: 2, minutes: 25))),
+      NewsItem(id: 'future', title: 'خبر قادم', imageUrl: '',
+        newsUrl: 'https://news.fixture.invalid/future',
+        publishedAt: DateTime(2099, 6, 15, 12)),
+    ];
+    final rows = <NewsItem>[...seed];
+    final opened = <NewsItem>[];
+    final linked = <NewsItem>[];
+    final otherOpened = <NewsItem>[];
+    final otherLinked = <NewsItem>[];
+    Future<ProviderNewsPage> load(int offset, int limit) => source.getNewsPage(offset: offset, limit: limit);
+    Widget app({required Locale locale, required void Function(NewsItem)? onOpen, required void Function(NewsItem)? onAnimeTap}) => MaterialApp(
+      locale: locale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      theme: ThemeData.dark(),
+      builder: (context, child) => RepaintBoundary(key: _area, child: child!),
+      home: NewsListScreen(initialItems: seed, initialNextOffset: 20,
+        loadPage: load, onOpen: onOpen, onAnimeTap: onAnimeTap),
+    );
+    Finder row(NewsItem item) => find.byWidgetPredicate((w) => w is NewsCard && identical(w.item, item));
+    await tester.pumpWidget(app(locale: const Locale('ar'), onOpen: opened.add, onAnimeTap: linked.add));
+    await tester.pumpAndSettle();
+    expect(_grid, findsOneWidget);
+    expect(Directionality.of(tester.element(_grid)), TextDirection.rtl);
+    expect(find.text('منذ ساعتين'), findsOneWidget);
+    expect(tester.getRect(row(seed[0])).center.dx, greaterThan(tester.getRect(row(seed[1])).center.dx));
+    expect(source.calls, isEmpty);
+    final frames = <String>[await _frame(tester)];
+    final pendingCounts = <int>[];
+    final settledCounts = <int>[];
+    final oldHook = debugOnRebuildDirtyWidget;
+    try {
+      for (var i = 0; i < 3; i++) {
+        final mounted = <Element>{for (final item in rows) tester.element(row(item))};
+        final geometry = <NewsItem, Rect>{for (final item in rows) item: tester.getRect(row(item))};
+        var count = 0;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          oldHook?.call(element, builtOnce);
+          if (mounted.contains(element)) count++;
+        };
+        await tester.tap(find.text('تحميل المزيد').hitTestable());
+        await tester.pump(const Duration(milliseconds: 16));
+        pendingCounts.add(count);
+        expect(source.calls, hasLength(i + 1));
+        expect(source.calls.last.offset, (i + 1) * 20);
+        expect(source.calls.last.limit, 20);
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+        count = 0;
+        final added = _article('append$i', 'edition');
+        source.calls.last.finish([added], next: (i + 2) * 20, more: true);
+        await tester.pumpAndSettle();
+        settledCounts.add(count);
+        for (final item in rows) {
+          expect(mounted, contains(tester.element(row(item))));
+          expect(tester.getRect(row(item)), geometry[item]);
+        }
+        expect(_position(tester).pixels, 0);
+        expect(row(added), findsOneWidget);
+        rows.add(added);
+        expect(find.byType(NewsCard), findsNWidgets(rows.length));
+        frames.add(await _frame(tester));
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = oldHook;
+    }
+    debugPrint('NEWS_FEED_CARD_CACHE pending=$pendingCounts settled=$settledCounts frames=${frames.join(",")}');
+    const baseline = bool.fromEnvironment('NEWS_FEED_CARD_CACHE_BASELINE');
+    expect(pendingCounts, baseline ? [2, 3, 4] : [0, 0, 0]);
+    expect(settledCounts, baseline ? [2, 3, 4] : [0, 0, 0]);
+    expect(frames.toSet(), hasLength(4));
+
+    final retired = tester.widget<NewsCard>(row(seed[0]));
+    await tester.tap(find.text('تحميل المزيد').hitTestable());
+    await tester.pump();
+    final corrected = _article('dated', 'corrected');
+    source.calls.last.finish([corrected]);
+    await tester.pumpAndSettle();
+    expect(row(seed[0]), findsNothing);
+    expect(row(corrected), findsOneWidget);
+    retired.onOpen!();
+    retired.onAnimeTap!();
+    expect(opened, isEmpty);
+    expect(linked, isEmpty);
+    await tester.tap(find.text(corrected.title));
+    await tester.pumpAndSettle();
+    expect(opened, [corrected]);
+    debugPrint('NEWS_FEED_CARD_CORRECTED ${await _frame(tester)}');
+
+    // Same seed/load identity, latest handlers and inherited locale still win.
+    await tester.pumpWidget(app(locale: const Locale('en'), onOpen: otherOpened.add, onAnimeTap: otherLinked.add));
+    await tester.pumpAndSettle();
+    expect(Directionality.of(tester.element(_grid)), TextDirection.ltr);
+    expect(tester.getRect(row(corrected)).center.dx, lessThan(tester.getRect(row(seed[1])).center.dx));
+    expect(row(corrected), findsOneWidget);
+    expect(tester.widget<NewsCard>(row(corrected)).onOpen, isNotNull);
+    await tester.tap(find.text(corrected.title));
+    await tester.pumpAndSettle();
+    expect(otherOpened, [corrected]);
+    expect(opened, [corrected]);
+    tester.widget<NewsCard>(row(corrected)).onAnimeTap!();
+    expect(otherLinked, [corrected]);
+    await tester.pumpWidget(app(locale: const Locale('en'), onOpen: otherOpened.add, onAnimeTap: null));
+    await tester.pumpAndSettle();
+    expect(tester.widget<NewsCard>(row(corrected)).onAnimeTap, isNull);
+    expect(source.calls, hasLength(4));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     '283 Home News does not advertise an external tap for a linkless headline',
     (t) async {

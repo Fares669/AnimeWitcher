@@ -613,17 +613,10 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final visibilityChanged = widget.isVisible != oldWidget.isVisible;
     if (visibilityChanged) {
       if (!widget.isVisible) {
-        // Cancel all pending decodes for this page
-        for (final grid in _tilingEngine.tileMap.values) {
-          for (final tile in grid) {
-            if (tile.loading) {
-              // Visibility can return before cancellation is delivered.
-              // Re-arm synchronously when a tile leaves the admitted set.
-              _singleGridNeedsLoad = true;
-              ffiImageDecoder.cancel(tile);
-              tile.loading = false;
-            }
-          }
+        // Visibility can return before cancellation is delivered. Re-arm
+        // synchronously, scanning the shared decode queue only once.
+        if (_tilingEngine.cancelPendingRegionLoads(ffiImageDecoder)) {
+          _singleGridNeedsLoad = true;
         }
       } else {
         // Trigger tile refresh when it becomes visible

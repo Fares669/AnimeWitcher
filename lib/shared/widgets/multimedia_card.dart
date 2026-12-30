@@ -1203,8 +1203,51 @@ class _AiringCardClock extends StatefulWidget {
   State<_AiringCardClock> createState() => _AiringCardClockState();
 }
 
-class _AiringCardClockState extends State<_AiringCardClock>
-    with WidgetsBindingObserver {
+/// One binding observer serves the currently visible airing-card clocks.
+/// Retained covered routes keep their widget state, but not an entry in this
+/// observer. Register/unregister once for the first/last visible clock,
+/// rather than removing N individual observers from Flutter's observer list.
+class _AiringCardLifecycle with WidgetsBindingObserver {
+  static final instance = _AiringCardLifecycle();
+  final _cards = <_AiringCardClockState>{};
+  WidgetsBinding? _binding;
+
+  void add(_AiringCardClockState card) {
+    if (!_cards.add(card) || _cards.length != 1) return;
+    final binding = WidgetsBinding.instance;
+    _binding = binding;
+    binding.addObserver(this);
+  }
+
+  void remove(_AiringCardClockState card) {
+    if (!_cards.remove(card) || _cards.isNotEmpty) return;
+    _binding?.removeObserver(this);
+    _binding = null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A card may leave or join the visible subtree during a notification.
+    // Newly added cards sample the binding's current state on attachment.
+    for (final card in List<_AiringCardClockState>.of(_cards)) {
+      if (!_cards.contains(card)) continue;
+      try {
+        card._onAppLifecycleState(state);
+      } catch (error, stack) {
+        // Preserve Flutter's per-observer error isolation: one clock must
+        // not prevent another visible card from receiving this notification.
+        FlutterError.reportError(FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'airing card clock',
+          context: ErrorDescription('while dispatching app lifecycle state'),
+        ));
+      }
+    }
+  }
+}
+
+class _AiringCardClockState extends State<_AiringCardClock> {
   Timer? _timer;
   bool _routeVisible = false;
   late bool _appVisible;
@@ -1219,13 +1262,22 @@ class _AiringCardClockState extends State<_AiringCardClock>
     super.initState();
     final binding = WidgetsBinding.instance;
     _appVisible = _isVisible(binding.lifecycleState);
-    binding.addObserver(this);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _routeVisible = TickerMode.valuesOf(context).enabled;
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_routeVisible != visible) {
+      _routeVisible = visible;
+      if (visible) {
+        // The app may have changed state while this route was covered.
+        _appVisible = _isVisible(WidgetsBinding.instance.lifecycleState);
+        _AiringCardLifecycle.instance.add(this);
+      } else {
+        _AiringCardLifecycle.instance.remove(this);
+      }
+    }
     _schedule();
   }
 
@@ -1237,8 +1289,8 @@ class _AiringCardClockState extends State<_AiringCardClock>
     }
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  void _onAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || !_routeVisible) return;
     final visible = _isVisible(state);
     if (visible == _appVisible) return;
     _appVisible = visible;
@@ -1261,7 +1313,7 @@ class _AiringCardClockState extends State<_AiringCardClock>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _AiringCardLifecycle.instance.remove(this);
     _timer?.cancel();
     super.dispose();
   }

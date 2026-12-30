@@ -380,27 +380,57 @@ class _NewsActionIcon extends StatelessWidget {
   }
 }
 
+enum _NewsTimeUnit { futureDate, justNow, minute, hour, day }
+
+_NewsTimeUnit _newsTimeUnit(Duration elapsed) {
+  if (elapsed < const Duration(minutes: -1)) return _NewsTimeUnit.futureDate;
+  if (elapsed.inMinutes < 1) return _NewsTimeUnit.justNow;
+  if (elapsed.inHours < 1) return _NewsTimeUnit.minute;
+  if (elapsed.inDays < 1) return _NewsTimeUnit.hour;
+  return _NewsTimeUnit.day;
+}
+
+int _newsTimeCount(_NewsTimeUnit unit, Duration elapsed) => switch (unit) {
+  _NewsTimeUnit.minute => elapsed.inMinutes,
+  _NewsTimeUnit.hour => elapsed.inHours,
+  _NewsTimeUnit.day => elapsed.inDays,
+  _ => 0,
+};
+
+/// Equality token for the current news date label and its full-date semantics.
+/// The widget itself still observes locale and formats when inherited inputs
+/// change; a feed-only rebuild can retain the card while this token is stable.
+Object? newsCardTimeBucket(DateTime? date, {DateTime? now}) {
+  if (date == null) return null;
+  final elapsed = (now ?? DateTime.now()).difference(date);
+  final unit = _newsTimeUnit(elapsed);
+  final local = date.toLocal();
+  return (unit, _newsTimeCount(unit, elapsed), local.year, local.month, local.day);
+}
+
 String _newsTimeAgo(BuildContext context, DateTime date) {
   final elapsed = DateTime.now().difference(date);
-  if (elapsed < const Duration(minutes: -1)) {
+  final unit = _newsTimeUnit(elapsed);
+  if (unit == _NewsTimeUnit.futureDate) {
     return MaterialLocalizations.of(context).formatShortDate(date.toLocal());
   }
-  if (appUsesEnglish(context)) {
-    if (elapsed.inMinutes < 1) return 'Just now';
-    final (amount, unit) = elapsed.inHours < 1
-        ? (elapsed.inMinutes, 'minute')
-        : elapsed.inDays < 1
-        ? (elapsed.inHours, 'hour')
-        : (elapsed.inDays, 'day');
-    final count = MaterialLocalizations.of(context).formatDecimal(amount);
-    return '$count $unit${amount == 1 ? '' : 's'} ago';
+  final english = appUsesEnglish(context);
+  if (unit == _NewsTimeUnit.justNow) return english ? 'Just now' : 'الآن';
+  final n = _newsTimeCount(unit, elapsed);
+  if (english) {
+    final unitLabel = switch (unit) {
+      _NewsTimeUnit.minute => 'minute',
+      _NewsTimeUnit.hour => 'hour',
+      _ => 'day',
+    };
+    final count = MaterialLocalizations.of(context).formatDecimal(n);
+    return '$count $unitLabel${n == 1 ? '' : 's'} ago';
   }
-  if (elapsed.inMinutes < 1) return 'الآن';
-  final (n, one, two, few) = elapsed.inHours < 1
-      ? (elapsed.inMinutes, 'دقيقة', 'دقيقتين', 'دقائق')
-      : elapsed.inDays < 1
-      ? (elapsed.inHours, 'ساعة', 'ساعتين', 'ساعات')
-      : (elapsed.inDays, 'يوم', 'يومين', 'أيام');
+  final (one, two, few) = switch (unit) {
+    _NewsTimeUnit.minute => ('دقيقة', 'دقيقتين', 'دقائق'),
+    _NewsTimeUnit.hour => ('ساعة', 'ساعتين', 'ساعات'),
+    _ => ('يوم', 'يومين', 'أيام'),
+  };
   if (n == 1) return 'منذ $one';
   if (n == 2) return 'منذ $two';
   final mod = n % 100;

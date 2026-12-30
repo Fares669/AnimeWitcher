@@ -110,4 +110,52 @@ void main() {
       }
     },
   );
+
+  test('odd top-down full-width tile preserves channels and rejects last-row truncation', () async {
+    const width = 703;
+    const height = 149;
+    final dir = await Directory.systemTemp.createTemp('aw_bmp_topdown_');
+    final decoder = FfiImageDecoder();
+    addTearDown(() async {
+      await decoder.stop();
+      await dir.delete(recursive: true);
+    });
+    final complete = File('${dir.path}/complete.bmp');
+    final partial = File('${dir.path}/short.bmp');
+    final bytes = _bmp(width, height, topDown: true);
+    await complete.writeAsBytes(bytes);
+    const top = 3;
+    const bottom = 142;
+    // Keep all but the last byte of the very last requested row.
+    await partial.writeAsBytes(Uint8List.sublistView(bytes, 0, 62 + bottom * width * 4 - 1));
+    DecodeParams params(File file) => DecodeParams(
+      filePath: file.path,
+      left: 0,
+      top: top,
+      right: width,
+      bottom: bottom,
+      sampleSize: 1,
+    );
+    final p = params(complete);
+    final valid = (await decoder.decodeRegionAsync(p))!;
+    try {
+      expect(valid.error, isNull);
+      expect(Pointer<Uint8>.fromAddress(valid.pointerAddress!).asTypedList(p.pixelBytes), _expected(p));
+    } finally {
+      valid.dispose();
+    }
+    expect(decoder.debugReservedTileBytes, 0);
+    final bad = (await decoder.decodeRegionAsync(params(partial)))!;
+    expect(bad.error, 'Region decoding failed.');
+    expect(bad.pointerAddress, isNull);
+    expect(decoder.debugReservedTileBytes, 0);
+    final retry = (await decoder.decodeRegionAsync(p))!;
+    try {
+      expect(retry.error, isNull);
+      expect(Pointer<Uint8>.fromAddress(retry.pointerAddress!).asTypedList(p.pixelBytes), _expected(p));
+    } finally {
+      retry.dispose();
+    }
+    expect(decoder.debugReservedTileBytes, 0);
+  });
 }

@@ -135,6 +135,22 @@ class TilingEngine {
     return targetHasTiles && targetComplete;
   }
 
+  /// Re-arm tiles leaving the admitted set without discarding decoded pixels.
+  /// Tile tokens belong only to region jobs, not shared dimension readers.
+  bool cancelPendingRegionLoads(FfiImageDecoder decoder) {
+    Set<Object>? pending;
+    for (final grid in tileMap.values) {
+      for (final tile in grid) {
+        if (!tile.loading) continue;
+        (pending ??= <Object>{}).add(tile);
+        tile.loading = false;
+      }
+    }
+    if (pending == null) return false;
+    decoder.cancelRegionJobs(pending);
+    return true;
+  }
+
   /// Determines if the base layer is completely loaded
   bool isBaseLayerReady() {
     final baseGrid = tileMap[fullImageSampleSize];
