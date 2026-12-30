@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
@@ -29,6 +30,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
   final Future<String> Function(Uri, {CancelToken? cancelToken}) _fetchHtml;
   final WitanimeTransport? _transport;
   final WitanimePlaybackResolver? _playback;
+
+  int _debugCatalogMaterializations = 0;
+
+  @visibleForTesting
+  int get debugCatalogMaterializations => _debugCatalogMaterializations;
 
   static const id = 'witanime';
   static const watchUrlKey = 'witanimeWatchUrl';
@@ -347,22 +353,14 @@ class WitanimeProvider extends AnimeWitcherProvider {
     final seenPages = <Uri>{};
     final seenItems = <String>{};
     final items = <MultimediaItem>[];
-    final upcomingWindow = upcoming
-        ? (start: start, end: start + size, seen: seenItems)
-        : null;
+    final window = (start: start, end: start + size, seen: seenItems);
     Uri? page = first;
     while (page != null &&
         seenItems.length < start + size &&
         seenPages.add(page)) {
       final main = await _main(page, cancelToken: cancelToken);
       final grid = main.querySelector('[data-catalog-results]') ?? main;
-      if (upcomingWindow == null) {
-        for (final item in _cards(grid, page, catalogResults: true)) {
-          if (seenItems.add(item.url)) items.add(item);
-        }
-      } else {
-        items.addAll(_upcomingWindowCards(grid, page, upcomingWindow));
-      }
+      items.addAll(_catalogWindowCards(grid, page, window, upcoming: upcoming));
       final next = _siteUri(
         main.querySelector('a[rel="next"]')?.attributes['href'],
         page,
@@ -385,16 +383,13 @@ class WitanimeProvider extends AnimeWitcherProvider {
           : null;
     }
     final hasNext = page != null && !seenPages.contains(page);
-    if (upcomingWindow != null) {
-      final count = seenItems.length;
-      final end = (start + size).clamp(0, count);
-      return ProviderMediaPage(
-        items: items,
-        nextOffset: start > count ? start : end,
-        hasMore: end < count || hasNext,
-      );
-    }
-    return _slice(items, start, size, hasNext: hasNext);
+    final count = seenItems.length;
+    final end = (start + size).clamp(0, count);
+    return ProviderMediaPage(
+      items: items,
+      nextOffset: start > count ? start : end,
+      hasMore: end < count || hasNext,
+    );
   }
 
   static ProviderMediaPage _slice(
@@ -582,16 +577,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return const [];
   }
 
-  static List<MultimediaItem> _cards(
-    Element scope,
-    Uri uri, {
-    bool catalogResults = false,
-  }) {
+  static List<MultimediaItem> _cards(Element scope, Uri uri) {
     final items = <String, MultimediaItem>{};
     for (final anchor in scope.querySelectorAll('a[href]')) {
-      if (catalogResults && _insideSecondarySection(anchor, scope)) continue;
       final link = _reference(anchor.attributes['href'], uri);
-      if (link == null || (catalogResults && link.watch != null)) continue;
+      if (link == null) continue;
       final image = anchor.querySelector('img');
       final title =
           _text(anchor.querySelector('h3, h2')) ??
@@ -622,13 +612,14 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return items.values.toList();
   }
 
-  // Upcoming pagination needs the ordering of the fresh prefix, but only the
-  // selected window needs score extraction, artwork resolution or card models.
-  static List<MultimediaItem> _upcomingWindowCards(
+  // Catalogue pagination needs the ordering of the fresh prefix, but only
+  // the selected window needs score extraction, artwork or card models.
+  List<MultimediaItem> _catalogWindowCards(
     Element scope,
     Uri uri,
-    ({int start, int end, Set<String> seen}) window,
-  ) {
+    ({int start, int end, Set<String> seen}) window, {
+    required bool upcoming,
+  }) {
     final items = <String, MultimediaItem>{};
     for (final anchor in scope.querySelectorAll('a[href]')) {
       if (_insideSecondarySection(anchor, scope)) continue;
@@ -649,7 +640,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
       } else if (previous.posterUrl.isNotEmpty) {
         continue;
       }
-      items[work] = MultimediaItem(
+      final item = MultimediaItem(
         title: title,
         url: work,
         posterUrl: _image(image, uri) ?? '',
@@ -657,9 +648,14 @@ class WitanimeProvider extends AnimeWitcherProvider {
         contentType: link.movie
             ? MultimediaContentType.movie
             : MultimediaContentType.anime,
-        status: ShowStatus.upcoming,
+        status: upcoming ? ShowStatus.upcoming : ShowStatus.ongoing,
         score: _extractScore(anchor),
       );
+      assert(() {
+        _debugCatalogMaterializations++;
+        return true;
+      }());
+      items[work] = item;
     }
     return items.values.toList();
   }

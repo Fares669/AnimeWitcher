@@ -1549,6 +1549,24 @@ class StorageService {
   bool _continueWatchingCacheDirty = true;
   int _continueWatchingWritesInFlight = 0;
 
+  void _invalidateHistorySnapshot() {
+    _historyCacheDirty = true;
+    _cachedHistory = null;
+  }
+
+  void _invalidateContinueWatchingSnapshot() {
+    _continueWatchingCacheDirty = true;
+    _cachedContinueWatching = null;
+  }
+
+  /// Detached raw maps still owned by storage (not external callers or
+  /// hydrated presentation models). Count ownership, not process-RSS/GC.
+  @visibleForTesting
+  ({int history, int continueWatching}) get debugOwnedHistorySnapshotRows => (
+    history: _cachedHistory?.length ?? 0,
+    continueWatching: _cachedContinueWatching?.length ?? 0,
+  );
+
   @visibleForTesting
   void debugBindHistoryBoxes({
     required Box<dynamic> history,
@@ -1556,8 +1574,8 @@ class StorageService {
   }) {
     _historyBox = history;
     _continueWatchingBox = continueWatching;
-    _historyCacheDirty = true;
-    _continueWatchingCacheDirty = true;
+    _invalidateHistorySnapshot();
+    _invalidateContinueWatchingSnapshot();
   }
 
   // Hive's eager box keys and values follow the same keystore order. Pair
@@ -1604,7 +1622,7 @@ class StorageService {
       }
     }
     await _settingsBox.put(_kContinueWatchingMigrationV1, true);
-    _continueWatchingCacheDirty = true;
+    _invalidateContinueWatchingSnapshot();
   }
 
   Future<void> saveProgress(
@@ -1697,7 +1715,7 @@ class StorageService {
       await _historyBox.put(episodeKey, entry);
     }
 
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
   }
 
   Future<void> recordHistoryOpen(
@@ -1840,7 +1858,7 @@ class StorageService {
       }
     } finally {
       // A failed second put can still leave the main row changed.
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1888,7 +1906,7 @@ class StorageService {
         }
       }
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1907,7 +1925,7 @@ class StorageService {
       }
       await _continueWatchingBox.deleteAll(keysToDelete);
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1917,7 +1935,7 @@ class StorageService {
     try {
       await _continueWatchingBox.clear();
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1966,7 +1984,7 @@ class StorageService {
         await _historyBox.put(episodeKey, episodeEntry);
       }
     }
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
   }
 
   Future<void> removeFromHistory(String url) async {
@@ -2013,7 +2031,7 @@ class StorageService {
     }
     if (selected != null && !foundVisibleRow) return false;
     await _historyBox.deleteAll(keysToDelete);
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
     return true;
   }
 
@@ -2160,13 +2178,13 @@ class StorageService {
           await _historyBox.put(episodeKey, updatedEpEntry);
         }
       }
-      _historyCacheDirty = true;
+      _invalidateHistorySnapshot();
     }
   }
 
   Future<void> clearAllHistory() async {
     await _historyBox.clear();
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
   }
 
   List<Map<String, dynamic>> getWatchHistory() {

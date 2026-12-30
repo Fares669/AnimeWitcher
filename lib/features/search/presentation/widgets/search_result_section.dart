@@ -12,6 +12,8 @@ import 'package:animewitcher/shared/widgets/native_details_warmup.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 
+import '../search_page_index.dart';
+
 class SearchResultSection extends ConsumerStatefulWidget {
   final String providerName;
   final String providerId;
@@ -35,7 +37,34 @@ class SearchResultSection extends ConsumerStatefulWidget {
       _SearchResultSectionState();
 }
 
+class _AppendResultIndexes {
+  _AppendResultIndexes(this.generation);
+  final Object generation;
+  final _first = <String, int>{};
+  Map<String, int>? _second;
+  int _indexedLength = 0;
+
+  int? find(List<MultimediaItem> results, int count, String url) {
+    for (var index = _indexedLength; index < count; index++) {
+      final raw = results[index].url;
+      if (_first.containsKey(raw)) {
+        final repeated = _second ??= <String, int>{};
+        repeated[raw] ??= index;
+      } else {
+        _first[raw] = index;
+      }
+    }
+    if (count > _indexedLength) _indexedLength = count;
+    final first = _first[url];
+    if (first == null || first >= count) return null;
+    final second = _second?[url];
+    // Older delegates and bounded previews see only their own immutable prefix.
+    return second != null && second < count ? null : first;
+  }
+}
+
 class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
+  _AppendResultIndexes? _appendIndexes;
   final ScrollController _scrollController = ScrollController();
   final FocusManager _focusManager = FocusManager.instance;
   String? _entryFocusUrl;
@@ -193,13 +222,25 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     final results = widget.results;
     final itemCount = _itemCount;
     if (itemCount == 0) {
+      _appendIndexes = null;
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
+    final generation = searchPageGenerationOf(results);
+    final previousIndexes = _appendIndexes;
+    final appendIndexes = generation == null
+        ? null
+        : previousIndexes != null &&
+              identical(previousIndexes.generation, generation) &&
+              previousIndexes._indexedLength <= itemCount
+        ? previousIndexes
+        : _AppendResultIndexes(generation);
+    _appendIndexes = appendIndexes;
     final entryNode = widget.firstCardFocusNode;
     final entryIndex = entryNode == null ? null : _entryIndex(itemCount);
     Map<String, int?>? resultIndexes;
     int? findResultIndex(Key key) {
       if (key is! ValueKey<String>) return null;
+      if (appendIndexes != null) return appendIndexes.find(results, itemCount, key.value);
       // Build only when a sliver reconciles existing keyed cards.
       // A duplicated URL does not identify a unique card to move.
       final indexes = resultIndexes ??= <String, int?>{};

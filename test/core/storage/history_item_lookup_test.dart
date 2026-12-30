@@ -32,6 +32,29 @@ Map<String, dynamic> _row(String url, String? provider, int position) => {
 };
 
 void main() {
+  test('virtual watch-history snapshots keep exact object-identity reuse', () {
+    const url = 'https://fixture.invalid/virtual';
+    final raw = [_row(url, 'extension-A', 25)];
+    final storage = _SnapshotStorage(raw);
+    final repo = HistoryRepository(storage, _Account());
+    final first = repo.getWatchHistory();
+    expect(repo.getWatchHistory(), same(first));
+    raw.single['position'] = 30;
+    expect(repo.getWatchHistory(), same(first));
+    expect(first.single.position, 25);
+    storage.rows = List<Map<String, dynamic>>.of(raw);
+    final changed = repo.getWatchHistory();
+    expect(changed, isNot(same(first)));
+    expect(changed.single.position, 30);
+    storage.rows = raw;
+    expect(repo.getWatchHistory(), isNot(same(changed)));
+    expect(repo.getWatchHistory().single.position, 30);
+    storage.rows = const <Map<String, dynamic>>[];
+    final empty = repo.getWatchHistory();
+    expect(empty, isEmpty);
+    expect(repo.getWatchHistory(), same(empty));
+  });
+
   test('uses exact URL, provider scope, and first row precedence', () {
     const url = 'https://example.test/series';
     final storage = _SnapshotStorage([

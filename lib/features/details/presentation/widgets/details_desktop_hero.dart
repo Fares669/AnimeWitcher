@@ -13,6 +13,7 @@ import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/window_controls_inset.dart';
+import '../../../../shared/widgets/bounded_linear_scrim_decoration.dart';
 import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
@@ -321,7 +322,7 @@ class DetailsDesktopHero extends HookConsumerWidget {
           right: 0,
           height: isPortraitPhone ? portraitBannerHeight : null,
           bottom: isPortraitPhone ? null : -pictureRunOn,
-          child: DecoratedBox(decoration: BoxDecoration(gradient: gradient)),
+          child: DecoratedBox(decoration: BoundedLinearScrimDecoration(gradient)),
         );
 
         final lazy = slivers;

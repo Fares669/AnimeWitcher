@@ -783,6 +783,61 @@ final class _DurableRefreshCadence {
   }
 }
 
+/// Connection-count reconciliation is only useful while a published row can
+/// change. An empty kept-alive projection has nothing for the safety check to
+/// update, even if the manager has native telemetry. Preserve the original
+/// two-second phase when a row next becomes visible.
+final class _ConnectionRefreshCadence {
+  _ConnectionRefreshCadence(this.tick)
+    : _elapsed =
+          (identical(clock, const Clock()) ? Stopwatch() : clock.stopwatch())
+            ..start();
+
+  static const _interval = Duration(seconds: 2);
+  final void Function() tick;
+  final Stopwatch _elapsed;
+  Timer? _timer;
+  bool _disposed = false;
+
+  void accept(List<DownloadItem>? visible) {
+    if (_disposed) return;
+    if (visible == null || visible.isEmpty) {
+      _timer?.cancel();
+      _timer = null;
+      return;
+    }
+    if (_timer != null) return;
+    final period = _interval.inMicroseconds;
+    final remainder = _elapsed.elapsedMicroseconds.remainder(period);
+    if (remainder == 0) {
+      _startPeriodic();
+      return;
+    }
+    // One first-boundary timer after parking, then the same periodic cadence
+    // as before. Never allocate a separate timer on each active tick.
+    late final Timer first;
+    first = Timer(Duration(microseconds: period - remainder), () {
+      if (_disposed || !identical(_timer, first)) return;
+      _startPeriodic();
+      tick();
+    });
+    _timer = first;
+  }
+
+  void _startPeriodic() {
+    _timer = Timer.periodic(_interval, (timer) {
+      if (!_disposed && identical(_timer, timer)) tick();
+    });
+  }
+
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _timer = null;
+    _elapsed.stop();
+  }
+}
+
 @Riverpod(keepAlive: true)
 class DownloadsNotifier extends _$DownloadsNotifier {
   static const Duration _durableRefreshInterval = Duration(seconds: 30);
@@ -813,7 +868,6 @@ class DownloadsNotifier extends _$DownloadsNotifier {
   StreamSubscription<List<LogicalDownloadRecordV2>>? _recordsSubscription;
   StreamSubscription<void>? _presentationSubscription;
   _DurableRefreshCadence? _durableCadence;
-  Timer? _connectionRefreshTimer;
   Future<void>? _durableReloadInFlight;
   _DownloadProjectionOrder? _projectionOrder;
   List<DownloadItem>? _lastConnectionProjection;
@@ -890,13 +944,23 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     });
     // Refresh live connection counts from memory, without polling disk or
     // changing the frequency of progress and speed measurements.
-    _connectionRefreshTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!ref.mounted) return;
+    final connectionCadence = _ConnectionRefreshCadence(() {
+      if (!buildRef.mounted) return;
       final visible = state.value;
       if (visible == null) return;
       if (_connectionCountsChanged(manager, visible)) {
         _refreshPresentationState();
       }
+    });
+    // Observe the actual published AsyncValue, including async build results,
+    // optimistic removal/restoration and errors. A new build owns a new
+    // listener and cadence; old publications cannot arm its predecessor.
+    final stopConnectionWatch = listenSelf((_, next) {
+      if (buildRef.mounted) connectionCadence.accept(next.value);
+    });
+    ref.onDispose(() {
+      stopConnectionWatch();
+      connectionCadence.dispose();
     });
     // Keep slow durable reconciliation for pending rows, including failed or
     // paused non-canceled rows, without periodically walking idle history.
@@ -922,7 +986,6 @@ class DownloadsNotifier extends _$DownloadsNotifier {
         _durableCadence = null;
         _durableReloadInFlight = null;
       }
-      _connectionRefreshTimer?.cancel();
       _projectionOrder = null;
       _forgetConnectionProjection();
     });

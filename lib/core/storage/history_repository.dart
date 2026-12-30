@@ -136,7 +136,10 @@ final class WatchHistorySnapshot extends UnmodifiableListView<HistoryItem> {
 class HistoryRepository {
   final StorageService _storageService;
   final AnimeWitcherAccountService _accountService;
-  List<Map<String, dynamic>>? _historySnapshot;
+  // Keep a weak identity association, never the old raw map list itself.
+  // Virtual storages still reuse the exact same list object as before.
+  final _historySnapshotTokens = Expando<Object>();
+  Object? _historySnapshotIdentity;
   List<HistoryItem> _projectedHistory = const [];
   Map<(String, String?), HistoryItem>? _historyByItem;
   Object? _continueWatchingProjectionIdentity;
@@ -428,11 +431,12 @@ class HistoryRepository {
   // unrelated account revision or another view can reuse the same projection.
   List<HistoryItem> getWatchHistory() {
     final rows = _storageService.getWatchHistory();
-    if (!identical(rows, _historySnapshot)) {
+    final identity = _historySnapshotTokens[rows] ??= Object();
+    if (!identical(identity, _historySnapshotIdentity)) {
       _projectedHistory = WatchHistorySnapshot._(
         rows.map(HistoryItem.fromMap).toList(growable: false),
       );
-      _historySnapshot = rows;
+      _historySnapshotIdentity = identity;
       _historyByItem = null;
     }
     return _projectedHistory;

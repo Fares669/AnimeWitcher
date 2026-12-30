@@ -167,6 +167,19 @@ jobs:
             test/core/extensions/providers/anime3rb_latest_home_wire_test.dart \
             test/core/platform/tv_remote_keys_test.dart \
             test/features/player/presentation/widgets/player_scrub_safety_test.dart --reporter expanded
+      - name: Verify bounded Cycle 16 performance fixtures
+        id: cycle16_gate
+        if: contains(github.event.head_commit.message, '[cycle16-gate]')
+        timeout-minutes: 7
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            test/core/storage/history_snapshot_retention_test.dart \
+            test/core/extensions/providers/witanime_catalog_window_test.dart \
+            test/features/details/presentation/widgets/details_scrim_raster_work_test.dart \
+            test/shared/widgets/bounded_linear_scrim_decoration_test.dart \
+            test/features/search/presentation/widgets/search_result_append_index_test.dart \
+            test/features/library/presentation/download_durable_cadence_test.dart \
+            test/features/player/upscaling_preview_renderer_test.dart --reporter expanded
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -178,7 +191,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -199,14 +212,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -914,3 +927,64 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 3
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_CATALOG_ARTWORK=true test/shared/widgets/multimedia_card_artwork_reuse_test.dart --reporter expanded
+
+  cycle16-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle16-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 1f125803085c4b45368cba0dd4c055608c5784d8
+          persist-credentials: false
+      - name: Copy paired fixtures and payload length observer
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/features/details/presentation/widgets/details_scrim_raster_work_test.dart test/features/search/presentation/widgets/search_result_append_index_test.dart test/features/library/presentation/download_durable_cadence_test.dart test/features/player/upscaling_preview_renderer_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p = Path('lib/features/player/data/upscaling_preview_renderer.dart')
+          s = p.read_text()
+          # Instrument the exact pre-optimization implementation, not its encoding or writes.
+          edits = [
+            ('    UpscalingPreviewMpvRenderer? mpvRenderer,\n  }) : _apple',
+             '    UpscalingPreviewMpvRenderer? mpvRenderer,\n    void Function(int bytes)? debugOnPreparedInputBytes,\n  }) : _debugOnPreparedInputBytes = debugOnPreparedInputBytes,\n       _apple'),
+            ('  final UpscalingPreviewMpvRenderer _mpvRenderer;\n',
+             '  final UpscalingPreviewMpvRenderer _mpvRenderer;\n  final void Function(int bytes)? _debugOnPreparedInputBytes;\n'),
+            ('      final anime4k = request.engine == UpscalingEngine.anime4k;\n',
+             '      _debugOnPreparedInputBytes?.call(prepared.input.lengthInBytes);\n      final anime4k = request.engine == UpscalingEngine.anime4k;\n'),
+          ]
+          for old, new in edits:
+            assert s.count(old) == 1
+            s = s.replace(old, new)
+          p.write_text(s)
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure pre-optimization hero scrim submitted area
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_DETAILS_SCRIM=true test/features/details/presentation/widgets/details_scrim_raster_work_test.dart --reporter expanded
+      - name: Measure pre-optimization search append URL reads
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=SEARCH_APPEND_SLOT_INDEX_BASELINE=true test/features/search/presentation/widgets/search_result_append_index_test.dart --reporter expanded
+      - name: Measure pre-optimization empty download refresh
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_EMPTY_CONNECTION_PARK=false --plain-name 'empty download projection parks only connection wakes and rejoins phase' test/features/library/presentation/download_durable_cadence_test.dart --reporter expanded
+      - name: Measure pre-optimization preview YUV payload
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CYCLE16_YUV_PAYLOAD_BASELINE=true --plain-name 'still preview retains one YUV frame and writes all warmup frames byte for byte' test/features/player/upscaling_preview_renderer_test.dart --reporter expanded
