@@ -30,6 +30,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:octo_image/octo_image.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/test_fonts.dart';
 const _stock=bool.fromEnvironment('STOCK_CHARACTER_CARD_MEMO');
@@ -64,6 +65,12 @@ Future<void> _wait(WidgetTester t, bool Function() ready, String stage, [String 
   for (; polls < 250 && !ready(); polls++) { await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8))); await t.pump(); }
   debugPrintSynchronously('CHAR_CARD_ART_READY $stage ready=${ready()} polls=$polls ${witness?.call() ?? ''}');
   expect(ready(), isTrue, reason: stage);
+}
+class _Paths extends PathProviderPlatform {
+  _Paths(this.root);
+  final String root;
+  @override Future<String?> getTemporaryPath() async => root;
+  @override Future<String?> getApplicationSupportPath() async => root;
 }
 class _LocalPhotos implements cache.BaseCacheManager {
   _LocalPhotos(this.files);final Map<String,fs.File> files;final requests=<(String,bool)>[];
@@ -107,14 +114,31 @@ Future<void> _verifyReference(WidgetTester t,int id,Uint8List encoded,{required 
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;late cache.BaseCacheManager priorManager;
+  late PathProviderPlatform originalPaths;
   final art=<String,Uint8List>{};final files=<String,fs.File>{};
   setUpAll(() async {
-    directory=await Directory.systemTemp.createTemp('aw-char-card-work-');priorManager=CachedNetworkImageProvider.defaultCacheManager;
+    directory=await Directory.systemTemp.createTemp('aw-char-card-work-');
+    originalPaths=PathProviderPlatform.instance;
+    PathProviderPlatform.instance=_Paths(directory.path);
+    priorManager=CachedNetworkImageProvider.defaultCacheManager;
+    if(priorManager is cache.CacheManager){
+      final manager=priorManager as cache.CacheManager;
+      await manager.config.repo.open();
+      await manager.config.fileSystem.createFile('prep');
+    }
     final fonts=FontLoader(AppTheme.appFontFamily);for(final weight in ['Regular','Medium','SemiBold','Bold']){fonts.addFont(rootBundle.load('assets/fonts/readex_pro/ReadexPro-$weight.ttf'));}await fonts.load();await TestFonts.loadFamily('MaterialIcons',[TestFonts.materialFont('MaterialIcons-Regular.otf')]);
     for(var i=0;i<7;i++){art[_url(i)]=_photo(400+i);}art[_bad]=Uint8List.fromList([1,2,3,4]);
     var serial=0;for(final entry in art.entries){final file=const LocalFileSystem().file('${directory.path}/${serial++}.jpg');await file.writeAsBytes(entry.value);files[entry.key]=file;}
   });
-  tearDownAll(() async {CachedNetworkImageProvider.defaultCacheManager=priorManager;await directory.delete(recursive:true);});
+  tearDownAll(() async {
+    CachedNetworkImageProvider.defaultCacheManager=priorManager;
+    try {
+      if(priorManager is cache.CacheManager) await priorManager.dispose();
+    } finally {
+      PathProviderPlatform.instance=originalPaths;
+      await directory.delete(recursive:true);
+    }
+  });
   for(final platform in const [TargetPlatform.android,TargetPlatform.iOS,TargetPlatform.windows]) {
     testWidgets('Home popular portrait work across fresh catalog snapshots ($platform)',(t) async {
       final tag=platform.name;final manager=_LocalPhotos(files);CachedNetworkImageProvider.defaultCacheManager=manager;

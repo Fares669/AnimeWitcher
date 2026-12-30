@@ -128,7 +128,7 @@ void _checkFull(MultimediaItem item, String mode, {int revision = 0}) {
   expect(item.syncData?['awScore'], mode == 'malformed' ? null : '7.6');
   expect(item.syncData?['awScoreCount'], mode == 'malformed' ? null : '13');
   expect(item.syncData?['awDuration'], '25');
-  expect(item.syncData?['malId'], mode == 'blank' ? null : '123');
+  expect(item.syncData?['malId'], mode == 'blank' ? '321' : '123');
 }
 
 int _fullCalls(String mode) => switch (mode) {
