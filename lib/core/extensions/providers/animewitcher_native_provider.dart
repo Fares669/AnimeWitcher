@@ -2900,9 +2900,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         'limit': 500,
       });
       for (final rowRaw in raw) {
-        final document = _map(_map(rowRaw)['document']);
-        if (document.isEmpty) continue;
-        final hit = _firestoreDocumentHit(document);
+        final hit = _firestoreDocumentHit(_readHitMap(rowRaw)['document']);
         if (hit.isEmpty) continue;
         final day = _text(hit['show_time']);
         final bucket = grouped[day];
@@ -4563,9 +4561,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
     final firestoreHits = <Map<String, dynamic>>[];
     for (final rowRaw in raw) {
-      final document = _map(_map(rowRaw)['document']);
-      if (document.isEmpty) continue;
-      final hit = _firestoreDocumentHit(document);
+      final hit = _firestoreDocumentHit(_readHitMap(rowRaw)['document']);
       if (hit.isNotEmpty) firestoreHits.add(hit);
     }
     final items = await _dedupeHits(firestoreHits);
@@ -4696,9 +4692,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     });
     final hits = <Map<String, dynamic>>[];
     for (final rowRaw in raw) {
-      final document = _map(_map(rowRaw)['document']);
-      if (document.isEmpty) continue;
-      final hit = _firestoreDocumentHit(document);
+      final hit = _firestoreDocumentHit(_readHitMap(rowRaw)['document']);
       if (hit.isNotEmpty) hits.add(hit);
     }
     return ProviderNewsPage(

@@ -854,11 +854,6 @@ class EpisodeCard extends HookConsumerWidget {
         .colorScheme
         .surfaceContainerHighest;
     final isEpisodeStill = episodePosterUrl != null;
-    final reusePortraitArtwork =
-        plain &&
-        !vertical &&
-        ResponsiveBreakpoints.isHandset(context) &&
-        !context.isHandsetLandscape;
 
     Widget buildThumbnailImage(double paintedWidth) {
       if (imageUrl == null || imageUrl.isEmpty) {
@@ -903,15 +898,13 @@ class EpisodeCard extends HookConsumerWidget {
               // The still needn't rebuild with badges or selection. Reuse
               // the LayoutBuilder, not dimensions or an image: changes to the
               // actual constraints, DPR or artwork quality still propagate.
-              child: reusePortraitArtwork
-                  ? HookBuilder(
-                      builder: (_) => useMemoized(buildArtwork, [
-                        imageUrl,
-                        isEpisodeStill,
-                        placeholderColor,
-                      ]),
-                    )
-                  : buildArtwork(),
+              child: HookBuilder(
+                builder: (_) => useMemoized(buildArtwork, [
+                  imageUrl,
+                  isEpisodeStill,
+                  placeholderColor,
+                ]),
+              ),
             ),
           ),
         ),

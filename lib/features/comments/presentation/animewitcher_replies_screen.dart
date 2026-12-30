@@ -69,6 +69,7 @@ class _AnimeWitcherRepliesScreenState
   final Set<String> _revealedSpoilers = <String>{};
   bool _publishing = false;
   bool _parentRevealed = false;
+  // Mutation metadata only; the controller owns the visible draft and caret.
   String? _userTagId;
 
   @override
@@ -160,7 +161,7 @@ class _AnimeWitcherRepliesScreenState
       widget.onReplyPublished?.call();
       if (_replyController.text == draft && _userTagId == userTagId) {
         _replyController.clear();
-        setState(() => _userTagId = null);
+        _userTagId = null;
       }
       showCommentMessage(
         appText(context, english: 'Reply sent.', arabic: 'تم إرسال الرد.'),
@@ -182,7 +183,7 @@ class _AnimeWitcherRepliesScreenState
       currentUserTagId: _userTagId,
     );
     if (nextTagId == _userTagId) return;
-    setState(() => _userTagId = nextTagId);
+    _userTagId = nextTagId;
   }
 
   void _mentionReply(AnimeWitcherComment reply) {
@@ -222,7 +223,7 @@ class _AnimeWitcherRepliesScreenState
           text: outcome.text,
           selection: TextSelection.collapsed(offset: outcome.text.length),
         );
-        setState(() => _userTagId = outcome.userTagId);
+        _userTagId = outcome.userTagId;
         _replyFocusNode.requestFocus();
     }
   }

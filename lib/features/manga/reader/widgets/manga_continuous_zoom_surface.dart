@@ -71,7 +71,7 @@ class _MangaContinuousZoomSurfaceState
   Offset _doubleTapPosition = Offset.zero;
 
   late final ValueNotifier<Matrix4> _transformNotifier;
-  late final AnimationController _zoomAnimationController;
+  AnimationController? _zoomAnimationController;
 
   double _animStartScale = 1;
   double _animTargetScale = 1;
@@ -82,12 +82,6 @@ class _MangaContinuousZoomSurfaceState
   void initState() {
     super.initState();
     _transformNotifier = ValueNotifier<Matrix4>(Matrix4.identity());
-    _zoomAnimationController = AnimationController(
-      vsync: this,
-      duration: mangaReaderDoubleTapAnimationDuration(
-        widget.settings.doubleTapAnimationSpeed,
-      ),
-    )..addListener(_onAnimationTick);
   }
 
   @override
@@ -95,24 +89,28 @@ class _MangaContinuousZoomSurfaceState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.settings.doubleTapAnimationSpeed !=
         widget.settings.doubleTapAnimationSpeed) {
-      _zoomAnimationController.duration = mangaReaderDoubleTapAnimationDuration(
-        widget.settings.doubleTapAnimationSpeed,
-      );
+      _zoomAnimationController?.duration =
+          mangaReaderDoubleTapAnimationDuration(
+            widget.settings.doubleTapAnimationSpeed,
+          );
     }
   }
 
   @override
   void dispose() {
-    _zoomAnimationController
-      ..removeListener(_onAnimationTick)
-      ..dispose();
+    final animation = _zoomAnimationController;
+    if (animation != null) {
+      animation
+        ..removeListener(_onAnimationTick)
+        ..dispose();
+    }
     _transformNotifier.dispose();
     super.dispose();
   }
 
   void _onAnimationTick() {
     final curve = Curves.easeOutCubic.transform(
-      _zoomAnimationController.value,
+      _zoomAnimationController!.value,
     );
     _scale = _animStartScale + (_animTargetScale - _animStartScale) * curve;
     _offset =
@@ -125,24 +123,31 @@ class _MangaContinuousZoomSurfaceState
       ..setTranslationRaw(_offset.dx, _offset.dy, 0);
   }
 
+  AnimationController _createZoomAnimationController() =>
+      AnimationController(vsync: this)..addListener(_onAnimationTick);
+
   void _animateTo(
     double targetScale,
     Offset targetOffset, {
     Duration? duration,
   }) {
-    if (_zoomAnimationController.isAnimating) {
-      _zoomAnimationController.stop();
+    // Plain scrolling, direct pinches and instantaneous zooms do not need
+    // a ticker. Only the first timed transition creates one for this strip.
+    final animation = _zoomAnimationController ??=
+        _createZoomAnimationController();
+    if (animation.isAnimating) {
+      animation.stop();
     }
     _animStartScale = _scale;
     _animTargetScale = targetScale;
     _animStartOffset = _offset;
     _animTargetOffset = targetOffset;
-    _zoomAnimationController.duration =
+    animation.duration =
         duration ??
         mangaReaderDoubleTapAnimationDuration(
           widget.settings.doubleTapAnimationSpeed,
         );
-    _zoomAnimationController.forward(from: 0);
+    animation.forward(from: 0);
   }
 
   void _animateZoomToFocalPoint(double targetScale, Offset focalPoint) {
@@ -175,8 +180,8 @@ class _MangaContinuousZoomSurfaceState
   }
 
   void _handleScaleStart(ScaleStartDetails details) {
-    if (_zoomAnimationController.isAnimating) {
-      _zoomAnimationController.stop();
+    if (_zoomAnimationController?.isAnimating == true) {
+      _zoomAnimationController!.stop();
     }
     _baseScale = _scale;
     _baseOffset = _offset;
@@ -187,7 +192,7 @@ class _MangaContinuousZoomSurfaceState
   }
 
   void _handleScaleUpdate(ScaleUpdateDetails details) {
-    if (_zoomAnimationController.isAnimating) return;
+    if (_zoomAnimationController?.isAnimating == true) return;
     if (_scale <= 1.01 &&
         details.pointerCount <= 1 &&
         !_isQuickScaling) {
@@ -297,6 +302,12 @@ class _MangaContinuousZoomSurfaceState
     final target = (position.pixels + delta * 0.1)
         .clamp(position.minScrollExtent, position.maxScrollExtent)
         .toDouble();
+    // A drag held against the chapter boundary can report many identical
+    // clamped targets. Keep jumpTo's cancellation behavior for a moving
+    // scroll position, but do not churn its activity while already idle.
+    if (target == position.pixels && !position.isScrollingNotifier.value) {
+      return;
+    }
     widget.scrollController.jumpTo(target);
   }
 
@@ -351,7 +362,7 @@ class _MangaContinuousZoomSurfaceState
       return;
     }
     if (!widget.settings.webtoonDoubleTapZoomEnabled || !mounted) return;
-    if (_zoomAnimationController.isAnimating) return;
+    if (_zoomAnimationController?.isAnimating == true) return;
     _isQuickScaling = false;
     _animateZoomToFocalPoint(
       _scale <= 1.05 ? 2.5 : 1.0,

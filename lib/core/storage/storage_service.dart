@@ -2345,15 +2345,10 @@ class StorageService {
   }
 
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async {
-    final rows = await _downloadMetadata('hive.all', []) as Map;
-    final result = <String, Map<String, dynamic>>{};
-    for (final key in rows.keys) {
-      if (key is! String) continue;
-      final raw = rows[key];
-      if (raw is! Map) continue;
-      result[key] = Map<String, dynamic>.from(raw);
-    }
-    return result;
+    // The isolate message already owns a detached typed map, including its
+    // nested values. Do not copy every row a second time on the UI isolate.
+    return await _downloadMetadata('hive.metadataRows', [])
+        as Map<String, Map<String, dynamic>>;
   }
 
   Future<void> removeDownloadMetadata(String taskId) async {

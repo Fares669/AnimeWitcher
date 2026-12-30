@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -46,6 +47,80 @@ void main() {
     expect(reopened.get('old'), isNull);
     expect(reopened.get('keep'), {'id': 'keep'});
     await reopened.close();
+  });
+
+  test('typed metadata projection transfers accepted detached rows only', () async {
+    const boxName = StorageService.kDownloadMetadataBox;
+    const validCount = 40;
+    const ignoredCount = 30;
+    Hive.init(root.path);
+    final seed = await Hive.openBox<dynamic>(boxName);
+    await seed.putAll(<dynamic, dynamic>{
+      // The old projection skips non-string outer keys even if the value
+      // itself cannot be cast to a string-keyed row.
+      for (var i = 0; i < ignoredCount; i++) i: <dynamic, dynamic>{
+        1: 'never convert this ignored row',
+        'payload': List<int>.filled(64, i),
+      },
+      for (var i = 0; i < ignoredCount; i++) 'scalar-$i': 'not a map',
+      for (var i = 0; i < validCount; i++) 'valid-$i': <String, dynamic>{
+        'item': {'title': 'Fixture $i', 'url': 'https://fixture.invalid/$i'},
+        'timestamp': i,
+        'taskSnapshot': {'parts': [i, i + 1]},
+      },
+    });
+    await seed.close();
+
+    final raw = await worker.run('hive.all', [boxName]) as Map<dynamic, dynamic>;
+    final expected = <String, Map<String, dynamic>>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      final value = entry.value;
+      if (key is String && value is Map) {
+        expected[key] = Map<String, dynamic>.from(value);
+      }
+    }
+    final transferred = await worker.run('hive.metadataRows', [boxName]);
+    expect(transferred, isA<Map<String, Map<String, dynamic>>>());
+    final typed = transferred as Map<String, Map<String, dynamic>>;
+    expect(raw, hasLength(validCount + ignoredCount * 2));
+    expect(typed, hasLength(validCount));
+    expect(typed.keys, orderedEquals(expected.keys));
+    expect(typed, expected);
+
+    final storage = StorageService(downloadPersistenceWorker: worker);
+    final snapshot = await storage.getAllDownloadMetadata();
+    expect(snapshot.keys, orderedEquals(expected.keys));
+    expect(snapshot, expected);
+    // Caller still receives writable detached rows; neither top-level nor
+    // nested edits can change what the persistence isolate owns.
+    (snapshot['valid-0']!['item'] as Map<dynamic, dynamic>)['title'] = 'caller edit';
+    snapshot['valid-0']!['timestamp'] = -1;
+    snapshot.remove('valid-1');
+    expect(await storage.getAllDownloadMetadata(), expected);
+
+    await worker.run('hive.patch', [boxName, 'valid-0', {'timestamp': 999}]);
+    final revised = Map<String, Map<String, dynamic>>.of(expected)
+      ..['valid-0'] = (Map<String, dynamic>.of(expected['valid-0']!)
+        ..['timestamp'] = 999);
+    expect(await storage.getAllDownloadMetadata(), revised);
+    // A string-keyed row containing a non-string field is an error exactly
+    // as before, not an ignored row or partially successful snapshot.
+    await worker.run('hive.put', [boxName, 'bad-row', <dynamic, dynamic>{
+      7: 'bad inner field',
+      'item': {'title': 'broken'},
+    }]);
+    await expectLater(storage.getAllDownloadMetadata(), throwsA(isA<TypeError>()));
+    expect(await worker.run('hive.get', [boxName, 'valid-0']), revised['valid-0']);
+    await worker.run('hive.delete', [boxName, 'bad-row']);
+    expect(await storage.getAllDownloadMetadata(), revised);
+
+    await worker.close();
+    worker = DownloadPersistenceWorker.forDirectory(root.path);
+    final reopened = StorageService(downloadPersistenceWorker: worker);
+    final persisted = await reopened.getAllDownloadMetadata();
+    expect(persisted.keys, orderedEquals(revised.keys));
+    expect(persisted, revised);
   });
 
   test('serializes concurrent mutations and preserves compaction', () async {

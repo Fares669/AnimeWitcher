@@ -2822,6 +2822,144 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );
 
+  for (final (label, platform, physicalSize, initialVertical, plain) in [
+    ('desktop row', TargetPlatform.windows, const Size(2560, 1440), false, false),
+    ('handset landscape', TargetPlatform.android, const Size(1688, 780), false, true),
+    ('wide Android rail', TargetPlatform.android, const Size(3200, 1800), true, false),
+  ]) {
+    testWidgets('$label keeps episode artwork through watch updates and rebinds real inputs', (tester) async {
+      tester.view.physicalSize = physicalSize;
+      tester.view.devicePixelRatio = 2;
+      final originalQuality = highQualityArtwork.value;
+      highQualityArtwork.value = true;
+      addTearDown(tester.view.reset);
+      addTearDown(() {
+        highQualityArtwork.value = originalQuality;
+        imageCache..clear()..clearLiveImages();
+      });
+      const url = 'https://example.test/episode-wide-stability.jpg';
+      const replacement = 'https://example.test/episode-wide-replacement.jpg';
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(const Color(0xff526c86), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(96, 54);
+      picture.dispose();
+      // Exact width buckets for both orientations, DPRs, and quality modes.
+      for (final source in [url, replacement]) {
+        for (var width = 160; width <= 1024; width += 32) {
+          final key = await ResizeImage.resizeIfNeeded(width, null, CachedNetworkImageProvider(source)).obtainKey(ImageConfiguration.empty);
+          imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(SynchronousFuture(ImageInfo(image: image.clone()))));
+        }
+      }
+      image.dispose();
+      final episode = Episode(name: 'Episode 1', url: 'episode://wide-stable', episode: 1, posterUrl: url);
+      final item = MultimediaItem(title: 'Episode art fixture', url: 'https://example.test/episode-wide-title', posterUrl: '', episodes: [episode]);
+      final provider = detailsControllerProvider(item.url);
+      final container = ProviderContainer(overrides: [
+        storageServiceProvider.overrideWithValue(_Storage()),
+        downloadsProvider.overrideWith(_EmptyDownloads.new),
+        logicalDownloadStoreV2Provider.overrideWithValue(InMemoryLogicalDownloadStoreV2()),
+        provider.overrideWith(() => _ReadyDetailsController(item)),
+      ]);
+      addTearDown(container.dispose);
+      final visual = ValueNotifier((episode: episode, vertical: initialVertical, placeholder: const Color(0xff344456)));
+      addTearDown(visual.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(container: container, child: MaterialApp(
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: Center(child: ValueListenableBuilder<({Episode episode, bool vertical, Color placeholder})>(
+          valueListenable: visual,
+          builder: (context, state, _) => Theme(
+            data: Theme.of(context).copyWith(colorScheme: Theme.of(context).colorScheme.copyWith(surfaceContainerHighest: state.placeholder)),
+            child: EpisodeCard(episode: state.episode, parentItem: item, width: 360, plain: plain, vertical: state.vertical),
+          ),
+        ))),
+      )));
+      await tester.pumpAndSettle();
+      final art = find.byType(CachedNetworkImage);
+      final raw = find.descendant(of: find.byType(EpisodeCard), matching: find.byType(RawImage)).first;
+      CachedNetworkImage current() => tester.widget<CachedNetworkImage>(art);
+      int? actualBudget() => artworkDisplayDecodeWidth(
+        paintedWidth: tester.getSize(raw).width,
+        devicePixelRatio: tester.view.devicePixelRatio,
+        highQuality: highQualityArtwork.value,
+        sizeHighQualityToDisplay: true,
+        bucketStandardDecode: true,
+      );
+      final original = current();
+      final originalSize = tester.getSize(raw);
+      expect(original.memCacheWidth, actualBudget());
+      expect(original.fit, BoxFit.cover);
+      var parentBuilds = 0;
+      final oldRebuildHook = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        if (element.widget is EpisodeCard) parentBuilds++;
+        oldRebuildHook?.call(element, builtOnce);
+      };
+      try {
+        for (var i = 0; i < 8; i++) {
+          container.read(episodeWatchRevisionProvider.notifier).bump();
+          await tester.pumpAndSettle();
+          expect(current(), same(original));
+          expect(tester.getSize(raw), originalSize);
+        }
+        expect(parentBuilds, greaterThanOrEqualTo(8));
+      } finally {
+        debugOnRebuildDirtyWidget = oldRebuildHook;
+      }
+      final bodyFocus = tester.widget<Focus>(find.descendant(
+        of: find.byType(EpisodeCard),
+        matching: find.byWidgetPredicate((w) => w is Focus && w.focusNode?.debugLabel == 'ep_body'),
+      )).focusNode!;
+      bodyFocus.requestFocus();
+      await tester.pumpAndSettle();
+      expect(bodyFocus.hasFocus, isTrue);
+      expect(current().memCacheWidth, actualBudget());
+      bodyFocus.unfocus();
+      await tester.pumpAndSettle();
+      // Selection changes border/focus geometry. Real constraints still own sizing.
+      container.read(provider.notifier).toggleEpisodeSelection(episode);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
+      expect(current().memCacheWidth, actualBudget());
+      container.read(provider.notifier).toggleEpisodeSelection(episode);
+      await tester.pumpAndSettle();
+      final highWidth = current().memCacheWidth!;
+      highQualityArtwork.value = false;
+      await tester.pumpAndSettle();
+      expect(current().memCacheWidth, actualBudget());
+      expect(current().memCacheWidth, lessThan(highWidth));
+      final standardWidth = current().memCacheWidth!;
+      tester.view.devicePixelRatio = 1.5;
+      await tester.pumpAndSettle();
+      expect(current().memCacheWidth, actualBudget());
+      expect(current().memCacheWidth, lessThan(standardWidth));
+      final previous = current();
+      final renewed = episode.copyWith(posterUrl: replacement);
+      visual.value = (episode: renewed, vertical: initialVertical, placeholder: visual.value.placeholder);
+      await tester.pumpAndSettle();
+      expect(current().imageUrl, replacement);
+      expect(current(), isNot(same(previous)));
+      expect(current().memCacheWidth, actualBudget());
+      const newColor = Color(0xff745566);
+      final oldThemeImage = current();
+      visual.value = (episode: renewed, vertical: initialVertical, placeholder: newColor);
+      await tester.pumpAndSettle();
+      expect(current(), isNot(same(oldThemeImage)));
+      expect((current().placeholder!(tester.element(art), replacement) as ColoredBox).color, newColor);
+      final beforeLayoutWidth = tester.getSize(raw).width;
+      visual.value = (episode: renewed, vertical: !initialVertical, placeholder: newColor);
+      await tester.pumpAndSettle();
+      expect(current().imageUrl, replacement);
+      expect(current().memCacheWidth, actualBudget());
+      expect(tester.getSize(raw).width, isNot(beforeLayoutWidth));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 11));
+    }, variant: TargetPlatformVariant.only(platform));
+  }
+
   for (final wide in [false, true]) {
     testWidgets(
       'Details episode projection preserves selection, search and filters on '

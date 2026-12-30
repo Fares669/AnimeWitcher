@@ -209,6 +209,18 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
         return box.get(args[1]);
       case 'hive.all':
         return box.toMap();
+      case 'hive.metadataRows':
+        // Keep the legacy download metadata projection on its owning isolate.
+        // Preserve the existing Hive map order and transfer only accepted
+        // typed rows, without a second conversion on the caller's isolate.
+        final projectedRows = <String, Map<String, dynamic>>{};
+        for (final entry in box.toMap().entries) {
+          final rowKey = entry.key;
+          final rawRow = entry.value;
+          if (rowKey is! String || rawRow is! Map) continue;
+          projectedRows[rowKey] = Map<String, dynamic>.from(rawRow);
+        }
+        return projectedRows;
       case 'hive.logicalRecords':
         // Decode the fresh snapshot on the isolate that owns the box. Only
         // the typed records cross the port: the box keys and raw Hive maps
