@@ -177,6 +177,21 @@ class ShimmerSweep extends SingleChildRenderObjectWidget {
 class _ShimmerClock with WidgetsBindingObserver {
   static final instance = _ShimmerClock();
   static const _periodMicros = 1500 * 1000;
+  static const _gradientLimit = 8;
+  static const _stops = <double>[0, .5, 1];
+  final _gradients = <(Offset, Offset, Color, Color, Color), ui.Gradient>{};
+
+  // Gradients are immutable. Only identical local endpoints, all three
+  // colors and the fixed shared stops can share this frame's shader.
+  ui.Gradient gradient(Offset start, Offset end, List<Color> colors) {
+    final key = (start, end, colors[0], colors[1], colors[2]);
+    final cached = _gradients[key];
+    if (cached != null) return cached;
+    final created = ui.Gradient.linear(start, end, colors, _stops);
+    if (_gradients.length < _gradientLimit) _gradients[key] = created;
+    return created;
+  }
+
 
   final _visible = <_RenderShimmerSweep>{};
   final _scrollWakes = <ScrollPosition, _ShimmerScrollWake>{};
@@ -211,6 +226,7 @@ class _ShimmerClock with WidgetsBindingObserver {
     if (!hasVisible || !canAnimate) {
       _ticker?.dispose();
       _ticker = null;
+      _gradients.clear();
       phase = 0;
       return;
     }
@@ -219,6 +235,7 @@ class _ShimmerClock with WidgetsBindingObserver {
   }
 
   void _tick(Duration elapsed) {
+    _gradients.clear();
     phase = (elapsed.inMicroseconds % _periodMicros) / _periodMicros;
     _visible.removeWhere((source) {
       // Offstage and retained sliver children don't necessarily get another
@@ -325,7 +342,6 @@ class _RenderShimmerSweep extends RenderProxyBox {
   // Scratch data is used synchronously, before any child painting.
   static final _path = <RenderObject>[];
   static final _transform = Matrix4.identity();
-  static const _stops = <double>[0, .5, 1];
   static final _clock = _ShimmerClock.instance;
 
   ShimmerSweep _spec;
@@ -540,7 +556,7 @@ class _RenderShimmerSweep extends RenderProxyBox {
     if (_useMask) {
       final layer = _mask.layer ??= ShaderMaskLayer();
       layer
-        ..shader = ui.Gradient.linear(start, end, _colors, _stops)
+        ..shader = _clock.gradient(start, end, _colors)
         ..maskRect = offset & size
         ..blendMode = BlendMode.srcIn;
       context.pushLayer(layer, super.paint, offset);
@@ -551,7 +567,7 @@ class _RenderShimmerSweep extends RenderProxyBox {
     final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
-    _paint.shader = ui.Gradient.linear(start, end, _colors, _stops);
+    _paint.shader = _clock.gradient(start, end, _colors);
     final rect = Offset.zero & size;
     if (shape.preferPaintInterior) {
       shape.paintInterior(

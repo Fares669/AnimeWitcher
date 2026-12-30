@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 final class _ReadAudit extends IOOverrides {
   int existsCalls = 0;
   int loaded = 0;
+  int loadedBytes = 0;
   @override
   File createFile(String path) {
     final real = super.createFile(path);
@@ -29,9 +31,11 @@ class _AuditedFile implements File {
   }
 
   @override
-  Future<Uint8List> readAsBytes() {
+  Future<Uint8List> readAsBytes() async {
     audit.loaded++;
-    return real.readAsBytes();
+    final bytes = await real.readAsBytes();
+    audit.loadedBytes += bytes.length;
+    return bytes;
   }
 
   @override
@@ -187,6 +191,127 @@ void main() {
       await file.writeAsBytes(original);
       expect((await cache.get(chapter.mangaId, chapter))?.single.index, 0);
     }, audit);
+  });
+
+  test('large chapter cache hits read the encoded manifest on the worker', () async {
+    const stock = bool.fromEnvironment('CYCLE19_READER_CACHE_BASELINE');
+    final folder = await Directory.systemTemp.createTemp('reader-worker-io-');
+    final writer = MangaReaderPageCache(cacheDirectory: folder);
+    final reader = MangaReaderPageCache(cacheDirectory: folder);
+    final other = MangaReaderPageCache(cacheDirectory: folder);
+    addTearDown(() async {
+      await Future.wait([
+        writer.waitForMaintenance(),
+        reader.waitForMaintenance(),
+        other.waitForMaintenance(),
+      ]);
+      await folder.delete(recursive: true);
+    });
+    const chapter = MangaChapter(
+      id: 'worker-large',
+      mangaId: 'fixture',
+      url: 'fixture:reader:worker',
+      name: 'Reader chapter',
+    );
+    final pages = [
+      for (var index = 0; index < 130; index++)
+        MangaPage(
+          index: index,
+          imageUrl: 'https://reader.test/雪/$index',
+          headers: {
+            'Referer': chapter.url,
+            'x-fixture': '${'雪📚' * 450}-$index',
+          },
+        ),
+    ];
+    String digest(List<MangaPage> value) => sha256.convert(utf8.encode(jsonEncode([
+      for (final page in value)
+        {'index': page.index, 'imageUrl': page.imageUrl, 'headers': page.headers},
+    ]))).toString();
+    final originalHash = digest(pages);
+    Future<void> expectCurrent(MangaReaderPageCache cache, String hash) async {
+      final actual = await cache.get(chapter.mangaId, chapter);
+      expect(actual, isNotNull);
+      final loaded = actual!;
+      expect(digest(loaded), hash);
+      expect(() => loaded.clear(), throwsUnsupportedError);
+    }
+
+    await writer.put(chapter.mangaId, chapter, pages);
+    await writer.waitForMaintenance();
+    final file = await folder.list().single as File;
+    final largeBytes = await file.length();
+    expect(largeBytes, greaterThanOrEqualTo(256 * 1024));
+    final writerAudit = _ReadAudit();
+    await IOOverrides.runWithIOOverrides(() async {
+      for (var i = 0; i < 4; i++) {
+        await expectCurrent(writer, originalHash);
+      }
+    }, writerAudit);
+    expect(writerAudit.loaded, stock ? 4 : 0);
+    expect(writerAudit.loadedBytes, stock ? 4 * largeBytes : 0);
+
+    final readerAudit = _ReadAudit();
+    await IOOverrides.runWithIOOverrides(() async {
+      for (var i = 0; i < 4; i++) {
+        await expectCurrent(reader, originalHash);
+      }
+    }, readerAudit);
+    expect(readerAudit.loaded, stock ? 4 : 1);
+    expect(readerAudit.loadedBytes, (stock ? 4 : 1) * largeBytes);
+    // ignore: avoid_print
+    print('reader_worker_io manifest=$largeBytes '
+        'writer_reads=${writerAudit.loaded} writer_bytes=${writerAudit.loadedBytes} '
+        'reader_reads=${readerAudit.loaded} reader_bytes=${readerAudit.loadedBytes} '
+        'pages_sha256=$originalHash');
+
+    final replacements = [
+      for (final page in pages)
+        MangaPage(index: page.index, imageUrl: '${page.imageUrl}?rev=2',
+            headers: page.headers),
+    ];
+    final replacementHash = digest(replacements);
+    final publishing = other.put(chapter.mangaId, chapter, replacements);
+    final overlapping = await Future.wait([
+      for (var i = 0; i < 4; i++) reader.get(chapter.mangaId, chapter),
+    ]);
+    await publishing;
+    for (final actual in overlapping) {
+      expect(actual, isNotNull);
+      expect(digest(actual!), anyOf(originalHash, replacementHash));
+    }
+    await expectCurrent(reader, replacementHash);
+
+    const small = [MangaPage(index: 7, imageUrl: 'fixture:new-small')];
+    final smallHash = digest(small);
+    await other.put(chapter.mangaId, chapter, small);
+    final smallBytes = await file.length();
+    expect(smallBytes, lessThan(256 * 1024));
+    final smallAudit = _ReadAudit();
+    await IOOverrides.runWithIOOverrides(() async {
+      await expectCurrent(reader, smallHash);
+      await expectCurrent(reader, smallHash);
+    }, smallAudit);
+    expect(smallAudit.loaded, stock ? 2 : 1);
+    expect(smallAudit.loadedBytes, (stock ? 2 : 1) * smallBytes);
+
+    await other.put(chapter.mangaId, chapter, pages);
+    await expectCurrent(reader, originalHash);
+    await expectCurrent(reader, originalHash);
+    final valid = await file.readAsBytes();
+    await file.writeAsBytes([...valid, 0xff]);
+    expect(await reader.get(chapter.mangaId, chapter), isNull);
+    await file.writeAsBytes(valid);
+    await expectCurrent(reader, originalHash);
+    final expired = jsonDecode(utf8.decode(valid)) as Map<String, dynamic>;
+    expired['timestamp'] = DateTime.now()
+        .subtract(const Duration(minutes: 6)).millisecondsSinceEpoch;
+    await file.writeAsString(jsonEncode(expired));
+    expect(await reader.get(chapter.mangaId, chapter), isNull);
+    await file.delete();
+    expect(await reader.get(chapter.mangaId, chapter), isNull);
+    await other.put(chapter.mangaId, chapter, small);
+    await expectCurrent(reader, smallHash);
   });
 
   test(

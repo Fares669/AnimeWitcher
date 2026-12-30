@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
@@ -990,6 +991,26 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
   }
 
+  int _debugLivewireClonedElements = 0;
+
+  @visibleForTesting
+  int get debugLivewireClonedElements => _debugLivewireClonedElements;
+
+  static Set<Element> _searchElementIdentities(Iterable<Element> roots) {
+    final elements = Set<Element>.identity();
+    for (final root in roots) {
+      elements.add(root);
+      elements.addAll(root.querySelectorAll('*'));
+    }
+    return elements;
+  }
+
+  void _recordSearchFragmentCopies(Set<Element> original, Element container) {
+    for (final element in container.querySelectorAll('*')) {
+      if (!original.contains(element)) _debugLivewireClonedElements++;
+    }
+  }
+
   Future<List<MultimediaItem>?> _livewireSearch(
     String query, {
     CancelToken? cancelToken,
@@ -1122,22 +1143,27 @@ class Anime3rbProvider extends AnimeWitcherProvider {
         return const <MultimediaItem>[];
       }
       final fragmentDoc = html.parseFragment(htmlFragment);
-      final simpleCards = _parseSimpleTitleCards(fragmentDoc.children, _origin);
+      Set<Element>? originalElements;
+      assert(() {
+        originalElements = _searchElementIdentities(fragmentDoc.children);
+        return true;
+      }());
+      // The parsed fragment has no other consumer. Transfer its top-level
+      // nodes once, retaining descendants, attributes, and original order.
+      final wrapper = Element.tag('div')
+        ..nodes.addAll(fragmentDoc.nodes.toList(growable: false));
+      assert(() {
+        _recordSearchFragmentCopies(originalElements!, wrapper);
+        return true;
+      }());
+      final simpleCards = _parseSimpleTitleCards(wrapper, _origin);
       if (simpleCards.isNotEmpty) return simpleCards;
-      final wrapper = Element.tag('div')..nodes.addAll(fragmentDoc.nodes);
       return _parseTitleCards(wrapper, _origin);
     }
     return null;
   }
 
-  static List<MultimediaItem> _parseSimpleTitleCards(
-    List<Element> roots,
-    Uri base,
-  ) {
-    final container = Element.tag('div');
-    for (final root in roots) {
-      container.append(root.clone(true));
-    }
+  static List<MultimediaItem> _parseSimpleTitleCards(Element container, Uri base) {
     final items = <String, MultimediaItem>{};
     for (final anchor in container.querySelectorAll('a.simple-title-card[href]')) {
       final link = _reference(anchor.attributes['href'], base);
