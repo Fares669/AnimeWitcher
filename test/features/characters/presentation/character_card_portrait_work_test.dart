@@ -214,7 +214,20 @@ void main(){
         var ids=_mounted();expect(ids,isNotEmpty);await _wait(t,()=>ids.every((id)=>_raw(id).evaluate().length==1),'$tag page$page old photos');await t.pump(const Duration(milliseconds:1100));await t.pump();
         final focusId=_mounted(visible:true).first;
         final focus=t.widget<Focus>(find.descendant(of:find.descendant(of:_card(focusId),matching:find.byType(CardsWrapper)),matching:find.byType(Focus)).first).focusNode!;
-        focus.requestFocus();await t.pump();await t.pump(const Duration(milliseconds:400));await t.pump(const Duration(milliseconds:400));await t.pump();expect(scroll.position.isScrollingNotifier.value,isFalse);expect(FocusManager.instance.primaryFocus,same(focus));
+        focus.requestFocus();
+        await t.pump();
+        // Pending-page shimmer is deliberately infinite. Wait bounded frames
+        // for the actual focus reveal/scroll, rather than all tickers.
+        var settleFrames=0, idleFrames=0;
+        for(;settleFrames<180&&idleFrames<2;settleFrames++) {
+          await t.pump(const Duration(milliseconds:16));
+          final settled=settleFrames>=25&&FocusManager.instance.primaryFocus==focus&&!scroll.position.isScrollingNotifier.value;
+          idleFrames=settled?idleFrames+1:0;
+        }
+        debugPrintSynchronously('CHAR_CARD_ART_READY $tag page$page focus reveal frames=$settleFrames idle=$idleFrames pixels=${scroll.position.pixels}');
+        expect(idleFrames,2,reason:'$tag page$page focus reveal must settle');
+        expect(scroll.position.isScrollingNotifier.value,isFalse);
+        expect(FocusManager.instance.primaryFocus,same(focus));
         ids=_mounted();await _wait(t,()=>ids.every((id)=>_raw(id).evaluate().length==1),'$tag page$page focused old photos');
         final before=<int,_Shot>{};
         final cardCounts=Map<Element,int>.identity(),portraitCounts=Map<Element,int>.identity(),octoCounts=Map<Element,int>.identity();
