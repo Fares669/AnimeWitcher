@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:animewitcher/core/account/witanime_account_models.dart';
 import 'package:animewitcher/core/account/witanime_account_service.dart';
@@ -12,9 +14,12 @@ import 'package:animewitcher/core/storage/witanime_library_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../support/memory_storage_service.dart';
 
@@ -118,6 +123,7 @@ class _FakeLibraryBackend implements WitanimeLibraryBackend {
   bool offline = false;
   int? permanentErrorCode;
   Future<LibraryMembership?> Function()? overrideRead;
+  Future<List<WitanimeStoredLibraryEntry>> Function()? overrideLists;
 
   @override
   Future<LibraryMembership?> fetchMembership({
@@ -133,6 +139,7 @@ class _FakeLibraryBackend implements WitanimeLibraryBackend {
     required String sessionCookie,
   }) async {
     if (offline) throw const WitanimeTransientSyncException('offline');
+    if (overrideLists != null) return overrideLists!();
     return List<WitanimeStoredLibraryEntry>.from(remoteLists);
   }
 
@@ -295,6 +302,233 @@ void main() {
     expect(decodes, before + 2);
   });
 
+
+  test('Witanime refresh merges a large reopened pending journal with exact '
+      'membership, order and persisted results', () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-pending-refresh-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    String scope(String owner) => base64Url.encode(utf8.encode(owner));
+    final aKey = 'witanime_lib_v1:${scope('acc-a')}';
+    final pendingKey = 'witanime_pending_v1:${scope('acc-a')}';
+    final bKey = 'witanime_lib_v1:${scope('acc-b')}';
+    String url(int i) => 'https://witanime.site/anime/fixture-$i';
+    MultimediaItem item(int i, {String prefix = 'Local'}) => MultimediaItem(
+      title: '$prefix $i',
+      url: url(i),
+      posterUrl: 'https://example.invalid/poster/$i',
+      provider: WitanimeProvider.id,
+      headers: {'fixture': 'unchanged'},
+      tags: ['sample'],
+    );
+    WitanimeStoredLibraryEntry local(int i) => WitanimeStoredLibraryEntry(
+      item: item(i),
+      category: i == 0
+          ? null
+          : i.isEven ? LibraryCategory.watching : LibraryCategory.completed,
+      confirmedCategory: LibraryCategory.planToWatch,
+      favorite: i % 3 == 0,
+      confirmedFavorite: false,
+      updatedAtMillis: 1000 + i,
+    );
+    WitanimeStoredLibraryEntry remote(int i, {String prefix = 'Remote'}) =>
+        WitanimeStoredLibraryEntry(
+          item: item(i, prefix: prefix),
+          category: i.isEven ? LibraryCategory.completed : LibraryCategory.planToWatch,
+          confirmedCategory: i.isEven ? LibraryCategory.completed : LibraryCategory.planToWatch,
+          favorite: i % 5 == 0,
+          confirmedFavorite: i % 5 == 0,
+          updatedAtMillis: 9000 + i,
+        );
+    Map<String, Object?> pending(int i, String field) => WitanimePendingMutation(
+      workUrl: url(i),
+      item: item(i),
+      field: field,
+      category: field == 'category' && i != 0 ? LibraryCategory.watching : null,
+      favorite: field == 'favorite' ? i.isEven : null,
+      updatedAtMillis: 2000 + i,
+    ).toJson();
+    final localRaw = jsonEncode({
+      for (var i = 0; i < 600; i++) url(i): local(i).toJson(),
+    });
+    final pendingRaw = jsonEncode([
+      for (var i = 0; i < 60; i++) pending(i, 'category'),
+      for (var i = 450; i < 480; i++) pending(i, 'category'),
+      for (var i = 60; i < 120; i++) pending(i, 'favorite'),
+      for (var i = 480; i < 510; i++) pending(i, 'favorite'),
+      for (var i = 0; i < 10; i++) pending(i, 'favorite'),
+      for (var i = 450; i < 460; i++) pending(i, 'favorite'),
+      for (var i = 510; i < 519; i++) pending(i, 'unknown'),
+      // Noncanonical stored URL must NOT become a pending match. Only the
+      // parser's existing whitespace trim is applied, not canonicalization.
+      pending(519, 'category')..['workUrl'] = '${url(519)}/',
+      pending(0, 'category')..['workUrl'] = ' ${url(0)} ',
+      pending(450, 'category'),
+      pending(60, 'favorite'),
+      pending(480, 'favorite'),
+      const {'item': 7}, // ignored by the existing journal parser
+    ]);
+    final otherRaw = jsonEncode({url(0): remote(0, prefix: 'Other').toJson()});
+    const boxName = 'witanime_pending_refresh_fixture';
+    final seed = await Hive.openBox<dynamic>(boxName);
+    await seed.putAll({aKey: localRaw, pendingKey: pendingRaw, bKey: otherRaw});
+    await seed.close();
+    final reopened = await Hive.openBox<dynamic>(boxName);
+    final storage = StorageService()..debugBindSettingsBox(reopened);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _FakeLibraryBackend()
+      ..remoteLists.addAll([
+        for (var i = 0; i < 450; i++) remote(i),
+        for (var i = 600; i < 750; i++) remote(i),
+        remote(42, prefix: 'Last duplicate'),
+      ]);
+    final now = DateTime.utc(2030, 1, 1);
+    final library = WitanimeLibraryService(
+      storage: storage, accountService: account, backend: backend, now: () => now,
+    );
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+
+    // Reference the previous per-row membership scan, including order,
+    // duplicate/unknown journal fields, and local-only pending entries.
+    final pendingRows = (jsonDecode(pendingRaw) as List)
+        .map(WitanimePendingMutation.fromJson).whereType<WitanimePendingMutation>().toList();
+    expect(pendingRows, hasLength(214));
+    final expected = <String, WitanimeStoredLibraryEntry>{
+      for (final entry in (jsonDecode(localRaw) as Map<String, dynamic>).entries)
+        entry.key: WitanimeStoredLibraryEntry.fromJson(entry.value)!,
+    };
+    final fetched = <String, WitanimeStoredLibraryEntry>{
+      for (final entry in backend.remoteLists)
+        WitanimeLibraryService.canonicalWorkUrl(entry.item.url): entry,
+    };
+    expect(fetched, hasLength(600));
+    var referenceChecks = 0;
+    bool hasPending(String key, String field) => pendingRows.any((mutation) {
+      referenceChecks++;
+      return mutation.workUrl == key && mutation.field == field;
+    });
+    for (final entry in fetched.entries) {
+      final old = expected[entry.key];
+      final hasCat = hasPending(entry.key, 'category');
+      final hasFav = hasPending(entry.key, 'favorite');
+      expected[entry.key] = entry.value.copyWith(
+        category: hasCat ? old?.category : entry.value.category,
+        clearCategory: hasCat ? old?.category == null : entry.value.category == null,
+        favorite: hasFav ? (old?.favorite ?? false) : entry.value.favorite,
+        updatedAtMillis: old?.updatedAtMillis ?? now.millisecondsSinceEpoch,
+      );
+    }
+    for (final key in expected.keys.toList()) {
+      if (fetched.containsKey(key)) continue;
+      final hasCat = hasPending(key, 'category');
+      final hasFav = hasPending(key, 'favorite');
+      if (!hasCat && !hasFav) {
+        expected.remove(key);
+      } else {
+        final old = expected[key]!;
+        expected[key] = old.copyWith(
+          clearCategory: !hasCat,
+          clearConfirmedCategory: true,
+          favorite: hasFav ? old.favorite : false,
+          confirmedFavorite: false,
+        );
+      }
+    }
+    expect(referenceChecks, 298300);
+    expect(expected, hasLength(660));
+    final expectedRaw = jsonEncode({
+      for (final entry in expected.entries) entry.key: entry.value.toJson(),
+    });
+    await library.refreshListsFromServer();
+    expect(storage.getString(aKey), expectedRaw);
+    expect(storage.getString(pendingKey), pendingRaw);
+    expect(storage.getString(bKey), otherRaw);
+    expect(library.cachedMembership(url(0))?.category, isNull);
+    expect(library.cachedMembership(url(519)), isNull);
+    expect(library.cachedMembership(url(510)), isNull);
+    expect(library.itemsForCategory(LibraryCategory.watching)
+        .singleWhere((card) => card.url == url(42)).title, 'Last duplicate 42');
+    final held = library.itemsForCategory(LibraryCategory.watching)
+        .singleWhere((card) => card.url == url(450));
+    held.headers!['fixture'] = 'caller edit';
+    held.tags!.clear();
+    final fresh = library.itemsForCategory(LibraryCategory.watching)
+        .singleWhere((card) => card.url == url(450));
+    expect(fresh.headers!['fixture'], 'unchanged');
+    expect(fresh.tags, ['sample']);
+    expect(storage.getString(aKey), expectedRaw);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+    expect(library.itemsForCategory(LibraryCategory.completed).single.title, 'Other 0');
+    expect(library.syncSnapshot().hasPending, isFalse);
+    await reopened.close();
+    final persisted = await Hive.openBox<dynamic>(boxName);
+    expect(persisted.get(aKey), expectedRaw);
+    expect(persisted.get(pendingKey), pendingRaw);
+    expect(persisted.get(bKey), otherRaw);
+    final wireSha = sha256.convert(utf8.encode(jsonEncode([
+      persisted.get(aKey), persisted.get(pendingKey), persisted.get(bKey),
+    ])));
+    debugPrint('WITANIME_REFRESH_PENDING_WIRE local=600 fetched=600 pending=214 '
+        'merged=660 referenceChecks=$referenceChecks wireSha=$wireSha');
+  });
+
+  test('Witanime refresh does not overwrite newer edits or another account', () async {
+    final storage = _LibraryMemoryStorage();
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _FakeLibraryBackend();
+    final library = WitanimeLibraryService(
+      storage: storage, accountService: account, backend: backend,
+      now: () => DateTime.utc(2030, 1, 1),
+    );
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    final item = MultimediaItem(
+      title: 'Fixture', url: 'https://witanime.site/anime/fixture',
+      posterUrl: '', provider: WitanimeProvider.id,
+    );
+    final old = WitanimeStoredLibraryEntry(
+      item: item, category: LibraryCategory.watching,
+      confirmedCategory: LibraryCategory.watching,
+    );
+    String key(String owner) => 'witanime_lib_v1:${base64Url.encode(utf8.encode(owner))}';
+    final original = jsonEncode({item.url: old.toJson()});
+    await storage.setString(key('acc-a'), original);
+    await storage.setString(key('acc-b'), original);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    var gate = Completer<List<WitanimeStoredLibraryEntry>>();
+    backend.overrideLists = () => gate.future;
+    final first = library.refreshListsFromServer();
+    await library.setCategory(item, LibraryCategory.completed);
+    final editedRaw = storage.getString(key('acc-a'));
+    gate.complete([old]);
+    await first;
+    expect(storage.getString(key('acc-a')), editedRaw);
+    expect(library.cachedMembership(item.url)?.category, LibraryCategory.completed);
+
+    gate = Completer<List<WitanimeStoredLibraryEntry>>();
+    final stale = library.refreshListsFromServer();
+    await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+    gate.complete([old.copyWith(category: LibraryCategory.planToWatch)]);
+    await stale;
+    expect(storage.getString(key('acc-a')), editedRaw);
+    expect(storage.getString(key('acc-b')), original);
+    expect(library.cachedMembership(item.url)?.category, LibraryCategory.watching);
+  });
 
   test('Witanime profile HTML parser extracts counters and falls back to memory when storage fails', () async {
     const profileHtml = '''

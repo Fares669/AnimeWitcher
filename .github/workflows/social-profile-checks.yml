@@ -548,6 +548,72 @@ jobs:
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=LOGICAL_RECORD_MATERIALIZATION_TRACE=true test/core/services/download_v2/logical_snapshot_materialization_test.dart --reporter expanded
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/local_proxy_security_test.dart --plain-name 'typed binary playlist body preserves bytes' --reporter expanded | tee "$RUNNER_TEMP/c29-proxy-candidate.log"
           test "$(grep -c '^C29_PROXY_BODY typed 1048576$' "$RUNNER_TEMP/c29-proxy-candidate.log")" = 1
+      - name: Verify bounded Cycle 30 performance fixtures
+        id: cycle30_gate
+        if: contains(github.event.head_commit.message, '[cycle30-gate]')
+        timeout-minutes: 18
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_episode_route_prefix_work_test.dart test/core/extensions/providers/animewitcher_episode_catalog_projection_test.dart test/core/extensions/providers/animewitcher_episode_title_decode_test.dart test/core/extensions/providers/animewitcher_anizip_episode_artwork_test.dart test/core/extensions/providers/animewitcher_episode_intro_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/library/presentation/custom_list_picker_row_work_test.dart test/features/library/presentation/custom_list_add_picker_test.dart test/features/library/presentation/custom_list_picker_native_copy_test.dart test/features/library/presentation/custom_lists_screen_test.dart test/features/library/presentation/custom_list_membership_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player/presentation/subtitle_appearance_preview_test.dart test/features/player/subtitle_dpad_dependency_test.dart test/features/player/presentation/player_subtitle_overlay_test.dart test/features/player/presentation/player_subtitle_lifecycle_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_reader_gestures_test.dart --plain-name 'vertical continuous native artwork does not rebuild on repeated reader chrome toggles' --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/witanime_account_and_library_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Measure actual Witanime pending membership work
+        id: cycle30_witness
+        if: contains(github.event.head_commit.message, '[cycle30-gate]')
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          store=lib/core/storage/witanime_library_service.dart
+          cp "$store" "$RUNNER_TEMP/c30-witanime.dart"
+          trap 'cp "$RUNNER_TEMP/c30-witanime.dart" "$store"' EXIT
+          python3 - candidate <<'PYPROBE'
+          from pathlib import Path
+          import sys
+          stock=sys.argv[1]=='stock'
+          p=Path('lib/core/storage/witanime_library_service.dart')
+          s=p.read_text()
+          start=s.index('  Future<void> refreshListsFromServer() async {')
+          end=s.index('  Future<void> retryPendingSync(',start)
+          part=s[start:end]
+          def replace(a,b,n=1):
+           global part
+           assert part.count(a)==n,(part.count(a),a)
+           part=part.replace(a,b)
+          if stock:
+           a='    final pending = _readPending(accountId);'
+           replace(a,a+'''
+              var predicateRows = 0;
+              var membershipChecks = 0;
+              bool tracePending(String key, String field) {
+                membershipChecks++;
+                return pending.any((m) {
+                  predicateRows++;
+                  return m.workUrl == key && m.field == field;
+                });
+              }''')
+           for field in ('category','favorite'):
+            replace("pending.any(\n        (m) => m.workUrl == key && m.field == '"+field+"',\n      )","tracePending(key, '"+field+"')",2)
+           trace="stock=true pending=${pending.length} fetched=${fetchedByUrl.length} merged=${entries.length} predicateRows=$predicateRows indexRows=0 membershipChecks=$membershipChecks"
+          else:
+           a='    for (final mutation in pending) {'
+           replace(a,'''    var indexRows = 0;
+              var membershipChecks = 0;
+              bool traceContains(Set<String> values, String key) {
+                membershipChecks++;
+                return values.contains(key);
+              }
+          '''+a+'\n      indexRows++;')
+           for collection in ('pendingCategories','pendingFavorites'):
+            replace(collection+'.contains(key)','traceContains('+collection+', key)',2)
+           trace="stock=false pending=${pending.length} fetched=${fetchedByUrl.length} merged=${entries.length} predicateRows=0 indexRows=$indexRows membershipChecks=$membershipChecks"
+          replace('    notifyListeners();',"    debugPrint('WITANIME_REFRESH_PENDING_TRACE "+trace+"');\n    notifyListeners();")
+          p.write_text(s[:start]+part+s[end:])
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/witanime_account_and_library_test.dart --reporter expanded | tee "$RUNNER_TEMP/c30-witanime-candidate.log"
+          test "$(grep -c '^WITANIME_REFRESH_PENDING_TRACE stock=false pending=214 fetched=600 merged=660 predicateRows=0 indexRows=214 membershipChecks=1500$' "$RUNNER_TEMP/c30-witanime-candidate.log")" = 1
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -559,7 +625,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -580,14 +646,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -2681,3 +2747,125 @@ jobs:
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=LOGICAL_RECORD_MATERIALIZATION_TRACE=true --dart-define=LOGICAL_RECORD_MATERIALIZATION_STOCK=true test/core/services/download_v2/logical_snapshot_materialization_test.dart --reporter expanded
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/local_proxy_security_test.dart --plain-name 'typed binary playlist body preserves bytes' --reporter expanded | tee "$RUNNER_TEMP/c29-proxy-stock.log"
           test "$(grep -c '^C29_PROXY_BODY generic 1048576$' "$RUNNER_TEMP/c29-proxy-stock.log")" = 1
+
+
+  cycle30-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle30-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 3df9aa8886d88ae4c6e4eeda5c65d46a4e9e3ffd
+          persist-credentials: false
+      - name: Copy paired Cycle 30 fixtures and instrument original code
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/extensions/providers/animewitcher_episode_route_prefix_work_test.dart test/features/library/presentation/custom_list_picker_row_work_test.dart test/features/player/presentation/subtitle_appearance_preview_test.dart test/features/manga/reader/manga_reader_gestures_test.dart test/core/account/witanime_account_and_library_test.dart; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p=Path('lib/core/extensions/providers/animewitcher_native_provider.dart')
+          s=p.read_text()
+          a='  @override\n  Future<List<Episode>> getEpisodes(String url)'
+          assert s.count(a)==1
+          s=s.replace(a,'''  int _debugEpisodeAnimeIdEncodes = 0;
+            @visibleForTesting
+            int get debugEpisodeAnimeIdEncodes => _debugEpisodeAnimeIdEncodes;
+            String _episodeUrlPrefix(String animeId) {
+              assert(() { _debugEpisodeAnimeIdEncodes++; return true; }());
+              return '${safeEncodeUriComponent(animeId)}|';
+            }
+
+          '''+a)
+          a="'${safeEncodeUriComponent(route.animeId)}|${safeEncodeUriComponent(record.id)}'"
+          b="'${_episodeUrlPrefix(route.animeId)}${safeEncodeUriComponent(record.id)}'"
+          assert s.count(a)==1
+          s=s.replace(a,b)
+          a="safeEncodeUriComponent(route.animeId) +\n                '|' +\n                safeEncodeUriComponent(record.id)"
+          assert s.count(a)==2
+          p.write_text(s.replace(a,b))
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original episode route encoding
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_EPISODE_ROUTE_PREFIX_STOCK=true test/core/extensions/providers/animewitcher_episode_route_prefix_work_test.dart --reporter expanded
+      - name: Measure original custom-list row builds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CUSTOM_PICKER_ROW_WORK_BASELINE=true test/features/library/presentation/custom_list_picker_row_work_test.dart --reporter expanded
+      - name: Measure original subtitle form updates
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CYCLE30_SUBTITLE_FORM_BASELINE=true test/features/player/presentation/subtitle_appearance_preview_test.dart --reporter expanded
+      - name: Measure original vertical reader artwork work
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_VERTICAL_READER_ART_MEMO=true test/features/manga/reader/manga_reader_gestures_test.dart --plain-name 'vertical continuous native artwork does not rebuild on repeated reader chrome toggles' --reporter expanded
+      - name: Measure original Witanime pending membership work
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          store=lib/core/storage/witanime_library_service.dart
+          cp "$store" "$RUNNER_TEMP/c30-witanime.dart"
+          trap 'cp "$RUNNER_TEMP/c30-witanime.dart" "$store"' EXIT
+          python3 - stock <<'PYPROBE'
+          from pathlib import Path
+          import sys
+          stock=sys.argv[1]=='stock'
+          p=Path('lib/core/storage/witanime_library_service.dart')
+          s=p.read_text()
+          start=s.index('  Future<void> refreshListsFromServer() async {')
+          end=s.index('  Future<void> retryPendingSync(',start)
+          part=s[start:end]
+          def replace(a,b,n=1):
+           global part
+           assert part.count(a)==n,(part.count(a),a)
+           part=part.replace(a,b)
+          if stock:
+           a='    final pending = _readPending(accountId);'
+           replace(a,a+'''
+              var predicateRows = 0;
+              var membershipChecks = 0;
+              bool tracePending(String key, String field) {
+                membershipChecks++;
+                return pending.any((m) {
+                  predicateRows++;
+                  return m.workUrl == key && m.field == field;
+                });
+              }''')
+           for field in ('category','favorite'):
+            replace("pending.any(\n        (m) => m.workUrl == key && m.field == '"+field+"',\n      )","tracePending(key, '"+field+"')",2)
+           trace="stock=true pending=${pending.length} fetched=${fetchedByUrl.length} merged=${entries.length} predicateRows=$predicateRows indexRows=0 membershipChecks=$membershipChecks"
+          else:
+           a='    for (final mutation in pending) {'
+           replace(a,'''    var indexRows = 0;
+              var membershipChecks = 0;
+              bool traceContains(Set<String> values, String key) {
+                membershipChecks++;
+                return values.contains(key);
+              }
+          '''+a+'\n      indexRows++;')
+           for collection in ('pendingCategories','pendingFavorites'):
+            replace(collection+'.contains(key)','traceContains('+collection+', key)',2)
+           trace="stock=false pending=${pending.length} fetched=${fetchedByUrl.length} merged=${entries.length} predicateRows=0 indexRows=$indexRows membershipChecks=$membershipChecks"
+          replace('    notifyListeners();',"    debugPrint('WITANIME_REFRESH_PENDING_TRACE "+trace+"');\n    notifyListeners();")
+          p.write_text(s[:start]+part+s[end:])
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/witanime_account_and_library_test.dart --reporter expanded | tee "$RUNNER_TEMP/c30-witanime-stock.log"
+          test "$(grep -c '^WITANIME_REFRESH_PENDING_TRACE stock=true pending=214 fetched=600 merged=660 predicateRows=298300 indexRows=0 membershipChecks=1500$' "$RUNNER_TEMP/c30-witanime-stock.log")" = 1

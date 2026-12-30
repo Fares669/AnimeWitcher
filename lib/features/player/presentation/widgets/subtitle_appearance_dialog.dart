@@ -424,6 +424,26 @@ class _SubtitleAppearanceDialogState
   static const _previewDecodeStep = 512;
 
   late PlayerSettings _localSettings;
+  final _sliderRevision = ValueNotifier<int>(0);
+
+  // Continuous slider samples change the preview and the slider labels, not
+  // the rest of the eagerly built form. Keep one settings snapshot; ordinary
+  // picker/toggle/reset updates still rebuild the form as before.
+  void _updateSliderSettings(PlayerSettings updated) {
+    if (!mounted) return;
+    if ((_localSettings.subEdgeSize == null) != (updated.subEdgeSize == null)) {
+      // A callback retained from the optional edge slider may restore it.
+      setState(() => _localSettings = updated);
+      return;
+    }
+    _localSettings = updated;
+    _sliderRevision.value++;
+  }
+
+  Widget _sliderUpdateRegion(Widget Function() build) => ListenableBuilder(
+    listenable: _sliderRevision,
+    builder: (_, _) => build(),
+  );
   bool _customFontLoading = false;
   bool _customFontLoaded = false;
   late final PlayerController _playerController;
@@ -467,6 +487,7 @@ class _SubtitleAppearanceDialogState
     if (widget.wasPlaying) {
       unawaited(_playerController.play());
     }
+    _sliderRevision.dispose();
     super.dispose();
   }
 
@@ -592,7 +613,7 @@ class _SubtitleAppearanceDialogState
             children: [
               SizedBox(
                 height: previewHeight,
-                child: _buildPreviewPane(cacheWidth),
+                child: _sliderUpdateRegion(() => _buildPreviewPane(cacheWidth)),
               ),
               const Divider(color: HotstarPlayerStyle.divider, height: 1),
               Expanded(
@@ -1376,19 +1397,17 @@ class _SubtitleAppearanceDialogState
             ),
             if (_localSettings.subEdgeSize != null) ...[
               const SizedBox(height: 8),
-              DpadSlider(
-                value: _localSettings.subEdgeSize!,
-                min: 1.0,
-                max: 60.0,
-                divisions: 59,
-                labelText: "${_localSettings.subEdgeSize!.round()}px",
-                onChanged: (val) {
-                  setState(() {
-                    _localSettings = _localSettings.copyWith(
-                      subEdgeSize: () => val,
-                    );
-                  });
-                },
+              _sliderUpdateRegion(
+                () => DpadSlider(
+                  value: _localSettings.subEdgeSize!,
+                  min: 1.0,
+                  max: 60.0,
+                  divisions: 59,
+                  labelText: "${_localSettings.subEdgeSize!.round()}px",
+                  onChanged: (val) => _updateSliderSettings(
+                    _localSettings.copyWith(subEdgeSize: () => val),
+                  ),
+                ),
               ),
             ],
           ],
@@ -1448,20 +1467,18 @@ class _SubtitleAppearanceDialogState
               ),
             ),
             const SizedBox(height: 8),
-            DpadSlider(
-              value: _localSettings.subBackgroundOpacity,
-              min: 0.0,
-              max: 1.0,
-              divisions: 20,
-              labelText:
-                  "${(_localSettings.subBackgroundOpacity * 100).round()}%",
-              onChanged: (val) {
-                setState(() {
-                  _localSettings = _localSettings.copyWith(
-                    subBackgroundOpacity: val,
-                  );
-                });
-              },
+            _sliderUpdateRegion(
+              () => DpadSlider(
+                value: _localSettings.subBackgroundOpacity,
+                min: 0.0,
+                max: 1.0,
+                divisions: 20,
+                labelText:
+                    "${(_localSettings.subBackgroundOpacity * 100).round()}%",
+                onChanged: (val) => _updateSliderSettings(
+                  _localSettings.copyWith(subBackgroundOpacity: val),
+                ),
+              ),
             ),
           ],
         ),
@@ -1577,19 +1594,17 @@ class _SubtitleAppearanceDialogState
               ),
             ),
             const SizedBox(height: 8),
-            DpadSlider(
-              value: _localSettings.subElevation.toDouble(),
-              min: 0.0,
-              max: 400.0,
-              divisions: 40,
-              labelText: "${_localSettings.subElevation}dp",
-              onChanged: (val) {
-                setState(() {
-                  _localSettings = _localSettings.copyWith(
-                    subElevation: val.round(),
-                  );
-                });
-              },
+            _sliderUpdateRegion(
+              () => DpadSlider(
+                value: _localSettings.subElevation.toDouble(),
+                min: 0.0,
+                max: 400.0,
+                divisions: 40,
+                labelText: "${_localSettings.subElevation}dp",
+                onChanged: (val) => _updateSliderSettings(
+                  _localSettings.copyWith(subElevation: val.round()),
+                ),
+              ),
             ),
           ],
         ),

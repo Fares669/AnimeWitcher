@@ -1214,18 +1214,26 @@ class WitanimeLibraryService extends ChangeNotifier {
     final fetchedByUrl = {
       for (final item in fetched) canonicalWorkUrl(item.item.url): item,
     };
+    // The pending journal was read once for this synchronous merge. Index
+    // its two known fields by their exact stored URL, instead of scanning
+    // the whole list twice for every remote or remaining local entry.
+    final pendingCategories = <String>{};
+    final pendingFavorites = <String>{};
+    for (final mutation in pending) {
+      if (mutation.field == 'category') {
+        pendingCategories.add(mutation.workUrl);
+      } else if (mutation.field == 'favorite') {
+        pendingFavorites.add(mutation.workUrl);
+      }
+    }
 
     for (final key in fetchedByUrl.keys) {
       if (changedSinceStart(accountId, key)) {
         continue;
       }
       final remote = fetchedByUrl[key]!;
-      final hasPendingCat = pending.any(
-        (m) => m.workUrl == key && m.field == 'category',
-      );
-      final hasPendingFav = pending.any(
-        (m) => m.workUrl == key && m.field == 'favorite',
-      );
+      final hasPendingCat = pendingCategories.contains(key);
+      final hasPendingFav = pendingFavorites.contains(key);
       final local = entries[key];
       entries[key] = remote.copyWith(
         category: hasPendingCat ? local?.category : remote.category,
@@ -1242,12 +1250,8 @@ class WitanimeLibraryService extends ChangeNotifier {
       if (changedSinceStart(accountId, key)) {
         continue;
       }
-      final hasPendingCat = pending.any(
-        (m) => m.workUrl == key && m.field == 'category',
-      );
-      final hasPendingFav = pending.any(
-        (m) => m.workUrl == key && m.field == 'favorite',
-      );
+      final hasPendingCat = pendingCategories.contains(key);
+      final hasPendingFav = pendingFavorites.contains(key);
       if (!hasPendingCat && !hasPendingFav) {
         entries.remove(key);
         continue;

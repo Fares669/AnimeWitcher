@@ -542,6 +542,24 @@ class _TitleRow extends StatefulWidget {
 
 class _TitleRowState extends State<_TitleRow> {
   FocusNode? _actionFocus;
+  Widget? _presentation;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _presentation = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _TitleRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.item, widget.item) ||
+        oldWidget.added != widget.added ||
+        oldWidget.pending != widget.pending ||
+        oldWidget.failed != widget.failed) {
+      _presentation = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -608,7 +626,7 @@ class _TitleRowState extends State<_TitleRow> {
     focus.skipTraversal = false;
     return FilledButton.tonal(
       focusNode: focus,
-      onPressed: widget.onAdd,
+      onPressed: () => widget.onAdd(),
       child: Text(
         failed ? l10n.retry : appText(context, english: 'Add', arabic: 'إضافة'),
         textAlign: TextAlign.center,
@@ -629,6 +647,17 @@ class _TitleRowState extends State<_TitleRow> {
 
   @override
   Widget build(BuildContext context) {
+    // The picker still resolves current membership for every admitted row.
+    // An unrelated add/search edge need not reconstruct unchanged content,
+    // its action or its adaptive layout. Only the ordinary immutable item
+    // has final display inputs; provider subtypes keep the fresh path.
+    if (widget.item.runtimeType != MultimediaItem) {
+      return _buildPresentation(context);
+    }
+    return _presentation ??= _buildPresentation(context);
+  }
+
+  Widget _buildPresentation(BuildContext context) {
     final item = widget.item;
     final added = widget.added;
     final failed = widget.failed;

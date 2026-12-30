@@ -6441,29 +6441,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }
   }
 
+  int _debugEpisodeAnimeIdEncodes = 0;
+
+  @visibleForTesting
+  int get debugEpisodeAnimeIdEncodes => _debugEpisodeAnimeIdEncodes;
+
+  String _episodeUrlPrefix(String animeId) {
+    assert(() {
+      _debugEpisodeAnimeIdEncodes++;
+      return true;
+    }());
+    return '${safeEncodeUriComponent(animeId)}|';
+  }
+
   @override
   Future<List<Episode>> getEpisodes(String url) async {
     final route = _parseAnimeUrl(url);
     if (route.animeId.isEmpty)
       throw StateError('AnimeWitcher anime id is missing');
     final records = await _episodeRecords(route.animeId);
-    return records
-        .map(
-          (record) => Episode(
-            name: record.title,
-            url:
-                '${safeEncodeUriComponent(route.animeId)}|${safeEncodeUriComponent(record.id)}',
-            season: 1,
-            episode: record.number,
-            posterUrl: record.image.isEmpty ? null : record.image,
-            isFiller: record.isFiller,
-            isFinal: record.isFinal,
-            serverName: record.serverName,
-            serverNumber: record.serverNumber,
-            dubStatus: record.dubStatus,
-          ),
-        )
-        .toList(growable: false);
+    return _animeWitcherEpisodeMetadata(route, records);
   }
 
   Object? _aniZipArtworkValue(Map<String, dynamic> item) =>
@@ -6516,14 +6513,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _AnimeRoute route,
     List<_EpisodeRecord> records,
   ) {
+    String? prefix;
     return records
         .map(
           (record) => Episode(
             name: record.title,
             url:
-                safeEncodeUriComponent(route.animeId) +
-                '|' +
-                safeEncodeUriComponent(record.id),
+                '${prefix ??= _episodeUrlPrefix(route.animeId)}${safeEncodeUriComponent(record.id)}',
             season: 1,
             episode: record.number,
             posterUrl: record.image.isEmpty ? null : record.image,
@@ -6593,6 +6589,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
               int.tryParse(_text(declaredMalId).trim()) == malId);
       final artworkFor = _aniZipEpisodeArtworkLookup(episodes);
       final output = <Episode>[];
+      String? prefix;
       AniZipEnglishEpisodeTitles? titles;
       Set<int>? duplicates;
       for (final record in resolvedRecords) {
@@ -6624,9 +6621,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           Episode(
             name: record.title,
             url:
-                safeEncodeUriComponent(route.animeId) +
-                '|' +
-                safeEncodeUriComponent(record.id),
+                '${prefix ??= _episodeUrlPrefix(route.animeId)}${safeEncodeUriComponent(record.id)}',
             season: 1,
             episode: record.number,
             posterUrl: useArtwork

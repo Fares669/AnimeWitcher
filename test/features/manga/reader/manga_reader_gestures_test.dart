@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -25,6 +26,9 @@ import 'package:animewitcher/features/manga/reader/widgets/manga_reader_settings
 import 'package:animewitcher/features/manga/reader/widgets/manga_reader_navigation_overlay.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:dio/dio.dart';
+import 'package:crypto/crypto.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_reader.dart';
+import '../../../support/player_ui_fonts.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -157,6 +161,8 @@ Future<ProviderContainer> _pumpReader(
   StorageService? progressStorage,
   MangaReaderMode? personalMode,
   ThemeData? theme,
+  Key? captureKey,
+  bool distinctFixtureArt = false,
 }) async {
   // Real local static pages exercise the nested image, zoom, and scroll
   // recognizers. An empty-page screen would miss their gesture competition.
@@ -180,7 +186,14 @@ Future<ProviderContainer> _pumpReader(
         ..setUint16(28, 32, Endian.little)
         ..setUint32(34, width * height * 4, Endian.little);
       for (var offset = 54; offset < data.length; offset += 4) {
-        header.setUint32(offset, 0xff326496, Endian.little);
+        final pixel = (offset - 54) ~/ 4;
+        header.setUint32(
+          offset,
+          distinctFixtureArt
+              ? ((pixel % width < width ~/ 2 ? 0xff326496 : 0xff9a4542) ^ (i << 8))
+              : 0xff326496,
+          Endian.little,
+        );
       }
       File('${directory.path}/${(i + 1).toString().padLeft(4, '0')}.bmp')
           .writeAsBytesSync(data);
@@ -273,7 +286,7 @@ Future<ProviderContainer> _pumpReader(
         initialRoute: withPreviousRoute ? '/reader' : null,
         home: withPreviousRoute
             ? const Scaffold(body: Text('Book details'))
-            : reader,
+            : captureKey == null ? reader : RepaintBoundary(key: captureKey, child: reader),
         routes: {if (withPreviousRoute) '/reader': (_) => reader},
       ),
     ),
@@ -2672,4 +2685,111 @@ void main() {
     _expectBars(tester, visible: true, vertical: true);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('vertical continuous native artwork does not rebuild on repeated reader chrome toggles', (tester) async {
+    await loadPlayerUiFonts(tester);
+    const stock=bool.fromEnvironment('STOCK_VERTICAL_READER_ART_MEMO');
+    const capture=ValueKey('vertical-reader-art-frame');
+    tester.view.physicalSize=const Size(430,932);
+    tester.view.devicePixelRatio=1;
+    addTearDown(tester.view.reset);
+    final bodies=find.byType(MangaContinuousReader);
+    final rows=find.byType(MangaPageImage,skipOffstage:false);
+    Finder row(int index)=>find.byWidgetPredicate((w)=>w is MangaPageImage&&w.page.index==index,skipOffstage:false);
+    Finder surface(int index)=>find.descendant(of:row(index),matching:find.byType(SubsamplingImageRenderWidget,skipOffstage:false),skipOffstage:false);
+    RenderSubsamplingImage renderer(int index)=>tester.renderObject<RenderSubsamplingImage>(surface(index));
+    List<int> mounted()=>rows.evaluate().map((e)=>(e.widget as MangaPageImage).page.index).toList()..sort();
+    bool ready(int index)=>row(index).evaluate().length==1&&surface(index).evaluate().length==1&&renderer(index).tilingEngine.baseTiles.length==1&&renderer(index).tilingEngine.baseTiles.single.image!=null;
+    ui.Image tile(int index)=>renderer(index).tilingEngine.baseTiles.single.image!;
+    Future<String> digest(ui.Image image) async=>(await tester.runAsync(() async=>sha256.convert(Uint8List.sublistView((await image.toByteData(format:ui.ImageByteFormat.rawRgba))!)).toString()))!;
+    Future<String> paint() async {
+      final boundary=tester.renderObject<RenderRepaintBoundary>(find.byKey(capture));
+      return (await tester.runAsync(() async {final shot=await boundary.toImage(pixelRatio:1);try{return sha256.convert(Uint8List.sublistView((await shot.toByteData(format:ui.ImageByteFormat.rawRgba))!)).toString();}finally{shot.dispose();}}))!;
+    }
+    Future<void> settleArtwork(String phase) async {
+      var stable=0; List<int> prior=const [];
+      for(var frame=0;frame<200&&stable<4;frame++){
+        await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:10)));
+        await tester.pump(const Duration(milliseconds:16));
+        final actual=mounted();
+        final all=actual.isNotEmpty&&actual.every(ready);
+        stable=all&&actual.join(',')==prior.join(',')?stable+1:0;
+        prior=actual;
+      }
+      expect(stable,4,reason:'$phase native tiles settle');
+      await tester.pumpAndSettle();
+      expect(mounted(),isNotEmpty);
+      expect(mounted().every(ready),isTrue,reason:phase);
+    }
+    try {
+      final container=await _pumpReader(tester,MangaReaderMode.verticalContinuous,
+        pageCount:4,captureKey:capture,distinctFixtureArt:true,
+        usePageTapZones:false,doublePage:false,theme:AppTheme.createPaletteTheme(AppTheme.oceanPalette));
+      await settleArtwork('initial');
+      _expectBars(tester,visible:true);
+      expect(bodies,findsOneWidget);
+      final before=tester.widget<MangaContinuousReader>(bodies);
+      final bodyElement=tester.element(bodies),bodyState=tester.state(bodies);
+      final focus=FocusManager.instance.primaryFocus;
+      expect(focus,isNotNull);
+      final scroll=before.controller!,scrollPosition=scroll.position.pixels;
+      final ids=mounted();expect(ids.length,greaterThanOrEqualTo(2));expect(ids,contains(0));
+      final rowElements=<int,Element>{for(final id in ids)id:tester.element(row(id))};
+      final nativeViews=<int,RenderSubsamplingImage>{for(final id in ids)id:renderer(id)};
+      final rawImages=<int,ui.Image>{for(final id in ids)id:tile(id)};
+      final rects=<int,Rect>{for(final id in ids)id:tester.getRect(surface(id))};
+      final rawHashes=<int,String>{};
+      for(final id in ids){final page=tester.widget<MangaPageImage>(row(id));expect(page.page.imageUrl.startsWith('file:'),isTrue);expect(page.page.imageUrl.endsWith('.bmp'),isTrue);expect(page.retainDecodedTiles,isTrue);expect((rawImages[id]!.width,rawImages[id]!.height),(40,40));rawHashes[id]=await digest(rawImages[id]!);}
+      expect(rawHashes.values.toSet(),hasLength(ids.length));
+      final initial=await paint();
+      var bodyBuilds=0,pageBuilds=0;
+      final retained=rowElements.values.toSet();
+      final previous=debugOnRebuildDirtyWidget;
+      final hidden=<String>[],shown=<String>[];
+      try {
+        debugOnRebuildDirtyWidget=(element,builtOnce){previous?.call(element,builtOnce);if(identical(element,bodyElement))bodyBuilds++;if(retained.contains(element))pageBuilds++;};
+        for(var step=0;step<8;step++) {
+          final bodyBefore=bodyBuilds,pagesBefore=pageBuilds;
+          await tester.tapAt(tester.getCenter(find.byType(MangaReaderScreen)));
+          await _settleTap(tester);await tester.pumpAndSettle();
+          final visible=step.isOdd;_expectBars(tester,visible:visible);
+          expect(tester.element(bodies),same(bodyElement));expect(tester.state(bodies),same(bodyState));
+          expect(identical(tester.widget<MangaContinuousReader>(bodies),before),!stock);
+          expect(FocusManager.instance.primaryFocus,same(focus));
+          expect(scroll.position.pixels,scrollPosition);expect(mounted(),ids);
+          expect(bodyBuilds-bodyBefore,stock?greaterThanOrEqualTo(1):0);
+          expect(pageBuilds-pagesBefore,stock?greaterThanOrEqualTo(1):0);
+          for(final id in ids){expect(tester.element(row(id)),same(rowElements[id]));expect(renderer(id),same(nativeViews[id]));expect(tile(id),same(rawImages[id]));expect(tester.getRect(surface(id)),rects[id]);expect(await digest(tile(id)),rawHashes[id]);}
+          final shot=await paint();(visible?shown:hidden).add(shot);
+        }
+      }finally{debugOnRebuildDirtyWidget=previous;}
+      expect(hidden.toSet(),hasLength(1));expect(shown.toSet(),hasLength(1));expect(shown.first,isNot(hidden.first));
+      debugPrint('VERT_READER_ART_WORK rows=${ids.length} body_builds=$bodyBuilds page_builds=$pageBuilds local_checks_from_builds=$pageBuilds');
+      debugPrint('VERT_READER_ART_HASH raw=${rawHashes.entries.map((e)=>"${e.key}:${e.value}").join(",")} initial=$initial hidden=${hidden.first} shown=${shown.first}');
+      final notifier=container.read(mangaReaderSettingsProvider.notifier);
+      final settings=container.read(mangaReaderSettingsProvider);
+      final originalWidth=tester.getSize(surface(0)).width;
+      await notifier.setSettings(settings.copyWith(webtoonSidePadding:8));
+      await tester.pump();await settleArtwork('real side padding update');
+      final inset=tester.widget<MangaContinuousReader>(bodies);
+      expect(inset,isNot(same(before)));expect(tester.state(bodies),same(bodyState));expect(inset.pages,same(before.pages));expect(inset.settings.webtoonSidePadding,8);
+      expect(tester.getSize(surface(0)).width,lessThan(originalWidth));expect(tile(0),same(rawImages[0]));expect(await digest(tile(0)),rawHashes[0]);
+      debugPrint('VERT_READER_ART_HASH side-padding=${await paint()}');
+      final oldWidth=tester.getSize(surface(0)).width;
+      tester.view.physicalSize=const Size(500,900);
+      await tester.pump();await settleArtwork('real viewport resize');
+      expect(tester.getSize(surface(0)).width,greaterThan(oldWidth));expect(tile(0),same(rawImages[0]));expect(await digest(tile(0)),rawHashes[0]);
+      debugPrint('VERT_READER_ART_HASH viewport=${await paint()}');
+      await notifier.setSettings(inset.settings.copyWith(defaultMode:MangaReaderMode.horizontalContinuous));
+      await tester.pump();await settleArtwork('leave vertical stream');
+      final horizontal=tester.widget<MangaContinuousReader>(bodies);expect(horizontal.scrollDirection,Axis.horizontal);expect(tester.state(bodies),isNot(same(bodyState))); final horizontalId=horizontal.initialPage; expect(ready(horizontalId),isTrue); expect(rawHashes,contains(horizontalId)); expect(await digest(tile(horizontalId)),rawHashes[horizontalId]);
+      debugPrint('VERT_READER_ART_HASH horizontal=${await paint()}');
+      await notifier.setSettings(inset.settings);
+      await tester.pump();await settleArtwork('return to vertical stream');
+      final fresh=tester.widget<MangaContinuousReader>(bodies);expect(fresh.scrollDirection,Axis.vertical);expect(fresh,isNot(same(inset)));expect(tester.state(bodies),isNot(same(bodyState)));final freshId=fresh.initialPage;expect(ready(freshId),isTrue);expect(rawHashes,contains(freshId));expect(await digest(tile(freshId)),rawHashes[freshId]);
+      debugPrint('VERT_READER_ART_HASH returned=${await paint()}');
+      expect(tester.takeException(),isNull);
+    }finally{await tester.pumpWidget(const SizedBox.shrink());await tester.pumpAndSettle();}
+  });
+
 }

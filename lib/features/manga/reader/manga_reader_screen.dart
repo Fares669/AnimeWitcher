@@ -181,6 +181,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
   })?
   _trailingProjection;
   MangaWebtoonReader? _webtoonBodyProjection;
+  MangaContinuousReader? _verticalContinuousBodyProjection;
   MangaChapter? _streamNextProjection;
   bool _streamNextResolved = false;
   bool _streamReady = false;
@@ -1714,6 +1715,47 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     );
   }
 
+  Widget _verticalContinuousBody(
+    Key key,
+    MangaReaderSettings settings,
+    bool doublePage,
+  ) {
+    final pages = _streamFlatPages;
+    final initialPage = _streamInitialFlatPage;
+    final trailingPage = _streamTrailingPage();
+    final canAppend = _streamCanAppend;
+    final dividers = _streamDividers();
+    final cached = _verticalContinuousBodyProjection;
+    // The connected stream owns immutable page/divider snapshots. A chrome
+    // update needn't rebuild its retained native image rows or probe the
+    // same local files again. The scrollable still owns its viewport/state.
+    if (cached != null &&
+        cached.key == key &&
+        identical(cached.pages, pages) &&
+        cached.initialPage == initialPage &&
+        identical(cached.settings, settings) &&
+        cached.doublePage == doublePage &&
+        identical(cached.trailingPage, trailingPage) &&
+        (cached.onTrailingAdvance != null) == canAppend &&
+        identical(cached.sectionDividers, dividers)) {
+      return cached;
+    }
+    return _verticalContinuousBodyProjection = MangaContinuousReader(
+      key: key,
+      pages: pages,
+      initialPage: initialPage,
+      scrollDirection: Axis.vertical,
+      reverse: false,
+      doublePage: doublePage,
+      settings: settings,
+      controller: _continuousController,
+      trailingPage: trailingPage,
+      onTrailingAdvance: canAppend ? _appendNextStreamSegment : null,
+      onPageChanged: (value) => _onStreamPageChanged(value, settings),
+      sectionDividers: dividers,
+    );
+  }
+
   bool _usesCompactRecoveryDock(MediaQueryData media) =>
       media.size.width - media.padding.horizontal >= 450 &&
       media.size.height - media.padding.vertical < 320;
@@ -1825,6 +1867,13 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
         _controller.pages.isEmpty) {
       _webtoonBodyProjection = null;
     }
+    if (_controller.mode != MangaReaderMode.verticalContinuous ||
+        !_streamReady ||
+        _controller.isLoading ||
+        _controller.error != null ||
+        _controller.pages.isEmpty) {
+      _verticalContinuousBodyProjection = null;
+    }
     if (_controller.isLoading) {
       return _readerLoading();
     }
@@ -1904,22 +1953,7 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
       MangaReaderMode.verticalContinuous =>
         !_streamReady
             ? _readerLoading()
-            : MangaContinuousReader(
-                key: key,
-                pages: _streamFlatPages,
-                initialPage: _streamInitialFlatPage,
-                scrollDirection: Axis.vertical,
-                reverse: false,
-                doublePage: doublePage,
-                settings: settings,
-                controller: _continuousController,
-                trailingPage: _streamTrailingPage(),
-                onTrailingAdvance: _streamCanAppend
-                    ? _appendNextStreamSegment
-                    : null,
-                onPageChanged: (value) => _onStreamPageChanged(value, settings),
-                sectionDividers: _streamDividers(),
-              ),
+            : _verticalContinuousBody(key, settings, doublePage),
       MangaReaderMode.webtoon =>
         !_streamReady
             ? _readerLoading()
