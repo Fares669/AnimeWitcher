@@ -10,6 +10,7 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/more/presentation/global_statistics_screen.dart';
+import 'package:animewitcher/features/more/presentation/more_catalog_card.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
@@ -251,12 +252,13 @@ void main() {
         final delegate =
             tester.widget<GridView>(grid).childrenDelegate
                 as SliverChildBuilderDelegate;
-        return [
-          for (var index = 0; index < delegate.estimatedChildCount!; index++)
-            if (delegate.builder(tester.element(grid), index)
-                case final MultimediaCard card)
-              card.title,
-        ];
+        final result = <String>[];
+        for (var index = 0; index < delegate.estimatedChildCount!; index++) {
+          final child = delegate.builder(tester.element(grid), index);
+          if (child is MultimediaCard) result.add(child.title);
+          if (child is MoreCatalogCard) result.add(child.item.title);
+        }
+        return result;
       }
 
       final originalTitles = titles();

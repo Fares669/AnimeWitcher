@@ -1069,34 +1069,39 @@ func stripDownloadHashSuffix(name string) string {
 func populateEventMetadata(ev *TaskEvent, task *Task) {
 	task.statusMu.Lock()
 	rawName := task.Name()
-	var labels map[string]string
+	// Snapshot only the immutable strings consumed by the event. Keep the
+	// name and labels coherent under the same lock, without cloning the map
+	// on every progress tick. Formatting still happens after unlocking.
+	var displayName, groupID, awTaskID, groupName, groupTotal string
 	if task.Meta != nil && task.Meta.Req != nil && len(task.Meta.Req.Labels) > 0 {
-		labels = make(map[string]string, len(task.Meta.Req.Labels))
-		for k, v := range task.Meta.Req.Labels {
-			labels[k] = v
-		}
+		labels := task.Meta.Req.Labels
+		displayName = labels["aw_display_name"]
+		groupID = labels["aw_group_id"]
+		awTaskID = labels["aw_task_id"]
+		groupName = labels["aw_group_name"]
+		groupTotal = labels["aw_group_total"]
 	}
 	task.statusMu.Unlock()
 
 	ev.Name = rawName
-	if dn := strings.TrimSpace(labels["aw_display_name"]); dn != "" {
+	if dn := strings.TrimSpace(displayName); dn != "" {
 		ev.DisplayName = dn
 	} else if cleaned := stripDownloadHashSuffix(rawName); cleaned != "" {
 		ev.DisplayName = cleaned
 	}
 
-	if gid := strings.TrimSpace(labels["aw_group_id"]); gid != "" {
+	if gid := strings.TrimSpace(groupID); gid != "" {
 		ev.GroupID = gid
-	} else if awID := strings.TrimSpace(labels["aw_task_id"]); awID != "" {
+	} else if awID := strings.TrimSpace(awTaskID); awID != "" {
 		if m := mangaPageTaskIDPattern.FindStringSubmatch(awID); len(m) == 2 {
 			ev.GroupID = m[1]
 		}
 	}
 
-	if gname := strings.TrimSpace(labels["aw_group_name"]); gname != "" {
+	if gname := strings.TrimSpace(groupName); gname != "" {
 		ev.GroupName = gname
 	}
-	if rawTotal := strings.TrimSpace(labels["aw_group_total"]); rawTotal != "" {
+	if rawTotal := strings.TrimSpace(groupTotal); rawTotal != "" {
 		if total, convErr := strconv.Atoi(rawTotal); convErr == nil && total > 0 {
 			ev.GroupTotal = total
 		}

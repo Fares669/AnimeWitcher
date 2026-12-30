@@ -21,6 +21,7 @@ import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/catalog_direction.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import '../../../core/router/app_router.dart';
+import 'more_catalog_card.dart';
 import 'more_catalog_feedback.dart';
 import 'more_catalog_grid_layout.dart';
 
@@ -627,11 +628,25 @@ class _RankingGrid extends StatelessWidget {
               );
             }
             final item = items[index];
+            final cardKey = ValueKey((ranking, index, item.url));
+            final scope = 'global-ranking-${ranking.queryType}';
+            if (MoreCatalogCard.canRetainRankingItem(item)) {
+              // Pending/error/accepted pages update the footer, not the
+              // visual configuration of these mounted rows. Keep the exact
+              // original inner card key, hero scope and route action.
+              return MoreCatalogCard(
+                key: ValueKey(('ranking-slot', cardKey)),
+                cardKey: cardKey,
+                scope: scope,
+                item: item,
+                index: index,
+              );
+            }
             return MultimediaCard.fromItem(
-              key: ValueKey((ranking, index, item.url)),
+              key: cardKey,
               item: item,
               heroTag: heroTagWithId(
-                'global-ranking-${ranking.queryType}',
+                scope,
                 item,
                 index,
                 dashed: true,

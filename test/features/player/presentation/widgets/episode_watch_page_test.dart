@@ -30,6 +30,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1963,12 +1964,15 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final art = find.byType(CachedNetworkImage);
+      final art = find.descendant(
+        of: find.byType(EpisodeStartupArtwork),
+        matching: find.byType(OctoImage),
+      );
       for (final full in [true, false]) {
         expanded.value = full;
         await tester.pump();
-        final first = tester.widget<CachedNetworkImage>(art);
-        expect(first.memCacheWidth, full ? 1088 : 960);
+        final first = tester.widget<OctoImage>(art);
+        expect((first.image as ResizeImage).width, full ? 1088 : 960);
         for (var i = 0; i < 6; i++) {
           await tester.pump(const Duration(milliseconds: 35));
           expect(tester.widget(art), same(first));
@@ -1977,7 +1981,7 @@ void main() {
       }
       highQualityArtwork.value = false;
       await tester.pump();
-      expect(tester.widget<CachedNetworkImage>(art).memCacheWidth, 756);
+      expect((tester.widget<OctoImage>(art).image as ResizeImage).width, 756);
       expect(tester.takeException(), isNull);
     },
   );

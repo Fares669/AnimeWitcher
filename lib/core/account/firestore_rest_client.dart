@@ -27,6 +27,8 @@ class FirestoreDocument {
 class FirestoreValueCodec {
   const FirestoreValueCodec._();
 
+  static final _ordinaryValueMapType = <String, dynamic>{}.runtimeType;
+
   static Map<String, dynamic> encode(dynamic value) {
     if (value == null) return <String, dynamic>{'nullValue': null};
     if (value is FirestoreReference) {
@@ -70,7 +72,13 @@ class FirestoreValueCodec {
 
   static dynamic decode(dynamic raw) {
     if (raw is! Map) return null;
-    final value = Map<String, dynamic>.from(raw);
+    // Ordinary JSON envelopes are read-only inputs. Keep strict copying
+    // for custom maps and differently typed keys, with the original errors.
+    final value =
+        raw is Map<String, dynamic> &&
+            raw.runtimeType == _ordinaryValueMapType
+        ? raw
+        : Map<String, dynamic>.from(raw);
     if (value.containsKey('nullValue')) return null;
     if (value.containsKey('stringValue'))
       return value['stringValue'] as String?;

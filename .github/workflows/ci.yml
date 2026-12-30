@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -358,3 +358,37 @@ jobs:
               content: original.data.content,
               message: 'chore: restore CI after authorized workflow cleanup' });
             core.info('Restored ci.yml exactly to its original content.');
+
+
+  cycle34-gopeed-metadata-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle34-native]')
+    name: Compare original and current native Gopeed event metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native package race, allocation and operation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c34-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c34-candidate.log"
+          stocklog="$RUNNER_TEMP/c34-stock.log"
+          python3 test/tools/gopeed_event_metadata_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 6907c817a476d1d236f98e99d78cdcb94588a458
+          stock="$RUNNER_TEMP/c34-stock"
+          git worktree add --detach "$stock" 6907c817a476d1d236f98e99d78cdcb94588a458
+          cp native/gopeed/slim/pkg/slim/event_metadata_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_event_metadata_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_event_metadata_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$stocklog") <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$candidate")

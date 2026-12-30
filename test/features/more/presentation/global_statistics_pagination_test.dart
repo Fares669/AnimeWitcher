@@ -8,6 +8,7 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/features/more/presentation/global_statistics_screen.dart';
+import 'package:animewitcher/features/more/presentation/more_catalog_card.dart';
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
@@ -116,10 +117,14 @@ String _title(
   WidgetTester tester,
   int index, [
   AnimeWitcherGlobalRanking ranking = AnimeWitcherGlobalRanking.all,
-]) =>
-    (_delegate(tester, ranking).builder(tester.element(_grid(ranking)), index)!
-            as MultimediaCard)
-        .title;
+]) {
+  final child = _delegate(tester, ranking).builder(tester.element(_grid(ranking)), index);
+  return switch (child) {
+    MultimediaCard card => card.title,
+    MoreCatalogCard slot => slot.item.title,
+    _ => throw StateError('Expected a ranking card at index $index'),
+  };
+}
 
 Finder _visibleCard(String title) => find
     .byWidgetPredicate(

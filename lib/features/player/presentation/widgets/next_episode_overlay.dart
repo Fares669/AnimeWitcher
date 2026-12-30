@@ -5,6 +5,9 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
+import 'package:octo_image/octo_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 
 import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -511,14 +514,18 @@ class _NextEpisodeOverlayState extends State<NextEpisodeOverlay>
               paintedWidth: cardWidth,
               sizeHighQualityToDisplay: true,
               builder: (BuildContext context, int? decodeWidth) =>
-                  CachedNetworkImage(
-                    imageUrl: imageUrl,
+                  OctoImage(
+                    image: !kIsWeb &&
+                            defaultTargetPlatform != TargetPlatform.windows &&
+                            decodeWidth != null
+                        ? QueuedPosterImageProvider.defaultCacheDisk(imageUrl)
+                        : CachedNetworkImageProvider(imageUrl),
                     fit: BoxFit.cover,
                     memCacheWidth: decodeWidth,
                     filterQuality: FilterQuality.medium,
-                    errorWidget: (context, url, error) =>
+                    errorBuilder: (context, error, stackTrace) =>
                         const ThumbnailErrorPlaceholder(),
-                    placeholder: (context, url) => Container(
+                    placeholderBuilder: (context) => Container(
                       color: Colors.white.withValues(alpha: 0.05),
                       child: const Center(
                         child: SizedBox(
