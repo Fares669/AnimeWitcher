@@ -31,7 +31,6 @@ class MangaWebtoonReader extends StatefulWidget {
     required this.onPageChanged,
     this.pageBuilder,
     this.settings = const MangaReaderSettings(),
-    this.immutablePageSnapshot = false,
     this.doublePage = false,
     this.controller,
     this.trailingPage,
@@ -45,11 +44,6 @@ class MangaWebtoonReader extends StatefulWidget {
   final ValueChanged<int> onPageChanged;
   final MangaPageBuilder? pageBuilder;
   final MangaReaderSettings settings;
-
-  /// The route publishes new identities for immutable page and divider
-  /// snapshots. Only opt in when their membership and contents cannot change
-  /// in place. Custom page builders always retain normal rebuild behavior.
-  final bool immutablePageSnapshot;
   final bool doublePage;
   final ScrollController? controller;
   final Widget? trailingPage;
@@ -70,7 +64,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   ({int pageCount, Map<int, Widget> dividers, List<int> rows, int start})?
   _singlePageDividerProjection;
   final GlobalKey _centerKey = GlobalKey();
-  Widget? _snapshotBody;
   final _visiblePages = MangaReaderVisiblePages();
   bool _visibilityUpdateScheduled = false;
   late int _lastReported;
@@ -193,7 +186,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   }
 
   void _resetLoadBatches() {
-    _snapshotBody = null;
     _deferredLoadBatchUpdate = null;
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
@@ -215,7 +207,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
 
   void _onLoadBatchChanged() {
     if (!mounted) return;
-    _snapshotBody = null;
     if (SchedulerBinding.instance.schedulerPhase !=
         SchedulerPhase.persistentCallbacks) {
       setState(() {});
@@ -235,7 +226,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
       if (!identical(_deferredLoadBatchUpdate, batches)) return;
       _deferredLoadBatchUpdate = null;
       if (!mounted || !identical(_loadBatches, batches)) return;
-      _snapshotBody = null;
       setState(() {});
       if (_controller.hasClients) {
         checkTrailingProximity(_controller.position);
@@ -244,32 +234,8 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _snapshotBody = null;
-  }
-
-  @override
   void didUpdateWidget(covariant MangaWebtoonReader oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Progress reports update initialPage in the parent, but the mounted
-    // strip owns its initial anchor and scroll position. Do not rebind the
-    // sliver delegates and all their already mounted rows on those reports.
-    // Page/trailing callbacks read the latest widget; onDoubleTap is passed
-    // directly to the zoom surface and must invalidate the subtree.
-    if (!widget.immutablePageSnapshot ||
-        !oldWidget.immutablePageSnapshot ||
-        widget.pageBuilder != null ||
-        !identical(oldWidget.pages, widget.pages) ||
-        !identical(oldWidget.settings, widget.settings) ||
-        !identical(oldWidget.sectionDividers, widget.sectionDividers) ||
-        !identical(oldWidget.trailingPage, widget.trailingPage) ||
-        !identical(oldWidget.controller, widget.controller) ||
-        oldWidget.doublePage != widget.doublePage ||
-        oldWidget.onDoubleTap != widget.onDoubleTap ||
-        oldWidget.pageBuilder != widget.pageBuilder) {
-      _snapshotBody = null;
-    }
     if (_configuredTileRadius != _tileWindow.radius) {
       _tileWindow.move(_lastReported, _configuredTileRadius);
     }
@@ -448,8 +414,6 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
   @override
   Widget build(BuildContext context) {
     if (widget.pages.isEmpty) return const SizedBox.shrink();
-    final cached = _snapshotBody;
-    if (cached != null) return cached;
 
     // A single-page stream stays lazy after another chapter joins it:
     // a seam adds one row, not a descriptor for every page in the stream.
@@ -530,7 +494,7 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         ],
       ),
     );
-    final body = MangaContinuousZoomSurface(
+    return MangaContinuousZoomSurface(
       scrollController: _controller,
       scrollDirection: Axis.vertical,
       settings: widget.settings,
@@ -540,9 +504,5 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
         child: scrollable,
       ),
     );
-    if (widget.immutablePageSnapshot && widget.pageBuilder == null) {
-      _snapshotBody = body;
-    }
-    return body;
   }
 }

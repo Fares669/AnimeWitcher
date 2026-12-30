@@ -1702,7 +1702,6 @@ class _MangaReaderScreenState extends ConsumerState<MangaReaderScreen>
     }
     return _webtoonBodyProjection = MangaWebtoonReader(
       key: key,
-      immutablePageSnapshot: true,
       pages: pages,
       initialPage: initialPage,
       settings: settings,
