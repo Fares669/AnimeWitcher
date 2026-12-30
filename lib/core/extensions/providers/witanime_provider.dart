@@ -36,6 +36,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
   @visibleForTesting
   int get debugCatalogMaterializations => _debugCatalogMaterializations;
 
+  int _debugSecondaryCatalogChildVisits = 0;
+
+  @visibleForTesting
+  int get debugSecondaryCatalogChildVisits => _debugSecondaryCatalogChildVisits;
+
   int _debugShelfHeadingQueries = 0;
   int _debugShelfHeadingReads = 0;
 
@@ -691,8 +696,9 @@ class WitanimeProvider extends AnimeWitcherProvider {
     required bool upcoming,
   }) {
     final items = <String, MultimediaItem>{};
+    final secondaryContainers = Map<Element, bool>.identity();
     for (final anchor in scope.querySelectorAll('a[href]')) {
-      if (_insideSecondarySection(anchor, scope)) continue;
+      if (_insideSecondarySection(anchor, scope, secondaryContainers)) continue;
       final link = _reference(anchor.attributes['href'], uri);
       if (link == null || link.watch != null) continue;
       final image = anchor.querySelector('img');
@@ -730,22 +736,33 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return items.values.toList();
   }
 
-  static bool _insideSecondarySection(Element anchor, Element scope) {
+  bool _insideSecondarySection(
+    Element anchor,
+    Element scope,
+    Map<Element, bool> secondaryContainers,
+  ) {
     for (
       var parent = anchor.parent;
       parent != null && parent != scope;
       parent = parent.parent
     ) {
-      if (parent.localName == 'aside' || parent.localName == 'nav') return true;
-      if (parent.children.any(
-        (child) =>
-            child.localName == 'h2' &&
-            const {'الأعلى تقييمًا', 'قد يعجبك أيضًا'}.contains(_text(child)),
-      )) {
-        return true;
-      }
+      final secondary = secondaryContainers[parent] ??=
+          _isSecondaryCatalogContainer(parent);
+      if (secondary) return true;
     }
     return false;
+  }
+
+  bool _isSecondaryCatalogContainer(Element parent) {
+    if (parent.localName == 'aside' || parent.localName == 'nav') return true;
+    return parent.children.any((child) {
+      assert(() {
+        _debugSecondaryCatalogChildVisits++;
+        return true;
+      }());
+      return child.localName == 'h2' &&
+          const {'الأعلى تقييمًا', 'قد يعجبك أيضًا'}.contains(_text(child));
+    });
   }
 
   static List<Trailer> _trailers(Element main, Uri base) {

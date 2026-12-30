@@ -77,6 +77,7 @@ class _DetailsCommentsPreviewState
   bool _loadMoreFailed = false;
   int _requestGeneration = 0;
   ScrollPosition? _watchedPosition;
+  bool _listeningToPosition = false;
 
   AnimeWitcherCommentTarget? _cachedTarget;
   bool _targetResolved = false;
@@ -92,9 +93,37 @@ class _DetailsCommentsPreviewState
   void _watchPageScroll() {
     if (!mounted) return;
     final position = Scrollable.maybeOf(context)?.position;
-    if (identical(position, _watchedPosition)) return;
-    _watchedPosition?.removeListener(_onPageScroll);
-    _watchedPosition = position?..addListener(_onPageScroll);
+    if (!identical(position, _watchedPosition)) {
+      if (_listeningToPosition) {
+        _watchedPosition?.removeListener(_onPageScroll);
+      }
+      _listeningToPosition = false;
+      _watchedPosition = position;
+    }
+    _syncPageScrollListener();
+  }
+
+  bool get _canAutomaticallyAppend =>
+      !_loading &&
+      !_loadingMore &&
+      !_loadFailed &&
+      !_loadMoreFailed &&
+      _hasMore;
+
+  void _syncPageScrollListener() {
+    final position = _watchedPosition;
+    // Retain the position for initial reveal geometry, but only subscribe
+    // while a scroll could actually discover or request another page.
+    final listen = position != null &&
+        _active &&
+        (!_startedLoading || _canAutomaticallyAppend);
+    if (listen == _listeningToPosition) return;
+    _listeningToPosition = listen;
+    if (listen) {
+      position!.addListener(_onPageScroll);
+    } else {
+      position?.removeListener(_onPageScroll);
+    }
   }
 
   void _onPageScroll() {
@@ -105,13 +134,7 @@ class _DetailsCommentsPreviewState
     }
     // Completed/loading pages cannot request more. Avoid rebuilding the
     // canonical review target on every pixel of a scroll in that state.
-    if (_loading ||
-        _loadingMore ||
-        _loadFailed ||
-        _loadMoreFailed ||
-        !_hasMore) {
-      return;
-    }
+    if (!_canAutomaticallyAppend) return;
     final position = _watchedPosition;
     if (position == null || !position.hasContentDimensions) return;
     final remaining = position.maxScrollExtent - position.pixels;
@@ -127,6 +150,7 @@ class _DetailsCommentsPreviewState
         return;
       }
       _startedLoading = true;
+      _syncPageScrollListener();
       unawaited(_load());
     });
     WidgetsBinding.instance.ensureVisualUpdate();
@@ -160,7 +184,9 @@ class _DetailsCommentsPreviewState
 
   @override
   void dispose() {
-    _watchedPosition?.removeListener(_onPageScroll);
+    if (_listeningToPosition) {
+      _watchedPosition?.removeListener(_onPageScroll);
+    }
     super.dispose();
   }
 
@@ -190,6 +216,7 @@ class _DetailsCommentsPreviewState
       _targetResolved = false;
       _cachedTarget = null;
     }
+    _syncPageScrollListener();
   }
 
   bool _accepts(int generation) => mounted && _requestGeneration == generation;
@@ -211,6 +238,7 @@ class _DetailsCommentsPreviewState
       _loadFailed = false;
       _loadMoreFailed = false;
     });
+    _syncPageScrollListener();
     try {
       final page = await ref
           .read(animeWitcherAccountServiceProvider)
@@ -221,12 +249,14 @@ class _DetailsCommentsPreviewState
         _appendPage(page);
         _loading = false;
       });
+      _syncPageScrollListener();
     } catch (_) {
       if (!_accepts(generation)) return;
       setState(() {
         _loadFailed = true;
         _loading = false;
       });
+      _syncPageScrollListener();
     }
   }
 
@@ -241,6 +271,7 @@ class _DetailsCommentsPreviewState
       _loadingMore = true;
       _loadMoreFailed = false;
     });
+    _syncPageScrollListener();
     try {
       final page = await ref
           .read(animeWitcherAccountServiceProvider)
@@ -254,12 +285,14 @@ class _DetailsCommentsPreviewState
         _appendPage(page);
         _loadingMore = false;
       });
+      _syncPageScrollListener();
     } catch (_) {
       if (!_accepts(generation)) return;
       setState(() {
         _loadMoreFailed = true;
         _loadingMore = false;
       });
+      _syncPageScrollListener();
     }
   }
 

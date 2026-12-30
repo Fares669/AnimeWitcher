@@ -206,6 +206,11 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
         return null;
       case 'hive.get':
         return box.get(args[1]);
+      case 'hive.logicalRecord':
+        // Point reads use the same decoder as snapshots. Only the detached
+        // record crosses the isolate, not the raw persisted map to parse on
+        // the UI isolate. Missing rows and decode errors remain distinct.
+        return LogicalDownloadRecordV2.fromJson(box.get(args[1]));
       case 'hive.all':
         return box.toMap();
       case 'hive.metadataRows':
