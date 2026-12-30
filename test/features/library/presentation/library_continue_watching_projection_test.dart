@@ -24,6 +24,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -341,152 +342,207 @@ void main() {
         GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
         GoRoute(
           path: '/details',
-          builder: (_, state) {
-            final item = (state.extra! as DetailsRouteExtra).item;
+          pageBuilder: (_, state) {
+            final extra = state.extra! as DetailsRouteExtra;
+            final item = extra.item;
             details.add(item.url);
-            return Scaffold(body: Text('تفاصيل ${item.title}'));
+            final child = Scaffold(body: Text('تفاصيل ${item.title}'));
+            final flight = extra.flight;
+            return flight == null
+                ? MaterialPage<void>(key: state.pageKey, child: child)
+                : CardFlightPage<void>(
+                    flight: flight,
+                    detailPage: true,
+                    key: state.pageKey,
+                    child: child,
+                  );
           },
         ),
       ],
     );
     addTearDown(router.dispose);
 
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp.router(
-          routerConfig: router,
-          locale: const Locale('ar'),
-          theme: ThemeData(fontFamily: 'Readex Pro'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          builder: (_, child) =>
-              RepaintBoundary(key: _boundaryKey, child: child),
+    try {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('ar'),
+            theme: ThemeData(fontFamily: 'Readex Pro'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (_, child) =>
+                RepaintBoundary(key: _boundaryKey, child: child),
+          ),
         ),
-      ),
-    );
-    await _paint(tester);
-    const firstIndex = _rowCount - 1;
-    expect(find.byType(ContinueWatchingSection), findsOneWidget);
-    expect(_card(firstIndex), findsOneWidget);
-    final highWidth = await _readyWidth(tester, firstIndex);
-    final frame = await _hash(tester);
-    final initial = container.read(continueWatchingProvider);
-    var previous = initial;
-    final raw = storage.getContinueWatching();
-    expect(initial.map((entry) => entry.item.url), [
-      for (var i = firstIndex; i >= 0; i--) _url(i),
-    ]);
+      );
+      await _paint(tester);
+      const firstIndex = _rowCount - 1;
+      expect(find.byType(ContinueWatchingSection), findsOneWidget);
+      expect(_card(firstIndex), findsOneWidget);
+      final highWidth = await _readyWidth(tester, firstIndex);
+      final frame = await _hash(tester);
+      final initial = container.read(continueWatchingProvider);
+      var previous = initial;
+      final raw = storage.getContinueWatching();
+      expect(initial.map((entry) => entry.item.url), [
+        for (var i = firstIndex; i >= 0; i--) _url(i),
+      ]);
 
-    var projected = 0;
-    var replacements = 0;
-    var lastSection = tester.widget<ContinueWatchingSection>(
-      find.byType(ContinueWatchingSection),
-    );
-    final revision = container.read(accountDataRevisionProvider.notifier);
-    for (var i = 0; i < _updates; i++) {
-      revision.bump();
-      await tester.pump();
-      final next = container.read(continueWatchingProvider);
-      expect(next, hasLength(_rowCount));
-      expect(storage.getContinueWatching(), same(raw));
-      for (var row = 0; row < _rowCount; row++) {
-        if (!identical(next[row], previous[row])) projected++;
-      }
-      final section = tester.widget<ContinueWatchingSection>(
+      var projected = 0;
+      var replacements = 0;
+      var lastSection = tester.widget<ContinueWatchingSection>(
         find.byType(ContinueWatchingSection),
       );
-      if (!identical(section, lastSection)) replacements++;
-      lastSection = section;
-      previous = next;
-    }
-    expect(projected, _expectedProjectionReuse ? 0 : _rowCount * _updates);
-    expect(replacements, _expectedProjectionReuse ? 0 : _updates);
-    final postSync = await _hash(tester);
-    expect(postSync, frame);
-    if (_expectedProjectionReuse) {
-      expect(() => raw.clear(), throwsUnsupportedError);
-      expect(() => raw.first['position'] = -1, throwsUnsupportedError);
-      expect(() => previous[0] = previous[1], throwsUnsupportedError);
-    }
+      final revision = container.read(accountDataRevisionProvider.notifier);
+      for (var i = 0; i < _updates; i++) {
+        revision.bump();
+        await tester.pump();
+        final next = container.read(continueWatchingProvider);
+        expect(next, hasLength(_rowCount));
+        expect(storage.getContinueWatching(), same(raw));
+        for (var row = 0; row < _rowCount; row++) {
+          if (!identical(next[row], previous[row])) projected++;
+        }
+        final section = tester.widget<ContinueWatchingSection>(
+          find.byType(ContinueWatchingSection),
+        );
+        if (!identical(section, lastSection)) replacements++;
+        lastSection = section;
+        previous = next;
+      }
+      expect(projected, _expectedProjectionReuse ? 0 : _rowCount * _updates);
+      expect(replacements, _expectedProjectionReuse ? 0 : _updates);
+      final postSync = await _hash(tester);
+      expect(postSync, frame);
+      if (_expectedProjectionReuse) {
+        expect(() => raw.clear(), throwsUnsupportedError);
+        expect(() => raw.first['position'] = -1, throwsUnsupportedError);
+        expect(() => previous[0] = previous[1], throwsUnsupportedError);
+      }
 
-    // The visual quality setting is independent of the retained history list.
-    highQualityArtwork.value = false;
-    await _paint(tester);
-    final standardImage = find.descendant(
-      of: _card(firstIndex),
-      matching: find.byType(OctoImage),
-    );
-    final standardLeaf = tester.widget<OctoImage>(standardImage);
-    expect(standardLeaf.image, isA<ResizeImage>());
-    final standardWidth = (standardLeaf.image as ResizeImage).width!;
-    expect(standardWidth, lessThan(highWidth));
-    await _paint(tester);
-    final standard = await _hash(tester);
-
-    // Persist through the production notifier, then ensure the edited entry
-    // moves to the front, including its episode-specific keys and fields.
-    final actions = container.read(continueWatchingProvider.notifier);
-    await tester.runAsync(
-      () => actions.saveProgress(
-        _item(0),
-        23000,
-        40000,
-        lastEpisodeUrl: _episodeUrl(0),
-        season: 1,
-        episode: 3,
-        episodeTitle: 'بداية جديدة',
-        episodePosterUrl: _art,
-      ),
-    );
-    await _paint(tester);
-    final edited = container.read(continueWatchingProvider);
-    expect(edited, isNot(same(previous)));
-    expect(edited.first.item.url, _url(0));
-    expect(edited.first.position, 23000);
-    expect(initial.last.position, 10000);
-    final persisted = Hive.box<dynamic>(StorageService.kContinueWatchingBox);
-    expect(persisted.get(_url(0))['position'], 23000);
-    expect(persisted.get('EP_${_episodeUrl(0)}')['position'], 23000);
-    expect(_card(0), findsOneWidget);
-    await _readyWidth(tester, 0);
-    final afterEdit = await _hash(tester);
-    expect(afterEdit, isNot(standard));
-
-    final context = tester.element(_card(0));
-    final l10n = AppLocalizations.of(context)!;
-    await tester.longPress(_card(0));
-    await _paint(tester);
-    await tester.tap(find.text(l10n.viewDetails));
-    await _paint(tester);
-    expect(details, [_url(0)]);
-    expect(find.text('تفاصيل ${_item(0).title}'), findsOneWidget);
-    router.pop();
-    await _paint(tester);
-    expect(_card(0), findsOneWidget);
-    await _readyWidth(tester, 0);
-    final afterBack = await _hash(tester);
-
-    await tester.runAsync(() => actions.completeForItem(_item(0)));
-    await _paint(tester);
-    expect(_card(0), findsNothing);
-    expect(_card(firstIndex), findsOneWidget);
-    expect(persisted.get(_url(0)), isNull);
-    expect(persisted.get('EP_${_episodeUrl(0)}'), isNull);
-    expect(container.read(watchHistoryProvider).single.item.url, _url(0));
-    expect(account.isSignedIn, isFalse);
-    expect(homeLayoutRequests, ['home_sections2']);
-    expect(unexpected, isEmpty);
-    final afterComplete = await _hash(tester);
-    if (_witness) {
-      // Matched A/B prints only deterministic scoped work and pixel digests.
-      // ignore: avoid_print
-      print(
-        'C26_RESUME projected=$projected section=$replacements '
-        'decode=$highWidth/$standardWidth frames='
-        '${[frame, postSync, standard, afterEdit, afterBack, afterComplete]}',
+      // The visual quality setting is independent of the retained history list.
+      highQualityArtwork.value = false;
+      await _paint(tester);
+      final standardImage = find.descendant(
+        of: _card(firstIndex),
+        matching: find.byType(OctoImage),
       );
+      final standardLeaf = tester.widget<OctoImage>(standardImage);
+      expect(standardLeaf.image, isA<ResizeImage>());
+      final standardWidth = (standardLeaf.image as ResizeImage).width!;
+      expect(standardWidth, lessThan(highWidth));
+      await _paint(tester);
+      final standard = await _hash(tester);
+
+      // Persist through the production notifier, then ensure the edited entry
+      // moves to the front, including its episode-specific keys and fields.
+      final actions = container.read(continueWatchingProvider.notifier);
+      await tester.runAsync(
+        () => actions.saveProgress(
+          _item(0),
+          23000,
+          40000,
+          lastEpisodeUrl: _episodeUrl(0),
+          season: 1,
+          episode: 3,
+          episodeTitle: 'بداية جديدة',
+          episodePosterUrl: _art,
+        ),
+      );
+      await _paint(tester);
+      final edited = container.read(continueWatchingProvider);
+      expect(edited, isNot(same(previous)));
+      expect(edited.first.item.url, _url(0));
+      expect(edited.first.position, 23000);
+      expect(initial.last.position, 10000);
+      final persisted = Hive.box<dynamic>(StorageService.kContinueWatchingBox);
+      expect(persisted.get(_url(0))['position'], 23000);
+      expect(persisted.get('EP_${_episodeUrl(0)}')['position'], 23000);
+      expect(_card(0), findsOneWidget);
+      await _readyWidth(tester, 0);
+      final afterEdit = await _hash(tester);
+      expect(afterEdit, isNot(standard));
+
+      final context = tester.element(_card(0));
+      final l10n = AppLocalizations.of(context)!;
+      expect(_card(0).hitTestable(), findsOneWidget);
+      await tester.longPress(_card(0));
+      await _paint(tester);
+      const previewKey = ValueKey('continue-watching-preview');
+      final preview = find.byKey(previewKey, skipOffstage: false);
+      expect(preview, findsOneWidget);
+      final previewRoute = ModalRoute.of(tester.element(preview))!;
+      // CardFlight deliberately suppresses input until its spring concludes.
+      // The paint helper covers 420ms, not the route's full open transition.
+      for (var i = 0;
+          i < 100 && previewRoute.animation?.isCompleted != true;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(previewRoute.isCurrent, isTrue);
+      expect(previewRoute.animation?.isCompleted, isTrue);
+      final detailAction = find.descendant(
+        of: preview,
+        matching: find.text(l10n.viewDetails),
+      );
+      expect(detailAction.hitTestable(), findsOneWidget);
+      await tester.tap(detailAction);
+      await _paint(tester);
+      expect(details, [_url(0)]);
+      final detailsTitle = find.text('تفاصيل ${_item(0).title}');
+      expect(detailsTitle, findsOneWidget);
+      final detailRoute = ModalRoute.of(tester.element(detailsTitle))!;
+      for (var i = 0;
+          i < 100 && detailRoute.animation?.isCompleted != true;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(detailRoute.isCurrent, isTrue);
+      expect(detailRoute.animation?.isCompleted, isTrue);
+      // The landing adopts and removes the outgoing popup post-frame.
+      await tester.pump();
+      expect(preview, findsNothing);
+      expect(detailsTitle.hitTestable(), findsOneWidget);
+      router.pop();
+      await _paint(tester);
+      final exitingTitle = find.text(
+        'تفاصيل ${_item(0).title}',
+        skipOffstage: false,
+      );
+      for (var i = 0; i < 100 && exitingTitle.evaluate().isNotEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(exitingTitle, findsNothing);
+      expect(preview, findsNothing);
+      expect(_card(0), findsOneWidget);
+      expect(_card(0).hitTestable(), findsOneWidget);
+      await _readyWidth(tester, 0);
+      final afterBack = await _hash(tester);
+
+      await tester.runAsync(() => actions.completeForItem(_item(0)));
+      await _paint(tester);
+      expect(_card(0), findsNothing);
+      expect(_card(firstIndex), findsOneWidget);
+      expect(persisted.get(_url(0)), isNull);
+      expect(persisted.get('EP_${_episodeUrl(0)}'), isNull);
+      expect(container.read(watchHistoryProvider).single.item.url, _url(0));
+      expect(account.isSignedIn, isFalse);
+      expect(homeLayoutRequests, ['home_sections2']);
+      expect(unexpected, isEmpty);
+      final afterComplete = await _hash(tester);
+      if (_witness) {
+        // Matched A/B prints only deterministic scoped work and pixel digests.
+        // ignore: avoid_print
+        print(
+          'C26_RESUME projected=$projected section=$replacements '
+          'decode=$highWidth/$standardWidth frames='
+          '${[frame, postSync, standard, afterEdit, afterBack, afterComplete]}',
+        );
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
     }
-    await tester.pumpWidget(const SizedBox.shrink());
   }, variant: const TargetPlatformVariant({TargetPlatform.android}));
 }

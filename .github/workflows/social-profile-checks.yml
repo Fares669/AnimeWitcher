@@ -231,7 +231,7 @@ jobs:
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/storage/history_alias_write_scan_test.dart test/core/storage/history_snapshot_retention_test.dart test/core/storage/watch_history_hive_key_traversal_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_offline_abort_validation_test.dart test/features/manga/reader/manga_reader_offline_integrity_gate_test.dart test/features/manga/reader/manga_reader_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart --reporter expanded || rc=1
-          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/features/home/presentation/widgets/continue_watching_artwork_stability_test.dart test/features/library/presentation/library_continue_watching_projection_test.dart test/features/home/presentation/continue_watching_flight_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_C26_RESUME_WITNESS=true test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/features/home/presentation/widgets/continue_watching_artwork_stability_test.dart test/features/library/presentation/library_continue_watching_projection_test.dart test/features/home/presentation/continue_watching_flight_test.dart --reporter expanded || rc=1
           exit "$rc"
       - name: Capture actual instant details and long press
         env:
@@ -1267,7 +1267,7 @@ jobs:
       - name: Copy paired fixtures and expose original heading and Gopeed observers
         run: |
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          for path in test/core/storage/history_alias_write_scan_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/features/manga/reader/manga_offline_abort_validation_test.dart test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart; do
+          for path in test/core/storage/history_alias_write_scan_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/features/manga/reader/manga_offline_abort_validation_test.dart test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/features/library/presentation/library_continue_watching_projection_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart; do
             git show "$GITHUB_SHA:$path" > "$path"
           done
           python3 - <<'PYBASE'
@@ -1338,6 +1338,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: flutter test --no-pub --dart-define=STOCK_CONTINUE_DISK_COPY=true test/features/home/presentation/widgets/continue_watching_native_copy_test.dart --reporter expanded
+      - name: Verify original Home resume interaction and paired frames
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_C26_RESUME_WITNESS=true test/features/library/presentation/library_continue_watching_projection_test.dart --reporter expanded
       - name: Measure original Gopeed summary scan visits
         if: ${{ !cancelled() }}
         timeout-minutes: 4
