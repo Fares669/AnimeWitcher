@@ -28,11 +28,51 @@ const _profile = AnimeWitcherProfile(
 );
 const _sessionsKey = 'animewitcher_account_session_v1';
 const _profileKey = 'animewitcher_account_profile_v1';
+const _pendingEpisodeKey = 'animewitcher_account_pending_watched_v1';
 const _episodes = 'episodes_watched';
 const _chapters = 'chapters_watched';
 const _resume = 'continue_watching';
 
 class _AccountStorage extends MemoryStorageService {
+  int pendingReads = 0;
+  bool failPendingRead = false;
+  Completer<void>? pendingWriteHold;
+
+  @override
+  String? getString(String key) {
+    if (key == _pendingEpisodeKey) {
+      pendingReads++;
+      if (failPendingRead) throw StateError('fixture read failure');
+    }
+    return super.getString(key);
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    final hold = key == _pendingEpisodeKey ? pendingWriteHold : null;
+    if (hold == null) {
+      await super.setString(key, value);
+      return;
+    }
+    final existed = settings.containsKey(key);
+    final previous = settings[key];
+    if (value == null) {
+      settings.remove(key);
+    } else {
+      settings[key] = value;
+    }
+    try {
+      await hold.future;
+    } catch (_) {
+      if (existed) {
+        settings[key] = previous;
+      } else {
+        settings.remove(key);
+      }
+      rethrow;
+    }
+  }
+
   @override
   List<MultimediaItem> getLibraryItems({String? category}) => const [];
 
@@ -50,19 +90,19 @@ class _SecureStorage extends SecureTokenStorage {
 
   final values = <String, String>{};
 
-  void seed(String token) {
+  void seed(String token, {AnimeWitcherProfile profile = _profile}) {
     values[_sessionsKey] = jsonEncode(
       AnimeWitcherSession(
-        uid: _profile.uid,
+        uid: profile.uid,
         idToken: token,
         refreshToken: 'fixture-refresh',
         expiresAt: DateTime.now().add(const Duration(hours: 1)),
-        signInMethod: _profile.signInMethod,
-        email: _profile.email,
-        providerIds: _profile.providerIds,
+        signInMethod: profile.signInMethod,
+        email: profile.email,
+        providerIds: profile.providerIds,
       ).toJson(),
     );
-    values[_profileKey] = jsonEncode(_profile.toJson());
+    values[_profileKey] = jsonEncode(profile.toJson());
   }
 
   @override
@@ -239,7 +279,7 @@ class _Firestore extends FirestoreRestClient {
 }
 
 class _Fixture {
-  _Fixture() {
+  _Fixture({JsonDecoder pendingWatchedDecoder = const JsonDecoder()}) {
     secure = _SecureStorage(storage)..seed('fixture-token');
     final offline = _offlineTransport();
     firestore = _Firestore(offline);
@@ -251,6 +291,7 @@ class _Fixture {
       cloudStorage: FirebaseStorageRestClient(dio: offline),
       functions: _Functions(offline),
       diagnostics: AppDiagnostics(sink: const NoopDownloadDiagnosticsV2()),
+      pendingWatchedDecoder: pendingWatchedDecoder,
     );
   }
 
@@ -278,6 +319,160 @@ class _Fixture {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('pending watched reads reuse only the current live wire projection', () async {
+    var decodes = 0;
+    final fixture = _Fixture(pendingWatchedDecoder: JsonDecoder((key, value) {
+      if (key == null) decodes++;
+      return value;
+    }));
+    expect((await fixture.service.restoreCachedSession()).isSignedIn, isTrue);
+    final mainUrl = AnimeWitcherSyncIds.mainUrl('anime');
+    bool pending(String id) => fixture.service.hasPendingEpisodeWatched(
+      mainUrl, AnimeWitcherSyncIds.episodeUrl('anime', id),
+    );
+    final raw = jsonEncode({
+      for (var i = 0; i < 240; i++) 'anime|ep-$i': {
+        if (i % 4 == 0) 'owner_uid': _profile.uid,
+        if (i % 4 == 1) 'owner_uid': 'other-owner',
+        if (i % 4 == 3) 'owner_uid': '  ',
+        'watched': false,
+      },
+      'anime|scalar': 7,
+    });
+    await fixture.storage.setString(_pendingEpisodeKey, raw);
+    fixture.storage.pendingReads = 0;
+    for (var repeat = 0; repeat < 10; repeat++) {
+      for (var i = 0; i < 150; i++) {
+        expect(pending('ep-$i'), i % 4 != 1);
+      }
+    }
+    expect(fixture.storage.pendingReads, 1500);
+    expect(decodes, 1, reason: '1500 live raw reads of 240 rows need one decode');
+    expect(fixture.service.hasPendingEpisodeWatched('https://fixture.invalid', 'anime|ep-0'), isFalse);
+    expect(fixture.service.hasPendingEpisodeWatched(mainUrl, 'invalid'), isFalse);
+    expect(fixture.storage.pendingReads, 1500);
+    expect(pending('scalar'), isFalse);
+    expect(pending('absent'), isFalse);
+    expect(decodes, 1);
+
+    final changed = jsonEncode({
+      'anime|ep-0': {'owner_uid': 'other-owner'},
+      'anime|ep-1': {'owner_uid': _profile.uid},
+      'anime|legacy': {'owner_uid': '  '},
+    });
+    await fixture.storage.setString(_pendingEpisodeKey, changed);
+    expect(pending('ep-0'), isFalse);
+    expect(pending('ep-1'), isTrue);
+    expect(decodes, 2);
+
+    final hold = fixture.storage.pendingWriteHold = Completer<void>();
+    final tentative = fixture.storage.setString(_pendingEpisodeKey, raw);
+    expect(pending('ep-0'), isTrue);
+    expect(pending('ep-1'), isFalse);
+    expect(decodes, 3);
+    final failed = expectLater(tentative, throwsStateError);
+    hold.completeError(StateError('fixture write failed'));
+    await failed;
+    fixture.storage.pendingWriteHold = null;
+    expect(pending('ep-0'), isFalse);
+    expect(pending('ep-1'), isTrue);
+    expect(decodes, 4);
+    fixture.storage.failPendingRead = true;
+    expect(() => pending('ep-1'), throwsStateError);
+    fixture.storage.failPendingRead = false;
+    expect(pending('ep-1'), isTrue);
+    expect(decodes, 5, reason: 'Storage failures must not serve a cached answer');
+
+    fixture.secure.seed('other-token', profile: _profile.copyWith(
+      uid: 'other-owner', documentId: 'other-profile',
+    ));
+    expect((await fixture.service.restoreCachedSession()).isSignedIn, isTrue);
+    expect(pending('ep-0'), isTrue);
+    expect(pending('ep-1'), isFalse);
+    expect(decodes, 6);
+    await fixture.service.signOut();
+    expect(pending('legacy'), isTrue);
+    expect(pending('ep-0'), isFalse);
+    expect(decodes, 8, reason: 'No projection retained for a signed-out lookup');
+    fixture.secure.seed('fixture-token');
+    expect((await fixture.service.restoreCachedSession()).isSignedIn, isTrue);
+    expect(pending('ep-0'), isFalse);
+    expect(pending('ep-1'), isTrue);
+    expect(decodes, 9);
+  });
+
+  test('pending projection respects malformed/large wire rows and real flush', () async {
+    var decodes = 0;
+    final fixture = _Fixture(pendingWatchedDecoder: JsonDecoder((key, value) {
+      if (key == null) decodes++;
+      return value;
+    }));
+    await fixture.startup();
+    final mainUrl = AnimeWitcherSyncIds.mainUrl('anime');
+    bool pending(String id) => fixture.service.hasPendingEpisodeWatched(
+      mainUrl, AnimeWitcherSyncIds.episodeUrl('anime', id),
+    );
+    await fixture.storage.setString(_pendingEpisodeKey,
+      '{"anime|dup":{"owner_uid":"other-owner"},'
+      '"anime|dup":{"owner_uid":"fixture-user","watched":false}}');
+    expect(pending('dup'), isTrue);
+    expect(pending('dup'), isTrue);
+    expect(decodes, 1);
+    await fixture.storage.setString(_pendingEpisodeKey,
+      '{"anime|dup":{"owner_uid":"fixture-user"},"anime|dup":7}');
+    expect(pending('dup'), isFalse);
+    expect(decodes, 2);
+    await fixture.storage.setString(_pendingEpisodeKey, '[');
+    expect(pending('dup'), isFalse);
+    expect(pending('dup'), isFalse);
+    await fixture.storage.setString(_pendingEpisodeKey, '[]');
+    var before = decodes;
+    expect(pending('dup'), isFalse);
+    expect(pending('dup'), isFalse);
+    expect(decodes, before + 2, reason: 'Malformed top-level wire is not retained');
+
+    await fixture.storage.setString(_pendingEpisodeKey, jsonEncode({
+      'anime|complex': {'owner_uid': {'legacy': 'fixture-user'}},
+      'anime|legacy': {},
+    }));
+    before = decodes;
+    expect(pending('complex'), isFalse);
+    expect(pending('legacy'), isTrue);
+    expect(decodes, before + 2, reason: 'Complex owners use exact point checks');
+
+    await fixture.storage.setString(_pendingEpisodeKey, jsonEncode({
+      for (var i = 0; i < 2049; i++) 'anime|ep-$i': {'owner_uid': _profile.uid},
+    }));
+    before = decodes;
+    expect(pending('ep-0'), isTrue);
+    expect(pending('ep-2048'), isTrue);
+    expect(decodes, before + 2);
+    await fixture.storage.setString(_pendingEpisodeKey, jsonEncode({
+      'anime|dup': {'owner_uid': _profile.uid},
+      'ignored-padding': 'x'.padRight(1024 * 1024 + 1, 'x'),
+    }));
+    before = decodes;
+    expect(pending('dup'), isTrue);
+    expect(pending('dup'), isTrue);
+    expect(decodes, before + 2);
+
+    await fixture.storage.setString(_pendingEpisodeKey, jsonEncode({
+      'anime|new': {
+        'anime_id': 'anime', 'episode_id': 'new', 'watched': true,
+        'owner_uid': _profile.uid, 'revision': 'fixture-revision',
+      },
+    }));
+    expect(pending('new'), isTrue);
+    await fixture.service.syncAll(includeLibrary: false);
+    expect(fixture.firestore.writes, hasLength(1));
+    expect(fixture.firestore.writes.single.$1, _episodes);
+    expect(fixture.firestore.writes.single.$2, ['new']);
+    expect(fixture.firestore.writes.single.$3, isTrue);
+    expect(fixture.storage.getString(_pendingEpisodeKey), isNull);
+    expect(pending('new'), isFalse);
+  });
+
 
   test(
     'startup loads every watched ID; unchanged foreground refreshes reuse sets',

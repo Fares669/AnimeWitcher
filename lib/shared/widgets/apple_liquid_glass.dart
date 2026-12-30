@@ -338,7 +338,11 @@ class _ApplePersistentGlassHeaderScopeState
 
   @override
   Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => _publish());
+    // The native header is retired on every platform. There is no route
+    // item to publish per rebuild while it is disabled.
+    if (appleUsesPersistentLiquidGlassHeader) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _publish());
+    }
     return widget.child;
   }
 
@@ -372,6 +376,7 @@ class _ApplePersistentGlassHeaderOverlayState
     'com.animewitcher.app/persistent_glass_header',
   );
 
+  bool _nativeHeaderAttached = false;
   bool _syncScheduled = false;
   String? _lastNativeSignature;
   ApplePersistentGlassHeaderConfig? _lastRenderedActionConfig;
@@ -379,6 +384,10 @@ class _ApplePersistentGlassHeaderOverlayState
   @override
   void initState() {
     super.initState();
+    // Do not install an unused platform-message handler or controller
+    // listener on the root of every Flutter app while this feature is off.
+    if (!_usesNativeAppleLiquidGlass) return;
+    _nativeHeaderAttached = true;
     applePersistentGlassHeaderController.addListener(_handleHeaderChanged);
     _nativeHeaderChannel.setMethodCallHandler(_handleNativeHeaderCall);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scheduleNativeSync());
@@ -518,7 +527,7 @@ class _ApplePersistentGlassHeaderOverlayState
   }
 
   void _scheduleNativeSync() {
-    if (!mounted || _syncScheduled) return;
+    if (!_nativeHeaderAttached || !mounted || _syncScheduled) return;
     _syncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncScheduled = false;
@@ -534,8 +543,11 @@ class _ApplePersistentGlassHeaderOverlayState
 
   @override
   void dispose() {
-    applePersistentGlassHeaderController.removeListener(_handleHeaderChanged);
-    _nativeHeaderChannel.setMethodCallHandler(null);
+    if (_nativeHeaderAttached) {
+      applePersistentGlassHeaderController.removeListener(_handleHeaderChanged);
+      _nativeHeaderChannel.setMethodCallHandler(null);
+      _nativeHeaderAttached = false;
+    }
     super.dispose();
   }
 

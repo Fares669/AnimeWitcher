@@ -677,6 +677,11 @@ class CustomListCoverView extends StatelessWidget {
   Widget build(BuildContext context) {
     final fallback = _presetBox(cover.preset);
     final poster = cover.posterUrl;
+    // The 44dp picker and 48dp list/editor share the same tiny square
+    // poster. Keep one decode at the larger existing display size.
+    final decodeWidth = width == height && width >= 44 && width <= 48
+        ? 48.0
+        : width;
     return ExcludeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
@@ -689,7 +694,7 @@ class CustomListCoverView extends StatelessWidget {
                   imageUrl: poster,
                   fit: BoxFit.cover,
                   memCacheWidth:
-                      (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
+                      (decodeWidth * MediaQuery.devicePixelRatioOf(context)).ceil(),
                   placeholder: (_, _) => fallback,
                   errorWidget: (_, _, _) => fallback,
                 ),

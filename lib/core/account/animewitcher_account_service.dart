@@ -100,13 +100,15 @@ class AnimeWitcherAccountService {
     FirebaseStorageRestClient? cloudStorage,
     FirebaseFunctionsRestClient? functions,
     AppDiagnostics? diagnostics,
+    JsonDecoder pendingWatchedDecoder = const JsonDecoder(),
   }) : _storage = storage,
        _secureStorage = secureStorage,
        _auth = auth ?? FirebaseAuthRestClient(),
        _firestore = firestore ?? FirestoreRestClient(),
        _cloudStorage = cloudStorage ?? FirebaseStorageRestClient(),
        _functions = functions ?? FirebaseFunctionsRestClient(),
-       _diagnostics = diagnostics ?? appDiagnostics;
+       _diagnostics = diagnostics ?? appDiagnostics,
+       _pendingWatchedDecoder = pendingWatchedDecoder;
 
   static const String _sessionKey = 'animewitcher_account_session_v1';
   static const String _profileKey = 'animewitcher_account_profile_v1';
@@ -134,6 +136,11 @@ class AnimeWitcherAccountService {
   final FirebaseStorageRestClient _cloudStorage;
   final FirebaseFunctionsRestClient _functions;
   final AppDiagnostics _diagnostics;
+  final JsonDecoder _pendingWatchedDecoder;
+  static const _maxPendingWatchedRows = 2048;
+  static const _maxPendingWatchedRawLength = 1024 * 1024;
+  ({_AnimeMembershipOwner owner, String raw, Set<String> ids})?
+      _pendingWatchedProjection;
   AnimeWitcherSession? _session;
   AnimeWitcherProfile? _profile;
   DateTime? _lastSyncAt;
@@ -513,6 +520,7 @@ class AnimeWitcherAccountService {
       _session = restoredSession;
       _profile = restoredProfile;
       _sessionGeneration++;
+      _pendingWatchedProjection = null;
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[AnimeWitcherAccount] Cached restore failed: $error');
@@ -588,6 +596,7 @@ class AnimeWitcherAccountService {
 
       _session = refreshedSession;
       _profile = resolvedProfile;
+      _pendingWatchedProjection = null;
       await _persistSession();
       if (generation != _sessionGeneration || _session == null) {
         return snapshot;
@@ -663,6 +672,7 @@ class AnimeWitcherAccountService {
     );
     _session = session;
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     try {
       try {
         await _resolveProfile(
@@ -1081,6 +1091,7 @@ class AnimeWitcherAccountService {
   ) async {
     _session = session;
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     try {
       _profile = await _resolveProfile(session, createIfMissing: false);
       await _persistSession();
@@ -3897,6 +3908,7 @@ class AnimeWitcherAccountService {
 
   Future<void> _clearLocalSession() async {
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     _session = null;
     _profile = null;
     _ownedProfileDocumentIds.clear();
@@ -3937,14 +3949,18 @@ class AnimeWitcherAccountService {
     }
   }
 
-  Map<String, Map<String, dynamic>> _readPendingMutations(String storageKey) {
-    final raw = _storage.getString(storageKey);
-    if (raw == null || raw.isEmpty) {
-      return <String, Map<String, dynamic>>{};
-    }
+  Map<String, Map<String, dynamic>> _readPendingMutations(String storageKey) =>
+      _tryDecodePendingMutations(_storage.getString(storageKey)) ??
+      <String, Map<String, dynamic>>{};
+
+  Map<String, Map<String, dynamic>>? _tryDecodePendingMutations(
+    String? raw, {
+    JsonDecoder decoder = const JsonDecoder(),
+  }) {
+    if (raw == null || raw.isEmpty) return <String, Map<String, dynamic>>{};
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return <String, Map<String, dynamic>>{};
+      final decoded = decoder.convert(raw);
+      if (decoded is! Map) return null;
       final output = <String, Map<String, dynamic>>{};
       decoded.forEach((dynamic key, dynamic value) {
         if (value is Map) {
@@ -3953,7 +3969,7 @@ class AnimeWitcherAccountService {
       });
       return output;
     } catch (_) {
-      return <String, Map<String, dynamic>>{};
+      return null;
     }
   }
 
@@ -5202,13 +5218,52 @@ class AnimeWitcherAccountService {
     final animeId = AnimeWitcherSyncIds.animeIdFromUrl(mainUrl);
     final episodeId = AnimeWitcherSyncIds.episodeIdFromUrl(episodeUrl);
     if (animeId == null || episodeId == null) return false;
-    final mutation = _readPendingMutations(
-      _pendingWatchedKey,
-    )[_pendingMutationId(animeId, episodeId)];
+    final key = _pendingMutationId(animeId, episodeId);
+    final String? raw;
+    try {
+      raw = _storage.getString(_pendingWatchedKey);
+    } catch (_) {
+      _pendingWatchedProjection = null;
+      rethrow;
+    }
+    final owner = _animeMembershipOwner;
+    final cached = _pendingWatchedProjection;
+    if (owner != null && cached != null && cached.owner == owner && cached.raw == raw) {
+      return cached.ids.contains(key);
+    }
+    _pendingWatchedProjection = null;
+    final mutations = _tryDecodePendingMutations(raw, decoder: _pendingWatchedDecoder);
+    if (mutations == null) return false;
+    if (owner != null && owner == _animeMembershipOwner &&
+        raw != null && raw.isNotEmpty && raw.length <= _maxPendingWatchedRawLength &&
+        mutations.length <= _maxPendingWatchedRows) {
+      // Hold one bounded reference to the live wire value and only this
+      // session's eligible IDs. Never retain parsed mutation models here.
+      final ids = <String>{};
+      var canProject = true;
+      for (final entry in mutations.entries) {
+        final rawOwner = entry.value['owner_uid'];
+        // Leave unusual complex legacy owner values to the original point
+        // check; don't evaluate their toString on unrelated lookups.
+        if (rawOwner != null && rawOwner is! String && rawOwner is! num && rawOwner is! bool) {
+          canProject = false;
+          break;
+        }
+        final uid = _optionalString(rawOwner);
+        if (uid == null || uid == owner.uid) ids.add(entry.key);
+      }
+      if (canProject) {
+        _pendingWatchedProjection = (owner: owner, raw: raw, ids: Set<String>.unmodifiable(ids));
+        return ids.contains(key);
+      }
+    }
+    // Signed-out, malformed/oversize, or transitional owner paths preserve
+    // the exact original lookup and legacy owner-null behavior.
+    final mutation = mutations[key];
     if (mutation == null) return false;
-    final owner = _optionalString(mutation['owner_uid']);
+    final uid = _optionalString(mutation['owner_uid']);
     final currentUid = _profile?.uid;
-    return owner == null || (currentUid != null && owner == currentUid);
+    return uid == null || (currentUid != null && uid == currentUid);
   }
 
   Future<void> setEpisodeWatched({

@@ -295,6 +295,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final _animeListMalIdRequests = <String, Future<List<dynamic>>>{};
   final _aniZipEpisodeMappingRequests = <int, Future<Map<String, dynamic>?>>{};
   final _characterDocumentRequests = <String, Future<Map<String, dynamic>>>{};
+  final _trailerVideoIdRequests = <String, Future<String>>{};
   List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
@@ -5016,7 +5017,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   @override
   void invalidateDetailCaches(String url) {
-    final key = _parseAnimeUrl(url).animeId.trim();
+    final route = _parseAnimeUrl(url);
+    // Trailer reads use the exact (untrimmed) path segment.
+    _trailerVideoIdRequests.remove(route.animeId);
+    final key = route.animeId.trim();
     if (key.isEmpty) return;
     // A forced Details refresh must not join older auxiliary reads.
     for (final source in [
@@ -5058,6 +5062,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _animeListMalIdRequests.clear();
     _aniZipEpisodeMappingRequests.clear();
     _characterDocumentRequests.clear();
+    _trailerVideoIdRequests.clear();
     _invalidateMangaCatalogRequests();
     resetStaleHttpClient(_dio);
   }
@@ -5385,17 +5390,35 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return RegExp(r'^[A-Za-z0-9_-]{6,}$').hasMatch(value) ? value : '';
   }
 
+  Future<String> _readTrailerVideoId(String animeId) async {
+    final pending = _trailerVideoIdRequests[animeId];
+    if (pending != null) return pending;
+    // A rapidly reopened Details route can join the identical outstanding
+    // public read. Never cache a completed result (including missing/error).
+    final request = () async {
+      final fields = await _firestoreDocumentFields(
+        'anime_list/$animeId/details/anime_trailer',
+      );
+      if (fields.isEmpty) return '';
+      return _youtubeId(
+        fields['youtube_video_id'] ?? fields['youtubeVideoId'],
+      );
+    }();
+    _trailerVideoIdRequests[animeId] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_trailerVideoIdRequests[animeId], request)) {
+        _trailerVideoIdRequests.remove(animeId);
+      }
+    }
+  }
+
   @override
   Future<List<Trailer>> getTrailers(String url) async {
     final route = _parseAnimeUrl(url);
     if (route.animeId.isEmpty) return const <Trailer>[];
-    final fields = await _firestoreDocumentFields(
-      'anime_list/${route.animeId}/details/anime_trailer',
-    );
-    if (fields.isEmpty) return const <Trailer>[];
-    final id = _youtubeId(
-      fields['youtube_video_id'] ?? fields['youtubeVideoId'],
-    );
+    final id = await _readTrailerVideoId(route.animeId);
     if (id.isEmpty) return const <Trailer>[];
     return <Trailer>[Trailer(url: 'https://www.youtube.com/watch?v=$id')];
   }

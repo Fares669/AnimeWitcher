@@ -45,6 +45,7 @@ class _NotificationsState
   final _selectionFailure = GlobalKey();
   final _generation = RequestGeneration();
   final _pending = <String>{};
+  final _pendingChanges = ValueNotifier<int>(0);
   List<AnimeWitcherNotification> _items = [];
   FirestoreDocument? _cursor;
   CancelToken? _pageRead;
@@ -102,6 +103,7 @@ class _NotificationsState
     _cancelPageRead();
     _scroll.dispose();
     _selectionChanges.dispose();
+    _pendingChanges.dispose();
     super.dispose();
   }
 
@@ -268,7 +270,17 @@ class _NotificationsState
     final generation = _generation.current;
     final accountId = _accountId;
     if (accountId == null) return;
-    setState(() => _pending.add(item.path));
+    void changePending(VoidCallback change) {
+      if (action == 'open') {
+        // Opening a row has no feed mutation while its target is pending.
+        // Menu writes still use their existing screen-level publication.
+        change();
+        _pendingChanges.value++;
+      } else {
+        setState(change);
+      }
+    }
+    changePending(() => _pending.add(item.path));
     final navigator = Navigator.of(context);
     try {
       final service = ref.read(animeWitcherAccountServiceProvider);
@@ -347,7 +359,7 @@ class _NotificationsState
       }
     } finally {
       if (_current(generation, accountId)) {
-        setState(() => _pending.remove(item.path));
+        changePending(() => _pending.remove(item.path));
       }
     }
   }
@@ -574,7 +586,9 @@ class _NotificationsState
               icon: const Icon(Icons.close_rounded),
             )
           else
-            IconButton(
+            ValueListenableBuilder<int>(
+              valueListenable: _pendingChanges,
+              builder: (_, _, _) => IconButton(
               tooltip: appText(context, english: 'Refresh', arabic: 'تحديث'),
               onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
               icon: _loading && _items.isNotEmpty
@@ -590,6 +604,7 @@ class _NotificationsState
                       ),
                     )
                   : const Icon(Icons.refresh_rounded),
+            ),
             ),
         ],
       ),
@@ -627,7 +642,9 @@ class _NotificationsState
                           arabic: 'تعذّر تحديث الإشعارات',
                         ),
                       ),
-                      TextButton(
+                      ValueListenableBuilder<int>(
+                        valueListenable: _pendingChanges,
+                        builder: (_, _, _) => TextButton(
                         onPressed: _pending.isEmpty ? () => _load() : null,
                         child: Text(
                           appText(
@@ -636,6 +653,7 @@ class _NotificationsState
                             arabic: 'إعادة المحاولة',
                           ),
                         ),
+                      ),
                       ),
                     ],
                   ),
@@ -753,7 +771,8 @@ class _NotificationsState
     return _NotificationRow(
       key: ValueKey(item.path),
       item: item,
-      busy: _pending.contains(item.path),
+      pendingPaths: _pending,
+      pendingChanges: _pendingChanges,
       selectedPaths: selected,
       selectionChanges: selected == null ? null : _selectionChanges,
       onStartSelection: _loading || selected != null
@@ -909,7 +928,8 @@ class _NotificationRow extends StatefulWidget {
   const _NotificationRow({
     required super.key,
     required this.item,
-    required this.busy,
+    required this.pendingPaths,
+    required this.pendingChanges,
     required this.selectedPaths,
     required this.selectionChanges,
     required this.onStartSelection,
@@ -918,7 +938,8 @@ class _NotificationRow extends StatefulWidget {
   });
 
   final AnimeWitcherNotification item;
-  final bool busy;
+  final Set<String> pendingPaths;
+  final Listenable pendingChanges;
   final Set<String>? selectedPaths;
   final Listenable? selectionChanges;
   final bool Function()? onStartSelection;
@@ -934,6 +955,10 @@ class _NotificationRowState extends State<_NotificationRow> {
   bool? _largeType;
   bool _english = false;
   bool? _selected;
+  late bool _busy;
+  Object? _renderedTimeBucket;
+
+  bool get _currentBusy => widget.pendingPaths.contains(widget.item.path);
 
   bool? get _currentSelection => widget.selectedPaths?.contains(widget.item.path);
 
@@ -941,7 +966,19 @@ class _NotificationRowState extends State<_NotificationRow> {
   void initState() {
     super.initState();
     _selected = _currentSelection;
+    _busy = _currentBusy;
+    widget.pendingChanges.addListener(_updatePending);
     widget.selectionChanges?.addListener(_updateSelection);
+  }
+
+  void _updatePending() {
+    final busy = _currentBusy;
+    // Preserve the incidental timestamp refresh of the old inbox build.
+    // A stable bucket needs no string formatting or row reconstruction.
+    if (busy != _busy ||
+        relativeTimeBucket(widget.item.date) != _renderedTimeBucket) {
+      setState(() => _busy = busy);
+    }
   }
 
   void _updateSelection() {
@@ -951,6 +988,7 @@ class _NotificationRowState extends State<_NotificationRow> {
 
   @override
   void dispose() {
+    widget.pendingChanges.removeListener(_updatePending);
     widget.selectionChanges?.removeListener(_updateSelection);
     super.dispose();
   }
@@ -974,6 +1012,11 @@ class _NotificationRowState extends State<_NotificationRow> {
   @override
   void didUpdateWidget(covariant _NotificationRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.pendingChanges, widget.pendingChanges)) {
+      oldWidget.pendingChanges.removeListener(_updatePending);
+      widget.pendingChanges.addListener(_updatePending);
+    }
+    _busy = _currentBusy;
     if (!identical(oldWidget.selectionChanges, widget.selectionChanges)) {
       oldWidget.selectionChanges?.removeListener(_updateSelection);
       widget.selectionChanges?.addListener(_updateSelection);
@@ -1028,7 +1071,9 @@ class _NotificationRowState extends State<_NotificationRow> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final busy = widget.busy;
+    final busy = _busy;
+    final now = DateTime.now();
+    _renderedTimeBucket = relativeTimeBucket(item.date, now: now);
     final onAction = widget.onAction;
     final selected = _selected;
     final colors = Theme.of(context).colorScheme;
@@ -1107,6 +1152,7 @@ class _NotificationRowState extends State<_NotificationRow> {
                         formatRelativeTime(
                           item.date,
                           english: appUsesEnglish(context),
+                          now: now,
                         ),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: selectionInk ?? colors.onSurfaceVariant,
