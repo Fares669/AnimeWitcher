@@ -29,6 +29,7 @@ import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
 import 'package:animewitcher/shared/widgets/interface_effects_scope.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -74,6 +75,7 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
   final queries = <String>[];
   final favoriteQueries = <FirestoreDocument?>[];
   final activityQueries = <AnimeWitcherSocialKind>[];
+  final activityCursors = <AnimeWitcherPublicActivityCursor?>[];
   final activitySorts = <AnimeWitcherCommentSort>[];
   final openedReports = <String>[];
   final sentReports = <AnimeWitcherDiscussionReportReason>[];
@@ -184,6 +186,7 @@ class _FixtureProfiles extends AnimeWitcherAccountService {
     AnimeWitcherPublicActivityCursor? cursor,
   }) async {
     activityQueries.add(kind);
+    activityCursors.add(cursor);
     activitySorts.add(sort);
     if (activityOverride case final read?) return read();
     final isReviews = kind == AnimeWitcherSocialKind.reviews;
@@ -340,6 +343,28 @@ Future<void> _mount(
   await tester.pump();
 }
 
+class _FixtureActivityCursor extends Fake implements AnimeWitcherPublicActivityCursor {}
+
+class _CountedActivity extends AnimeWitcherComment {
+  _CountedActivity(int index,{String? body})
+      : rawPath='anime_list/fixture/comments/row-$index',
+        super(id:'row-$index',path:'anime_list/fixture/comments/row-$index',text:body??'تعليق رقم $index',userId:_visitor,userName:'نـيزوكو',likes:2,replies:0,spoiler:false);
+  final String rawPath;
+  int pathReads=0;
+  @override String get path {pathReads++;return rawPath;}
+}
+
+Future<String> _activityPagePixels(WidgetTester t) async {
+  final boundary=t.renderObject<RenderRepaintBoundary>(find.byKey(_canvas));
+  return (await t.runAsync(() async {
+    final image=await boundary.toImage();
+    try {
+      final bytes=(await image.toByteData(format:ui.ImageByteFormat.rawRgba))!;
+      return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes,bytes.lengthInBytes)).toString();
+    } finally {image.dispose();}
+  }))!;
+}
+
 void main() {
   final capturePath = Platform.environment['AW_SOCIAL_CAPTURE_DIR'];
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -354,6 +379,120 @@ void main() {
       icons.addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
       await icons.load();
     }
+  });
+
+  testWidgets('visitor activity append does not reindex distant published comments', (t) async {
+    final service=_FixtureProfiles(MemoryStorageService())..shared=true..reportSession=true;
+    final committed=<_CountedActivity>[for(var i=0;i<20;i++) _CountedActivity(i)];
+    AnimeWitcherPublicActivityCursor cursor=_FixtureActivityCursor();
+    service.activityOverride=() async=>AnimeWitcherPublicActivityPage(items:List.of(committed),cursor:cursor,hasMore:true);
+    await _mount(t,service,profileId:_visitor);
+    await t.pumpAndSettle();
+    final tile=find.byKey(const ValueKey('profile-comments'));
+    await t.ensureVisible(tile);
+    await t.pumpAndSettle();
+    expect(tile.hitTestable(),findsOneWidget);
+    await t.tap(tile.hitTestable());
+    await t.pumpAndSettle();
+    expect(service.activityQueries,[AnimeWitcherSocialKind.comments]);
+    expect(service.activityCursors,[null]);
+    final cards=find.byType(AnimeWitcherAccountActivityCard);
+    final list=find.byType(ListView);
+    final scroll=find.descendant(of:list,matching:find.byType(Scrollable));
+    final footer=find.text('عرض المزيد');
+    Finder card(_CountedActivity row)=>find.byKey(ValueKey(row.rawPath));
+    ScrollPosition position()=>t.state<ScrollableState>(scroll).position;
+    int slots()=> (t.widget<ListView>(list).childrenDelegate as SliverChildBuilderDelegate).childCount!;
+    Future<void> revealFooter() async {
+      for(var attempt=0;attempt<16 && footer.hitTestable().evaluate().isEmpty;attempt++) {
+        final p=position();
+        p.jumpTo(p.maxScrollExtent);
+        await t.pumpAndSettle();
+      }
+      expect(footer.hitTestable(),findsOneWidget);
+    }
+    expect(list,findsOneWidget);
+    expect(scroll,findsOneWidget);
+    expect(card(committed.first),findsOneWidget);
+    expect(Directionality.of(t.element(list)),TextDirection.rtl);
+    expect(find.byTooltip('الإبلاغ عن تعليق'),findsWidgets);
+    final firstRect=t.getRect(card(committed.first));
+    final frames=<String>[await _activityPagePixels(t)];
+    final distantCounts=<int>[];
+    final distantReads=<int>[];
+    final cursors=<AnimeWitcherPublicActivityCursor?>[null];
+    for(var page=0;page<6;page++) {
+      await revealFooter();
+      expect(card(committed.last),findsOneWidget);
+      final lastSize=t.getSize(card(committed.last));
+      final gate=Completer<AnimeWitcherPublicActivityPage>();
+      service.activityOverride=()=>gate.future;
+      cursors.add(cursor);
+      await t.tap(footer.hitTestable());
+      await t.pump(const Duration(milliseconds:16));
+      expect(service.activityCursors,cursors);
+      expect(find.byType(CommentListSkeleton),findsOneWidget);
+      final distant=committed.take(committed.length-12).toList(growable:false);
+      expect(distant,isNotEmpty);
+      for(final item in distant) {expect(card(item),findsNothing); item.pathReads=0;}
+      final duplicateOnly=page==2;
+      final mixed=page==1;
+      final additions=<_CountedActivity>[
+        if(!duplicateOnly) for(var i=0;i<(mixed?19:20);i++) _CountedActivity(committed.length+i),
+      ];
+      final incoming=<AnimeWitcherComment>[
+        if(duplicateOnly) for(var i=0;i<20;i++) _CountedActivity(i,body:'duplicate private body $i'),
+        if(mixed) _CountedActivity(0,body:'duplicate private body 0'),
+        ...additions,
+      ];
+      final next=_FixtureActivityCursor();
+      gate.complete(AnimeWitcherPublicActivityPage(items:incoming,cursor:next,hasMore:true));
+      await t.pumpAndSettle();
+      for(final item in distant) {expect(card(item),findsNothing);}
+      distantCounts.add(distant.length);
+      distantReads.add(distant.fold<int>(0,(sum,item)=>sum+item.pathReads));
+      expect(card(committed.last),findsOneWidget);
+      expect(t.getSize(card(committed.last)),lastSize);
+      committed.addAll(additions);
+      expect(slots(),2*committed.length+1);
+      expect(find.byType(CommentListSkeleton),findsNothing);
+      cursor=next;
+      FocusManager.instance.primaryFocus?.unfocus();
+      position().jumpTo(0);
+      await t.pumpAndSettle();
+      expect(card(committed.first),findsOneWidget);
+      expect(t.getRect(card(committed.first)),firstRect);
+      expect(find.text(committed.first.text),findsOneWidget);
+      expect(find.textContaining('duplicate private body'),findsNothing);
+      frames.add(await _activityPagePixels(t));
+    }
+    debugPrint('PROFILE_ACTIVITY_APPEND distant_rows=$distantCounts path_reads=$distantReads frames=${frames.join(",")}');
+    const baseline=bool.fromEnvironment('PROFILE_ACTIVITY_APPEND_BASELINE');
+    expect(distantReads,baseline?distantCounts:List<int>.filled(6,0));
+    expect(frames.toSet(),hasLength(1));
+    await revealFooter();
+    final denied=Completer<AnimeWitcherPublicActivityPage>();
+    service.activityOverride=()=>denied.future;
+    cursors.add(cursor);
+    await t.tap(footer.hitTestable());
+    await t.pump(const Duration(milliseconds:16));
+    expect(service.activityCursors,cursors);
+    denied.completeError(const AnimeWitcherAccountException('profile-section-private','fixture-revoked'));
+    await t.pumpAndSettle();
+    expect(cards,findsNothing);
+    expect(find.text('خاصة بصاحب الحساب'),findsOneWidget);
+    expect(find.text(committed.first.text),findsNothing);
+    expect(footer,findsNothing);
+    final refreshed=_CountedActivity(0,body:'مشاركة جديدة بنفس الهوية');
+    service.activityOverride=() async=>AnimeWitcherPublicActivityPage(items:[refreshed],cursor:null,hasMore:false);
+    unawaited(t.state<RefreshIndicatorState>(find.byType(RefreshIndicator)).show(atTop:true));
+    await t.pumpAndSettle();
+    expect(service.activityCursors,[...cursors,null]);
+    expect(find.text(refreshed.text),findsOneWidget);
+    expect(cards,findsOneWidget);
+    expect(find.text('خاصة بصاحب الحساب'),findsNothing);
+    expect(t.takeException(),isNull);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('own cached header stays visible and ellipsis opens private settings', (tester) async {

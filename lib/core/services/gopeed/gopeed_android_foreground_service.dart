@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import '../../platform/android_sdk_info.dart';
 import '../../platform/platform_capabilities.dart';
 
 /// Abstraction over `FlutterForegroundTask` static calls for unit testing.
@@ -123,8 +123,7 @@ final class GopeedAndroidForegroundService {
 
   static Future<int> _defaultReadAndroidSdkInt() async {
     try {
-      final info = await DeviceInfoPlugin().androidInfo;
-      return info.version.sdkInt;
+      return await readAndroidSdkInt();
     } catch (_) {
       // Fail closed to API 35 semantics so autoRunOnBoot stays disabled when
       // SDK version cannot be verified.

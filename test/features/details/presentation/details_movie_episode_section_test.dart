@@ -43,6 +43,15 @@ import 'package:animewitcher/shared/widgets/list_row_reveal.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
+import 'package:crypto/crypto.dart';
+import 'package:file/file.dart' as package_file;
+import 'package:file/local.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:image/image.dart' as img;
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -69,6 +78,15 @@ import '../../../support/retained_row_slide.dart';
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/settle_loading_layout.dart';
+
+CachedNetworkImageProvider _episodeArtworkSource(OctoImage widget) {
+  final image=widget.image;
+  return (image is ResizeImage ? image.imageProvider : image) as CachedNetworkImageProvider;
+}
+int? _episodeArtworkWidth(OctoImage widget) {
+  final image=widget.image;
+  return image is ResizeImage ? image.width : null;
+}
 
 EpisodeViewMode _episodeView(WidgetTester tester) =>
     ProviderScope.containerOf(
@@ -765,7 +783,255 @@ Future<void> _testTitleNewsOverlappingAppend(
   );
 }
 
+class _MeasuredEpisodeFile implements package_file.File {
+  _MeasuredEpisodeFile(this.delegate, this.encodedLength);
+  final package_file.File delegate;
+  final int encodedLength;
+  int reads=0;
+  int bytes=0;
+  @override String get path => delegate.path;
+  @override package_file.FileSystem get fileSystem => delegate.fileSystem;
+  @override Future<Uint8List> readAsBytes() async {
+    reads++;
+    final data=await delegate.readAsBytes();
+    bytes+=data.length;
+    return data;
+  }
+  @override dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+class _EpisodeDiskCache extends BaseCacheManager with ImageCacheManager {
+  final files=<String,_MeasuredEpisodeFile>{};
+  final held=<String,Completer<void>>{};
+  final requests=<({String url,String? key,Map<String,String>? headers,bool progress})>[];
+  final fileEvents=<String,int>{};
+  @override Stream<FileResponse> getFileStream(String url,{String? key,Map<String,String>? headers,bool withProgress=false}) async* {
+    requests.add((url:url,key:key,headers:headers,progress:withProgress));
+    final file=files[url];
+    if(file==null) throw StateError('Unexpected image URL: $url');
+    final gate=held[url];
+    if(gate!=null) {
+      await gate.future;
+      if(withProgress) yield DownloadProgress(url,file.encodedLength,128);
+    }
+    fileEvents.update(url,(v)=>v+1,ifAbsent:()=>1);
+    yield FileInfo(file,gate==null?FileSource.Cache:FileSource.Online,DateTime(2099),url);
+  }
+  @override dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+Uint8List _episodeFixtureJpeg(int seed) {
+  const width=960,height=540;
+  final source=Uint8List(width*height*4);
+  var state=seed;
+  for(var i=0;i<source.length;i+=4) {
+    state=(state*1664525+1013904223)&0xffffffff;
+    source[i]=state>>24; source[i+1]=state>>16; source[i+2]=state>>8; source[i+3]=255;
+  }
+  return img.encodeJpg(img.Image.fromBytes(width:width,height:height,bytes:source.buffer,order:img.ChannelOrder.rgba),quality:93);
+}
+Future<void> _waitEpisodeFixture(WidgetTester tester,bool Function() ready) async {
+  for(var i=0;i<180&&!ready();i++) {
+    await tester.runAsync(()=>Future<void>.delayed(const Duration(milliseconds:8)));
+    await tester.pump(const Duration(milliseconds:20));
+  }
+  expect(ready(),isTrue,reason:'episode cache-file fixture did not settle');
+}
+Future<Uint8List> _episodeRgba(ui.Image image) async=>Uint8List.sublistView((await image.toByteData(format:ui.ImageByteFormat.rawRgba))!);
+
+class _EpisodeCopyPaths extends PathProviderPlatform {
+  _EpisodeCopyPaths(this.root);
+  final String root;
+  @override Future<String?> getTemporaryPath() async=>root;
+  @override Future<String?> getApplicationSupportPath() async=>root;
+}
+
 void main() {
+  Directory? episodeDefaultCacheRoot;
+  tearDownAll(() => episodeDefaultCacheRoot?.deleteSync(recursive: true));
+  for(final platform in [TargetPlatform.android,TargetPlatform.iOS,TargetPlatform.windows]) {
+    testWidgets('episode disk buffer parity and actual encoded reads ($platform)',(tester) async {
+      const stock=bool.fromEnvironment('STOCK_EPISODE_DISK_COPY');
+      final native=!stock&&platform!=TargetPlatform.windows;
+      const still='https://episode-copy.fixture.invalid/still.jpg';
+      const banner='https://episode-copy.fixture.invalid/banner.jpg';
+      const replacement='https://episode-copy.fixture.invalid/replacement.jpg';
+      const broken='https://episode-copy.fixture.invalid/broken.jpg';
+      const badBanner='https://episode-copy.fixture.invalid/bad-banner.jpg';
+      final encoded=<String,Uint8List>{still:_episodeFixtureJpeg(71),banner:_episodeFixtureJpeg(72),replacement:_episodeFixtureJpeg(73),broken:Uint8List.fromList([1,2,3]),badBanner:Uint8List.fromList([4,5,6])};
+      final directory=Directory.systemTemp.createTempSync('episode-disk-buffer-');
+      final oldPaths=PathProviderPlatform.instance;
+      final managerRoot = episodeDefaultCacheRoot ??= Directory.systemTemp.createTempSync('episode-default-cache-root-');
+      PathProviderPlatform.instance=_EpisodeCopyPaths(managerRoot.path);
+      final previousManager=(await tester.runAsync(()async {
+        final manager=CachedNetworkImageProvider.defaultCacheManager;
+        try {await manager.getFileFromCache('episode-disk-init');}catch(_){}
+        return manager;
+      }))!;
+      final cache=_EpisodeDiskCache();
+      CachedNetworkImageProvider.defaultCacheManager=cache;
+      final oldQuality=highQualityArtwork.value;
+      highQualityArtwork.value=false;
+      tester.view.physicalSize=const Size(860,1600);
+      tester.view.devicePixelRatio=2;
+      imageCache..clear()..clearLiveImages();
+      addTearDown((){
+        imageCache..clear()..clearLiveImages();
+        CachedNetworkImageProvider.defaultCacheManager=previousManager;
+        PathProviderPlatform.instance=oldPaths;
+        highQualityArtwork.value=oldQuality;
+        tester.view.reset();
+        directory.deleteSync(recursive:true);
+      });
+      for(final entry in encoded.entries) {
+        final file=const LocalFileSystem().file('${directory.path}/${Uri.parse(entry.key).pathSegments.last}')..writeAsBytesSync(entry.value);
+        cache.files[entry.key]=_MeasuredEpisodeFile(file,entry.value.length);
+      }
+      final heldStill=cache.held[still]=Completer<void>();
+      final heldReplacement=cache.held[replacement]=Completer<void>();
+      final item=MultimediaItem(title:'Fixture',url:'https://episode-copy.fixture.invalid/title',posterUrl:'',bannerUrl:banner);
+      final provider=detailsControllerProvider(item.url);
+      final container=ProviderContainer(overrides:[storageServiceProvider.overrideWithValue(_Storage()),downloadsProvider.overrideWith(_EmptyDownloads.new),logicalDownloadStoreV2Provider.overrideWithValue(InMemoryLogicalDownloadStoreV2()),provider.overrideWith(()=>_ReadyDetailsController(item))]);
+      addTearDown(container.dispose);
+      final visual=ValueNotifier<({String? still,String banner,bool vertical})>((still:still,banner:banner,vertical:false));
+      addTearDown(visual.dispose);
+      Future<void> mount() => tester.pumpWidget(
+        UncontrolledProviderScope(container:container,child:MaterialApp(
+          locale:const Locale('ar'),localizationsDelegates:AppLocalizations.localizationsDelegates,
+          supportedLocales:AppLocalizations.supportedLocales,home:Scaffold(
+            body:SingleChildScrollView(child:ValueListenableBuilder<({String? still,String banner,bool vertical})>(
+              valueListenable:visual,builder:(_,state,__)=>Column(children:[
+                for(var i=0;i<2;i++) EpisodeCard(key:ValueKey('episode-disk-$i'),
+                    episode:Episode(name:'Fixture $i',url:'episode://disk-$i',episode:i+1,posterUrl:state.still),
+                    parentItem:item.copyWith(bannerUrl:state.banner),width:360,plain:true,vertical:state.vertical)
+              ]),
+            )),
+          ),
+        )),
+      );
+      Finder row(int i)=>find.byKey(ValueKey('episode-disk-$i'));
+      Finder art(int i)=>find.descendant(of:row(i),matching:find.byType(OctoImage));
+      OctoImage current()=>tester.widget<OctoImage>(art(0));
+      List<ui.Image> frames(int i)=>tester.widgetList<RawImage>(find.descendant(of:row(i),matching:find.byWidgetPredicate((w)=>w is RawImage&&w.image!=null))).map((raw)=>raw.image!).toList();
+      int requestCount(String url)=>cache.requests.where((r)=>r.url==url).length;
+      Future<void> verifyPixels(String url,{bool full=false}) async {
+        final shown=frames(0).first;
+        expect(frames(1).first.isCloneOf(shown),isTrue,reason:'two same-width rows share the real decoded frame');
+        final artWidget=current();
+        final budget=_episodeArtworkWidth(artWidget);
+        expect(_episodeArtworkSource(artWidget).url,url);
+        expect(budget,artworkDisplayDecodeWidth(paintedWidth:tester.getSize(art(0)).width,devicePixelRatio:tester.view.devicePixelRatio,highQuality:highQualityArtwork.value,sizeHighQualityToDisplay:true,bucketStandardDecode:true));
+        expect(budget==null,full);
+        expect(_episodeArtworkSource(artWidget) is QueuedPosterImageProvider,native&&!full);
+        final stockKey=await ResizeImage.resizeIfNeeded(budget,null,CachedNetworkImageProvider(url)).obtainKey(ImageConfiguration.empty);
+        final actualKey=await artWidget.image.obtainKey(ImageConfiguration.empty);
+        expect(actualKey,stockKey);
+        expect(actualKey.hashCode,stockKey.hashCode);
+        expect(artWidget.fit,BoxFit.cover);
+        expect(artWidget.filterQuality,FilterQuality.medium);
+        expect(artWidget.gaplessPlayback,isTrue);
+        expect(artWidget.fadeInDuration,Duration.zero);
+        expect(artWidget.fadeOutDuration,Duration.zero);
+        final result=(await tester.runAsync(()async {
+          final codec=await ui.instantiateImageCodec(encoded[url]!,targetWidth:budget,allowUpscaling:false);
+          final reference=(await codec.getNextFrame()).image;
+          try {
+            final actual=await _episodeRgba(shown);
+            final old=await _episodeRgba(reference);
+            return (equal:listEquals(actual,old),width:reference.width,height:reference.height,hash:sha256.convert(actual).toString());
+          }finally {reference.dispose();codec.dispose();}
+        }))!;
+        expect((shown.width,shown.height),(result.width,result.height));
+        expect(result.equal,isTrue,reason:'exact stock codec RGBA');
+        final file=cache.files[url]!;
+        debugPrintSynchronously('EPISODE_DISK_COPY platform=${platform.name} url=$url full=$full reads=${file.reads} bytes=${file.bytes} rgba=${result.hash} decoded=${shown.width}x${shown.height}');
+      }
+      await mount();
+      await _waitEpisodeFixture(tester,()=>requestCount(still)==1);
+      final originalWidget=current();
+      final budget=_episodeArtworkWidth(originalWidget)!;
+      final stockImage=ResizeImage.resizeIfNeeded(budget,null,const CachedNetworkImageProvider(still));
+      final other=stockImage.resolve(ImageConfiguration.empty);
+      expect(other.completer,same(originalWidget.image.resolve(ImageConfiguration.empty).completer));
+      final progress=<int>[];
+      final listener=ImageStreamListener((info,_)=>info.dispose(),onChunk:(chunk)=>progress.add(chunk.cumulativeBytesLoaded));
+      other.addListener(listener);
+      try {
+        heldStill.complete();
+        await _waitEpisodeFixture(tester,()=>frames(0).isNotEmpty&&frames(1).isNotEmpty);
+        expect(progress,[128]);
+        await tester.pumpAndSettle();
+        await verifyPixels(still);
+        expect(requestCount(still),1);
+        expect(cache.files[still]!.reads,native?0:1);
+        expect(cache.files[still]!.bytes,native?0:encoded[still]!.length);
+      } finally {other.removeListener(listener);}
+
+      Future<void> switchValid({required String? nextStill,required String nextBanner,required String expected,Completer<void>? gate}) async {
+        final old=frames(0).first.clone();
+        try {
+          visual.value=(still:nextStill,banner:nextBanner,vertical:false);
+          await tester.pump();
+          if(gate!=null) {
+            await _waitEpisodeFixture(tester,()=>requestCount(expected)==1);
+            expect(frames(0).any((image)=>image.isCloneOf(old)),isTrue,reason:'old still actually remains while replacement is held');
+            gate.complete();
+          }
+          await _waitEpisodeFixture(tester,()=>frames(0).any((image)=>!image.isCloneOf(old))&&frames(1).any((image)=>!image.isCloneOf(old)));
+          await tester.pumpAndSettle();
+          await verifyPixels(expected);
+          expect(requestCount(expected),1);
+          expect(cache.files[expected]!.reads,native?0:1);
+          expect(cache.files[expected]!.bytes,native?0:encoded[expected]!.length);
+        }finally{old.dispose();}
+      }
+      await switchValid(nextStill:null,nextBanner:banner,expected:banner);
+      await switchValid(nextStill:replacement,nextBanner:banner,expected:replacement,gate:heldReplacement);
+      visual.value=(still:broken,banner:banner,vertical:false);
+      await tester.pump();
+      final badKey=(await current().image.obtainKey(ImageConfiguration.empty)) as Object;
+      await _waitEpisodeFixture(tester,()=>cache.fileEvents[broken]==1&&!imageCache.statusForKey(badKey).pending&&frames(0).isEmpty&&frames(1).isEmpty);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of:row(0),matching:find.byType(ThumbnailErrorPlaceholder)),findsNothing);
+      expect(current().errorBuilder!(tester.element(art(0)),StateError('fixture'),null),isA<ColoredBox>());
+      expect(requestCount(banner),1);
+      visual.value=(still:null,banner:badBanner,vertical:false);
+      await tester.pump();
+      await _waitEpisodeFixture(tester,()=>find.descendant(of:row(0),matching:find.byType(ThumbnailErrorPlaceholder)).evaluate().isNotEmpty);
+      expect(requestCount(badBanner),1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      final badFile=cache.files[badBanner]!;
+      encoded[badBanner]=_episodeFixtureJpeg(74);
+      badFile.delegate.writeAsBytesSync(encoded[badBanner]!);
+      cache.files[badBanner]=_MeasuredEpisodeFile(badFile.delegate,encoded[badBanner]!.length);
+      await mount();
+      await _waitEpisodeFixture(tester,()=>frames(0).isNotEmpty&&frames(1).isNotEmpty);
+      await verifyPixels(badBanner);
+      expect(requestCount(badBanner),2);
+      final priorReads=cache.files[replacement]!.reads;
+      final priorBytes=cache.files[replacement]!.bytes;
+      tester.view.devicePixelRatio=7;
+      tester.view.physicalSize=const Size(2800,2100);
+      highQualityArtwork.value=true;
+      final priorFrame=frames(0).first.clone();
+      try {
+        visual.value=(still:replacement,banner:banner,vertical:true);
+        await tester.pump();
+        expect(_episodeArtworkWidth(current()),isNull);
+        await _waitEpisodeFixture(tester,()=>frames(0).any((image)=>!image.isCloneOf(priorFrame))&&frames(1).any((image)=>!image.isCloneOf(priorFrame)));
+        await tester.pumpAndSettle();
+        await verifyPixels(replacement,full:true);
+      }finally{priorFrame.dispose();}
+      expect(requestCount(replacement),2);
+      expect(cache.files[replacement]!.reads-priorReads,1);
+      expect(cache.files[replacement]!.bytes-priorBytes,encoded[replacement]!.length);
+      expect(cache.requests.every((r)=>r.progress&&r.headers==null&&r.key==null),isTrue,reason:'same default-cache contract and progress demand');
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds:11));
+    },variant:TargetPlatformVariant.only(platform),timeout:const Timeout(Duration(seconds:60)));
+  }
+
+
   Directory? episodeArtworkCache;
   tearDownAll(() => episodeArtworkCache?.deleteSync(recursive: true));
 
@@ -921,6 +1187,7 @@ void main() {
             (widget) =>
                 widget is Text ||
                 widget is CachedNetworkImage ||
+                widget is OctoImage ||
                 widget is Image ||
                 widget is InkWell,
           ),
@@ -1128,10 +1395,10 @@ void main() {
         );
         final thumbnail = find.descendant(
           of: card,
-          matching: find.byType(CachedNetworkImage),
+          matching: find.byType(OctoImage),
         );
         expect(
-          tester.widget<CachedNetworkImage>(thumbnail).imageUrl,
+          _episodeArtworkSource(tester.widget<OctoImage>(thumbnail)).url,
           bannerUrl,
         );
         expect(tester.takeException(), isNull);
@@ -2799,20 +3066,20 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final art = find.byType(CachedNetworkImage);
-      final prior = tester.widget<CachedNetworkImage>(art);
-      expect(prior.memCacheWidth, 384);
+      final art = find.byType(OctoImage);
+      final prior = tester.widget<OctoImage>(art);
+      expect(_episodeArtworkWidth(prior), 384);
       final haptics = recordHapticVibrations();
       await tester.longPress(find.byType(EpisodeCard));
       await tester.pumpAndSettle();
       expect(container.read(provider).selectedEpisodeKeys, hasLength(1));
       expect(haptics, [nativeLongPressImpact]);
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
-      expect(tester.widget<CachedNetworkImage>(art), same(prior));
+      expect(tester.widget<OctoImage>(art), same(prior));
 
       highQualityArtwork.value = false;
       await tester.pumpAndSettle();
-      expect(tester.widget<CachedNetworkImage>(art).memCacheWidth, 288);
+      expect(_episodeArtworkWidth(tester.widget<OctoImage>(art)), 288);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       // Let the dependency's delayed cache housekeeping finish off-screen.
@@ -2879,9 +3146,9 @@ void main() {
         ))),
       )));
       await tester.pumpAndSettle();
-      final art = find.byType(CachedNetworkImage);
+      final art = find.byType(OctoImage);
       final raw = find.descendant(of: find.byType(EpisodeCard), matching: find.byType(RawImage)).first;
-      CachedNetworkImage current() => tester.widget<CachedNetworkImage>(art);
+      OctoImage current() => tester.widget<OctoImage>(art);
       int? actualBudget() => artworkDisplayDecodeWidth(
         paintedWidth: tester.getSize(raw).width,
         devicePixelRatio: tester.view.devicePixelRatio,
@@ -2891,7 +3158,7 @@ void main() {
       );
       final original = current();
       final originalSize = tester.getSize(raw);
-      expect(original.memCacheWidth, actualBudget());
+      expect(_episodeArtworkWidth(original), actualBudget());
       expect(original.fit, BoxFit.cover);
       var parentBuilds = 0;
       final oldRebuildHook = debugOnRebuildDirtyWidget;
@@ -2917,44 +3184,44 @@ void main() {
       bodyFocus.requestFocus();
       await tester.pumpAndSettle();
       expect(bodyFocus.hasFocus, isTrue);
-      expect(current().memCacheWidth, actualBudget());
+      expect(_episodeArtworkWidth(current()), actualBudget());
       bodyFocus.unfocus();
       await tester.pumpAndSettle();
       // Selection changes border/focus geometry. Real constraints still own sizing.
       container.read(provider.notifier).toggleEpisodeSelection(episode);
       await tester.pumpAndSettle();
       expect(find.byIcon(Icons.check_circle_rounded), findsOneWidget);
-      expect(current().memCacheWidth, actualBudget());
+      expect(_episodeArtworkWidth(current()), actualBudget());
       container.read(provider.notifier).toggleEpisodeSelection(episode);
       await tester.pumpAndSettle();
-      final highWidth = current().memCacheWidth!;
+      final highWidth = _episodeArtworkWidth(current())!;
       highQualityArtwork.value = false;
       await tester.pumpAndSettle();
-      expect(current().memCacheWidth, actualBudget());
-      expect(current().memCacheWidth, lessThan(highWidth));
-      final standardWidth = current().memCacheWidth!;
+      expect(_episodeArtworkWidth(current()), actualBudget());
+      expect(_episodeArtworkWidth(current()), lessThan(highWidth));
+      final standardWidth = _episodeArtworkWidth(current())!;
       tester.view.devicePixelRatio = 1.5;
       await tester.pumpAndSettle();
-      expect(current().memCacheWidth, actualBudget());
-      expect(current().memCacheWidth, lessThan(standardWidth));
+      expect(_episodeArtworkWidth(current()), actualBudget());
+      expect(_episodeArtworkWidth(current()), lessThan(standardWidth));
       final previous = current();
       visual.value = (posterUrl: replacement, vertical: initialVertical, placeholder: visual.value.placeholder);
       await tester.pumpAndSettle();
       expect(tester.widget<EpisodeCard>(find.byType(EpisodeCard)).episode.posterUrl, replacement);
-      expect(current().imageUrl, replacement);
+      expect(_episodeArtworkSource(current()).url, replacement);
       expect(current(), isNot(same(previous)));
-      expect(current().memCacheWidth, actualBudget());
+      expect(_episodeArtworkWidth(current()), actualBudget());
       const newColor = Color(0xff745566);
       final oldThemeImage = current();
       visual.value = (posterUrl: replacement, vertical: initialVertical, placeholder: newColor);
       await tester.pumpAndSettle();
       expect(current(), isNot(same(oldThemeImage)));
-      expect((current().placeholder!(tester.element(art), replacement) as ColoredBox).color, newColor);
+      expect((current().placeholderBuilder!(tester.element(art)) as ColoredBox).color, newColor);
       final beforeLayoutWidth = tester.getSize(raw).width;
       visual.value = (posterUrl: replacement, vertical: !initialVertical, placeholder: newColor);
       await tester.pumpAndSettle();
-      expect(current().imageUrl, replacement);
-      expect(current().memCacheWidth, actualBudget());
+      expect(_episodeArtworkSource(current()).url, replacement);
+      expect(_episodeArtworkWidth(current()), actualBudget());
       expect(tester.getSize(raw).width, isNot(beforeLayoutWidth));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -3496,13 +3763,11 @@ void main() {
         }
         final thumbnail = find.descendant(
           of: find.byType(EpisodeCard),
-          matching: find.byType(CachedNetworkImage),
+          matching: find.byType(OctoImage),
         );
         expect(thumbnail, findsOneWidget);
         final paintedWidth = tester.getSize(thumbnail).width;
-        final decodeWidth = tester
-            .widget<CachedNetworkImage>(thumbnail)
-            .memCacheWidth;
+        final decodeWidth = _episodeArtworkWidth(tester.widget<OctoImage>(thumbnail));
         expect(paintedWidth, greaterThan(140));
         expect(
           decodeWidth,
@@ -3525,7 +3790,7 @@ void main() {
         focus.requestFocus();
         await tester.pumpAndSettle();
         expect(
-          tester.widget<CachedNetworkImage>(thumbnail).memCacheWidth,
+          _episodeArtworkWidth(tester.widget<OctoImage>(thumbnail)),
           decodeWidth,
         );
         expect(

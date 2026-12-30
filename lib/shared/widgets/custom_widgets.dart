@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -164,7 +165,12 @@ class CustomSlider extends StatefulWidget {
 
 class _CustomSliderState extends State<CustomSlider>
     with DpadSliderLifecycle<CustomSlider> {
+  static const _commitDelay = Duration(milliseconds: 500);
+
   bool _isDragging = false;
+  Stopwatch? _commitClock;
+  int _commitDueMicros = 0;
+  late double _pendingDpadValue;
 
   @override
   FocusNode? get suppliedSliderFocusNode => widget.focusNode;
@@ -176,11 +182,40 @@ class _CustomSliderState extends State<CustomSlider>
     }
     widget.onChanged?.call(newValue);
 
-    commitTimer?.cancel();
-    commitTimer = Timer(const Duration(milliseconds: 500), () {
-      widget.onChangeEnd?.call(newValue);
-      _isDragging = false;
-    });
+    // Keep every accepted D-pad value, but a held remote key need not
+    // cancel and allocate a new timer on every repeat. The monotonic
+    // deadline still commits exactly 500ms after the last accepted change.
+    final elapsed = _commitClock ??= identical(clock, const Clock())
+        ? Stopwatch()
+        : clock.stopwatch();
+    if (!elapsed.isRunning) elapsed.start();
+    _pendingDpadValue = newValue;
+    _commitDueMicros = elapsed.elapsedMicroseconds + _commitDelay.inMicroseconds;
+    commitTimer ??= Timer(_commitDelay, _wakeDpadCommit);
+  }
+
+  void _wakeDpadCommit() {
+    final elapsed = _commitClock!;
+    final remaining = _commitDueMicros - elapsed.elapsedMicroseconds;
+    if (remaining > 0) {
+      commitTimer = Timer(
+        Duration(microseconds: remaining),
+        _wakeDpadCommit,
+      );
+      return;
+    }
+    commitTimer = null;
+    elapsed
+      ..stop()
+      ..reset();
+    widget.onChangeEnd?.call(_pendingDpadValue);
+    _isDragging = false;
+  }
+
+  @override
+  void dispose() {
+    _commitClock?.stop();
+    super.dispose();
   }
 
   @override

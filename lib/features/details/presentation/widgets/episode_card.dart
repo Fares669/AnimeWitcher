@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:octo_image/octo_image.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:flutter/services.dart';
@@ -863,8 +866,10 @@ class EpisodeCard extends HookConsumerWidget {
         paintedWidth: paintedWidth,
         sizeHighQualityToDisplay: true,
         bucketStandardDecode: true,
-        builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-          imageUrl: imageUrl,
+        builder: (BuildContext context, int? decodeWidth) => OctoImage(
+          image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+              ? QueuedPosterImageProvider.defaultCacheDisk(imageUrl)
+              : CachedNetworkImageProvider(imageUrl),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
@@ -872,9 +877,9 @@ class EpisodeCard extends HookConsumerWidget {
           filterQuality: FilterQuality.medium,
           fadeInDuration: Duration.zero,
           fadeOutDuration: Duration.zero,
-          useOldImageOnUrlChange: true,
-          placeholder: (_, _) => ColoredBox(color: placeholderColor),
-          errorWidget: (_, _, _) => isEpisodeStill
+          gaplessPlayback: true,
+          placeholderBuilder: (_) => ColoredBox(color: placeholderColor),
+          errorBuilder: (_, _, _) => isEpisodeStill
               ? ColoredBox(color: placeholderColor)
               : const ThumbnailErrorPlaceholder(),
         ),

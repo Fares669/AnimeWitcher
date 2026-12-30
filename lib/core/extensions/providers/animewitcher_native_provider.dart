@@ -1791,7 +1791,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   static final _htmlTag = RegExp(r'<[^>]+>');
 
+  int _debugHtmlDecodeCalls = 0;
+
+  @visibleForTesting
+  int get debugHtmlDecodeCalls => _debugHtmlDecodeCalls;
+
   String _decodeHtml(dynamic value) {
+    assert(() {
+      _debugHtmlDecodeCalls++;
+      return true;
+    }());
     final text = _unescape.convert(_text(value));
     return (text.contains('<') ? text.replaceAll(_htmlTag, '') : text).trim();
   }
@@ -5952,7 +5961,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   String _localizedEpisodeTitle(dynamic raw) {
     if (raw is String) return _decodeHtml(raw);
+    // Non-map aliases (typically absent) cannot produce a localized title.
+    // Avoid allocating an empty map and decoding eight null locale values.
+    if (raw is! Map) return '';
     final source = _map(raw);
+    if (source.isEmpty) return '';
     for (final key in const <String>[
       'ar',
       'ar-SA',
@@ -5963,10 +5976,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       'title',
       'name',
     ]) {
-      final value = _decodeHtml(source[key]);
+      final rawValue = source[key];
+      if (rawValue == null) continue;
+      final value = _decodeHtml(rawValue);
       if (value.isNotEmpty) return value;
     }
     for (final value in source.values) {
+      if (value == null) continue;
       final text = _decodeHtml(value);
       if (text.isNotEmpty) return text;
     }

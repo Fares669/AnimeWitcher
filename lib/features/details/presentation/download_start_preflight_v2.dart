@@ -1,11 +1,11 @@
 import 'dart:io';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/domain/entity/multimedia_item.dart';
+import '../../../core/platform/android_sdk_info.dart';
 import '../../../core/platform/platform_capabilities.dart';
 import '../../../core/storage/settings_repository.dart';
 import '../../skip/data/aniskip_service.dart';
@@ -33,8 +33,8 @@ Future<void> requestDownloadPermissionsV2({
     await Permission.ignoreBatteryOptimizations.request();
   }
 
-  final androidInfo = await DeviceInfoPlugin().androidInfo;
-  if (androidInfo.version.sdkInt <= 28) {
+  final sdkInt = await readAndroidSdkInt();
+  if (sdkInt <= 28) {
     final storageStatus = await Permission.storage.status;
     if (!storageStatus.isGranted) {
       await Permission.storage.request();

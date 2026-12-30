@@ -191,6 +191,21 @@ jobs:
             test/core/extensions/providers/animewitcher_manga_mapping_allocation_test.dart \
             test/shared/widgets/native_details_warmup_test.dart \
             test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded
+      - name: Verify bounded Cycle 18 performance fixtures
+        id: cycle18_gate
+        if: contains(github.event.head_commit.message, '[cycle18-gate]')
+        timeout-minutes: 10
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            test/core/extensions/providers/animewitcher_episode_title_decode_test.dart \
+            test/core/platform/android_sdk_info_test.dart \
+            test/core/services/download_v2/download_v2_preflight_guard_test.dart \
+            test/shared/widgets/custom_slider_repeat_deadline_test.dart \
+            test/features/settings/presentation/foundation_routes_second_round_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name 'visitor activity append does not reindex distant published comments' test/features/settings/presentation/animewitcher_profile_screen_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name 'episode disk buffer parity' test/features/details/presentation/details_movie_episode_section_test.dart --reporter expanded || rc=1
+          exit "$rc"
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -202,7 +217,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -223,14 +238,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -1050,3 +1065,66 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 3
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_EARLY_EVENT_WINDOW=false test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded
+
+  cycle18-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle18-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: bb2f173dfdc513f7a25ac8f53b4c5755134e7dce
+          persist-credentials: false
+      - name: Copy paired fixtures and expose original HTML decode counter
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/extensions/providers/animewitcher_episode_title_decode_test.dart test/shared/widgets/custom_slider_repeat_deadline_test.dart test/features/details/presentation/details_movie_episode_section_test.dart test/features/settings/presentation/animewitcher_profile_screen_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p = Path('lib/core/extensions/providers/animewitcher_native_provider.dart')
+          s = p.read_text()
+          marker = '  String _decodeHtml(dynamic value) {\n'
+          assert s.count(marker) == 1
+          s = s.replace(marker, '''  int _debugHtmlDecodeCalls = 0;
+
+            @visibleForTesting
+            int get debugHtmlDecodeCalls => _debugHtmlDecodeCalls;
+
+            String _decodeHtml(dynamic value) {
+              assert(() {
+                _debugHtmlDecodeCalls++;
+                return true;
+              }());
+          ''')
+          p.write_text(s)
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original episode title decoding
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_EPISODE_TITLE_STOCK=true test/core/extensions/providers/animewitcher_episode_title_decode_test.dart --reporter expanded
+      - name: Measure original D-pad timer allocation
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=AW_DPAD_COMMIT_COALESCE=false test/shared/widgets/custom_slider_repeat_deadline_test.dart --reporter expanded
+      - name: Measure original visitor activity pagination
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=PROFILE_ACTIVITY_APPEND_BASELINE=true --plain-name 'visitor activity append does not reindex distant published comments' test/features/settings/presentation/animewitcher_profile_screen_test.dart --reporter expanded
+      - name: Measure original episode artwork encoded-file copies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_EPISODE_DISK_COPY=true --plain-name 'episode disk buffer parity' test/features/details/presentation/details_movie_episode_section_test.dart --reporter expanded

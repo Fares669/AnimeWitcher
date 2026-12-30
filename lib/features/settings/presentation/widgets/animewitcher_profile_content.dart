@@ -160,6 +160,7 @@ class _ProfilePages<T, C extends Object> extends StatefulWidget {
 
 class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>> {
   List<T> items = [];
+  Set<Object>? _seen;
   C? _cursor;
   bool loading = true;
   bool hasMore = false;
@@ -186,6 +187,7 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
     _generation++;
     setState(() {
       items = [];
+      _seen = null;
       _cursor = null;
       hasMore = false;
       loading = false;
@@ -205,6 +207,7 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
       loading = true;
       if (reset) {
         items = [];
+        _seen = null;
         hasMore = false;
         error = null;
       }
@@ -212,18 +215,26 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
     try {
       final page = await widget.fetch(cursor);
       if (!mounted || generation != _generation) return;
-      final unique = <Object>{
+      final unique = _seen ?? <Object>{
         for (final item in items) widget.identity(item),
       };
+      final newKeys = <Object>{};
+      final additions = <T>[];
+      for (final item in page.items) {
+        final key = widget.identity(item);
+        if (!unique.contains(key) && newKeys.add(key)) additions.add(item);
+      }
       setState(() {
         loading = false;
         _cursor = page.cursor;
         hasMore = page.hasMore && page.cursor != null && page.cursor != cursor;
-        items = [
-          ...items,
-          for (final item in page.items)
-            if (unique.add(widget.identity(item))) item,
-        ];
+        if (additions.isNotEmpty) items = [...items, ...additions];
+        if (hasMore) {
+          unique.addAll(newKeys);
+          _seen = unique;
+        } else {
+          _seen = null;
+        }
       });
     } catch (failure) {
       if (!mounted || generation != _generation) return;
@@ -231,10 +242,19 @@ class _ProfilePagesState<T, C extends Object> extends State<_ProfilePages<T, C>>
         loading = false;
         error = failure;
         items = [];
+        _seen = null;
         hasMore = false;
         _cursor = null;
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _generation++;
+    _seen = null;
+    items = [];
+    super.dispose();
   }
 
   @override
