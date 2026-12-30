@@ -56,12 +56,20 @@ Finder _queuePosterLeaf(String url) => find.byWidgetPredicate((w) => _downloadPo
 Finder _queueRawImage(Finder owner) => find.descendant(of: owner, matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null));
 Future<Uint8List> _queueRgba(ui.Image image) async => Uint8List.sublistView((await image.toByteData(format: ui.ImageByteFormat.rawRgba))!);
 
-Future<void> _waitQueueArt(WidgetTester t, bool Function() predicate) async {
-  for (var i = 0; i < 250 && !predicate(); i++) {
+Future<void> _waitQueueArt(
+  WidgetTester t,
+  bool Function() predicate, {
+  required String stage,
+  String Function()? diagnostics,
+}) async {
+  var polls = 0;
+  for (; polls < 250 && !predicate(); polls++) {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
     await t.pump();
   }
-  expect(predicate(), isTrue, reason: 'download poster did not finish its actual cache decode');
+  final ready = predicate();
+  debugPrintSynchronously('DOWNLOAD_POSTER_READY $stage ready=$ready polls=$polls${ready || diagnostics == null ? '' : ' ${diagnostics()}'}');
+  expect(ready, isTrue, reason: '$stage did not settle; ${ready ? '' : diagnostics?.call() ?? ''}');
 }
 
 void _assertQueueLeaf(WidgetTester t, String url, int? width, bool native) {
@@ -95,7 +103,7 @@ void _assertQueueLeaf(WidgetTester t, String url, int? width, bool native) {
 Future<String> _verifyQueueFrame(WidgetTester t, Finder owner, Uint8List encoded, int? budget, {String? networkUrl, bool native = false}) async {
   final raw = _queueRawImage(owner);
   final width = math.min(budget ?? _downloadPhotoW, _downloadPhotoW);
-  await _waitQueueArt(t, () => raw.evaluate().any((e) => (e.widget as RawImage).image?.width == width));
+  await _waitQueueArt(t, () => raw.evaluate().any((e) => (e.widget as RawImage).image?.width == width), stage: 'decoded ${networkUrl ?? 'owned file'} width=$width');
   expect(raw, findsOneWidget);
   expect(t.getSize(raw), const Size(80, 120));
   if (networkUrl != null) {
@@ -196,15 +204,30 @@ void downloadsPosterNativeCopyCases() {
           task: _task(taskId: '$tag-active-shared', filename: 'queue.mp4'), status: TaskStatus.running,
           progress: progress, item: sharedMedia, episode: _episode9(), timestamp: 30, logicalId: '$tag-live',
         );
-        final activeOther = _item(taskId: '$tag-active-other', timestamp: 29, status: TaskStatus.paused, media: otherMedia);
-        final activeBad = _item(taskId: '$tag-active-bad', timestamp: 28, status: TaskStatus.paused, media: badMedia);
+        String tracking(String id) => 'https://download-copy-title.invalid/$tag/$id/episode-9';
+        final activeOther = _item(
+          taskId: '$tag-active-other', timestamp: 29, status: TaskStatus.paused,
+          media: otherMedia, logicalId: '$tag-live-other',
+          metaData: tracking('other'), episode: _episode9().copyWith(url: tracking('other')),
+        );
+        final activeBad = _item(
+          taskId: '$tag-active-bad', timestamp: 28, status: TaskStatus.paused,
+          media: badMedia, logicalId: '$tag-live-bad',
+          metaData: tracking('bad'), episode: _episode9().copyWith(url: tracking('bad')),
+        );
         final archive = <DownloadItem>[
           _item(taskId: '$tag-archive-shared', timestamp: 10, media: sharedMedia, logicalId: '$tag-complete-shared'),
           _item(taskId: '$tag-archive-cold', timestamp: 9, media: media('cold', 'أرشيف بعيد', cold), logicalId: '$tag-cold'),
           _item(taskId: '$tag-archive-owned', timestamp: 8, media: media('owned', 'أرشيف محفوظ', ownedRemote), logicalId: localId),
           _item(taskId: '$tag-archive-corrupt', timestamp: 7, media: media('corrupt', 'أرشيف بديل', localError), logicalId: corruptId),
         ];
-        final notifier = _StubDownloadsNotifier([active(.4), activeOther, activeBad, ...archive]);
+        final rows = [active(.4), activeOther, activeBad, ...archive];
+        final notifier = _StubDownloadsNotifier(rows);
+        String diag() {
+          final rowCounts = [for (final row in rows) '${row.id}:${find.byKey(ValueKey(row.id)).evaluate().length}'];
+          final leafCounts = [for (final target in encoded.keys) '${Uri.parse(target).pathSegments.last}:leaf=${_queuePosterLeaf(target).evaluate().length},raw=${_queueRawImage(_queuePosterLeaf(target)).evaluate().length},opened=${work.opened.contains(names[target])},reads=${work.reads[names[target]] ?? 0}'];
+          return 'rows=$rowCounts artwork=$leafCounts';
+        }
         void expectCopies(String target, int copies) {
           final name = names[target]!;
           expect(work.opened.where((value) => value == name), isNotEmpty);
@@ -220,16 +243,21 @@ void downloadsPosterNativeCopyCases() {
         }
         Future<void> paint(String phase) async => debugPrintSynchronously('DOWNLOAD_POSTER_FRAME $tag $phase ${await _queuePaintHash(t, root)}');
         try {
+          expect(collapseDuplicateDownloads(rows).visible.map((row) => row.id).toList(), rows.map((row) => row.id).toList(), reason: 'Fixture tasks must remain distinct after the real queue identity projection');
           await t.pumpWidget(RepaintBoundary(key: root, child: _downloadsApp([], notifier: notifier, progressData: const {}, openDownloadsScreen: true, theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette), artworkDpr: full ? dpr : null)));
-          await _waitQueueArt(t, () => work.opened.contains(names[shared]!) && _queuePosterLeaf(shared).evaluate().length == 1);
+          await _waitQueueArt(t, () => work.opened.contains(names[shared]!) && _queuePosterLeaf(shared).evaluate().length == 1, stage: '$tag held-admission', diagnostics: diag);
           expect(budget() == null, full);
           _assertQueueLeaf(t, shared, budget(), native());
           expect(_queueRawImage(_queuePosterLeaf(shared)), findsNothing);
           expect(work.reads[names[shared]] ?? 0, 0);
           gate.complete();
-          await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(other)).evaluate().length == 1);
-          await _waitQueueArt(t, () => find.descendant(of: find.byKey(ValueKey('$tag-active-bad')), matching: find.byIcon(Icons.movie_outlined)).evaluate().isNotEmpty);
-          expect(_queueRawImage(_queuePosterLeaf(bad)), findsNothing);
+          await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(other)).evaluate().length == 1, stage: '$tag active-valid-decodes', diagnostics: diag);
+          final badRow = find.byKey(ValueKey(activeBad.id));
+          expect(badRow, findsOneWidget);
+          final badLeaf = find.descendant(of: badRow, matching: _queuePosterLeaf(bad));
+          expect(badLeaf, findsOneWidget);
+          await _waitQueueArt(t, () => find.descendant(of: badLeaf, matching: find.byIcon(Icons.movie_outlined)).evaluate().isNotEmpty, stage: '$tag corrupt-network-fallback', diagnostics: diag);
+          expect(_queueRawImage(badLeaf), findsNothing);
           await t.pump(const Duration(seconds: 2));
           await t.pump();
           final sharedHash = await verify('active', shared);
@@ -256,7 +284,7 @@ void downloadsPosterNativeCopyCases() {
           await t.tap(completed);
           await t.pumpAndSettle();
           await _awaitArtworkLookups(t);
-          await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(cold)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(localError)).evaluate().length == 1);
+          await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(cold)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(localError)).evaluate().length == 1, stage: '$tag archive-decodes', diagnostics: diag);
           await t.pump(const Duration(seconds: 2));
           await t.pump();
           expect(await verify('archive-warm', shared), sharedHash);
@@ -298,7 +326,7 @@ void downloadsPosterNativeCopyCases() {
           if (!full) {
             highQualityArtwork.value = false;
             await t.pump();
-            await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().any((e) => (e.widget as RawImage).image?.width == budget()));
+            await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().any((e) => (e.widget as RawImage).image?.width == budget()), stage: '$tag quality-decode', diagnostics: diag);
             await t.pump(const Duration(seconds: 2));
             await t.pump();
             await verify('standard', shared);
