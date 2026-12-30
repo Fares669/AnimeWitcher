@@ -2519,7 +2519,7 @@ void downloadsInteractionCases() {
         await t.pump(const Duration(milliseconds: 75));
         expect(
           find.byWidgetPredicate(
-            (w) => w is CachedNetworkImage && w.imageUrl == siblingPoster,
+            (w) => _downloadPosterLeafUrl(w) == siblingPoster,
           ),
           findsOneWidget,
         );
@@ -2527,7 +2527,7 @@ void downloadsInteractionCases() {
         await _awaitArtworkLookups(t);
         expect(
           find.byWidgetPredicate(
-            (w) => w is CachedNetworkImage && w.imageUrl == siblingPoster,
+            (w) => _downloadPosterLeafUrl(w) == siblingPoster,
           ),
           findsNothing,
         );
@@ -2600,7 +2600,7 @@ void downloadsInteractionCases() {
         await openArchive(t);
         await _awaitArtworkLookups(t);
         final normalFallback = find.byWidgetPredicate(
-          (w) => w is CachedNetworkImage && w.imageUrl == url,
+          (w) => _downloadPosterLeafUrl(w) == url,
         );
         await _pumpEpisodeArtRealTime(
           t,

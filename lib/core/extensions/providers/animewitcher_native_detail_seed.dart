@@ -344,14 +344,16 @@ class _NativeDetailsSeedCache {
     // Most card lists have no story or age information. Cheap rejection
     // avoids projecting large source maps for every card.
     final details = provider._readHitMap(source['details']);
+    // Age is required for a complete seed. Reject an incomplete row before
+    // converting its potentially long story a second time.
     if (provider._text(
+          details['age'] ?? details['age_rating'] ?? details['content_rating'],
+        ).isEmpty ||
+        provider._text(
           source['story'] ??
               source['description'] ??
               details['story'] ??
               details['description'],
-        ).isEmpty ||
-        provider._text(
-          details['age'] ?? details['age_rating'] ?? details['content_rating'],
         ).isEmpty) {
       return;
     }

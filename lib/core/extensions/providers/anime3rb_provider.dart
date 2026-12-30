@@ -615,20 +615,22 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       tableFields['إصدار'] ?? json['datePublished']?.toString() ?? '',
     );
 
-    final score =
-        _extractScore(doc) ?? _rating(json['aggregateRating']);
-    final ageRating =
-        _extractSummaryCardValue(doc, 'التصنيف العمري') ??
+    final durationFromTable = tableFields['المدة'] ?? tableFields['مدة الحلقة'];
+    final summaryValues = _extractSummaryCardValues(doc, [
+      'التقييم',
+      'التصنيف العمري',
+      if (durationFromTable == null) 'المدة',
+    ]);
+    final score = _extractScore(summaryValues['التقييم']) ??
+        _rating(json['aggregateRating']);
+    final ageRating = summaryValues['التصنيف العمري'] ??
         _string(json['contentRating']);
 
     final studio = _text(doc.querySelector('a[href*="/c/studio/"]')) ??
         tableFields['الاستديو'] ??
         tableFields['الاستوديو'];
     final durationMinutes = _extractDurationMinutes(
-      tableFields['المدة'] ??
-          tableFields['مدة الحلقة'] ??
-          _extractSummaryCardValue(doc, 'المدة') ??
-          json['duration']?.toString(),
+      durationFromTable ?? summaryValues['المدة'] ?? json['duration']?.toString(),
     );
 
     final trailers = _trailers(doc, uri);
@@ -1327,8 +1329,7 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return map;
   }
 
-  static double? _extractScore(Document doc) {
-    final raw = _extractSummaryCardValue(doc, 'التقييم');
+  static double? _extractScore(String? raw) {
     if (raw == null) return null;
     final match = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(
       normalizeLocalizedDigits(raw),
@@ -1337,14 +1338,50 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return score != null && score >= 0 && score <= 10 ? score : null;
   }
 
-  static String? _extractSummaryCardValue(Document doc, String label) {
-    for (final card in doc.querySelectorAll('div, section')) {
-      final text = _text(card);
-      if (text == null || !text.startsWith(label)) continue;
-      final rest = text.substring(label.length).trim();
-      if (rest.isNotEmpty && rest.length < 80) return rest;
+  int _debugSummaryCardQueries = 0;
+  int _debugSummaryCardTextReads = 0;
+
+  @visibleForTesting
+  int get debugSummaryCardQueries => _debugSummaryCardQueries;
+
+  @visibleForTesting
+  int get debugSummaryCardTextReads => _debugSummaryCardTextReads;
+
+  Iterable<Element> _summaryCards(Document doc) {
+    assert(() {
+      _debugSummaryCardQueries++;
+      return true;
+    }());
+    return doc.querySelectorAll('div, section');
+  }
+
+  String? _summaryCardText(Element card) {
+    assert(() {
+      _debugSummaryCardTextReads++;
+      return true;
+    }());
+    return _text(card);
+  }
+
+  Map<String, String> _extractSummaryCardValues(
+    Document doc,
+    List<String> labels,
+  ) {
+    final values = <String, String>{};
+    // Each text read recursively walks the card's subtree. Find the same
+    // first admissible value for each label without rereading large episode
+    // containers or scanning the whole document once per label.
+    for (final card in _summaryCards(doc)) {
+      final text = _summaryCardText(card);
+      if (text == null) continue;
+      for (final label in labels) {
+        if (values.containsKey(label) || !text.startsWith(label)) continue;
+        final rest = text.substring(label.length).trim();
+        if (rest.isNotEmpty && rest.length < 80) values[label] = rest;
+      }
+      if (values.length == labels.length) break;
     }
-    return null;
+    return values;
   }
 
   static ShowStatus _parseShowStatus(String raw) {

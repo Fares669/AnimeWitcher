@@ -194,6 +194,134 @@ void main() {
       _expectPixel(shot, 180, 90, _green);
     });
 
+    testWidgets('cold split views share only their pending cache lookup', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final cache = _LookupGateCache();
+      final url = 'https://fixture.invalid/${temp.path.split('/').last}-split.png';
+      final key = '$url:variant';
+      CachedNetworkImageProvider provider() => CachedNetworkImageProvider(
+        url, cacheKey: key, cacheManager: cache,
+        headers: const {'Referer': 'https://fixture.invalid'},
+      );
+      await tester.pumpWidget(_croppedViews([provider(), provider()], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(cache.keys, List.filled(stock ? 2 : 1, key));
+      // ignore: avoid_print
+      print('split_lookup pending=${cache.keys.length}');
+      cache.finishLookups(_cachedInfo(file, url));
+      await _settleViews(tester, 2);
+      expect(cache.streams, isEmpty);
+      final shot = await _shot(tester);
+      _expectPixel(shot, 60, 80, _red);
+      _expectPixel(shot, 180, 80, _green);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('shared lookup retirement and misses keep per-view source ownership', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final replacement = _source(temp, 110, 80, horizontal: true, name: 'retired-replacement.png');
+      final cache = _LookupGateCache();
+      final base = 'https://fixture.invalid/${temp.path.split('/').last}';
+      const headers = {'Referer': 'https://fixture.invalid'};
+      CachedNetworkImageProvider provider(String url) => CachedNetworkImageProvider(
+        url, cacheKey: '$url:variant', cacheManager: cache, headers: headers,
+      );
+      final first = '$base-retire.png';
+      await tester.pumpWidget(_croppedViews([provider(first), provider(first)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(cache.keys, hasLength(stock ? 2 : 1));
+      // Retire one view to a different local source while its lookup is pending.
+      await tester.pumpWidget(_croppedViews([FileImage(replacement), provider(first)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(find.descendant(of:find.byKey(const ValueKey('lookup-view-1')), matching:find.byType(SubsamplingImageRenderWidget)), findsNothing);
+      cache.streamResult = _cachedInfo(file, first);
+      cache.finishLookups(null);
+      await _settleViews(tester, 2);
+      expect(cache.streams.map((s) => (s.$1, s.$2, s.$4)), [(first, '$first:variant', true)]);
+      expect(cache.streams.single.$3, headers);
+      final retired = await _shot(tester);
+      _expectPixel(retired, 60, 40, _red);
+      _expectPixel(retired, 60, 120, _green);
+      _expectPixel(retired, 180, 40, _green);
+      _expectPixel(retired, 180, 120, _green);
+
+      // With two current consumers, a cache miss still runs two independent
+      // file-stream subscriptions carrying their original request details.
+      final oldTiles = tester.renderObjectList<RenderSubsamplingImage>(find.byType(SubsamplingImageRenderWidget)).map((r)=>r.tilingEngine.baseTiles.single.image).toList();
+      final next = '$base-both-miss.png';
+      await tester.pumpWidget(_croppedViews([provider(next), provider(next)], [_rightHalf, _leftHalf]));
+      await tester.pump();
+      expect(find.byType(SubsamplingImageRenderWidget), findsNothing);
+      expect(cache.keys, hasLength(stock ? 4 : 2));
+      cache.streamResult = _cachedInfo(file, next);
+      cache.finishLookups(null);
+      await _settleViews(tester, 2);
+      final nextTiles = tester.renderObjectList<RenderSubsamplingImage>(find.byType(SubsamplingImageRenderWidget)).map((r)=>r.tilingEngine.baseTiles.single.image).toList();
+      for (var i = 0; i < nextTiles.length; i++) {
+        expect(nextTiles[i], isNot(same(oldTiles[i])));
+      }
+      expect(cache.streams.map((s) => (s.$1, s.$2, s.$4)), [
+        (first, '$first:variant', true),
+        (next, '$next:variant', true),
+        (next, '$next:variant', true),
+      ]);
+      for (final stream in cache.streams) {
+        expect(stream.$3, headers);
+      }
+      final missed = await _shot(tester);
+      _expectPixel(missed, 60, 40, _green);
+      _expectPixel(missed, 60, 120, _green);
+      _expectPixel(missed, 180, 40, _red);
+      _expectPixel(missed, 180, 120, _red);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('failed lookup retires and exact manager and key keep separate results', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final otherFile = _source(temp, 110, 80, horizontal: true, name: 'other-manager.png');
+      final a = _LookupGateCache();
+      final b = _LookupGateCache();
+      final url = 'https://fixture.invalid/${temp.path.split('/').last}-separate.png';
+      final key = '$url:one';
+      final otherKey = '$url:two';
+      CachedNetworkImageProvider provider(_LookupGateCache manager, String cacheKey) =>
+          CachedNetworkImageProvider(url, cacheKey: cacheKey, cacheManager: manager);
+      await tester.pumpWidget(_croppedViews([provider(a, key), provider(a, key)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      final before = stock ? 2 : 1;
+      expect(a.keys, List.filled(before, key));
+      // Error from a retired pair cannot become a negative cache or affect
+      // later source owners. Each actual waiter handles its own failure.
+      await tester.pumpWidget(const SizedBox.shrink());
+      a.failLookups();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(_croppedViews([
+        provider(a, key), provider(a, otherKey), provider(b, key),
+      ], [_leftHalf, _leftHalf, _leftHalf]));
+      await tester.pump();
+      expect(a.keys.skip(before), unorderedEquals([key, otherKey]));
+      expect(b.keys, [key]);
+      a.finishLookups(_cachedInfo(file, url));
+      b.finishLookups(_cachedInfo(otherFile, url));
+      await _settleViews(tester, 3);
+      expect(a.streams, isEmpty);
+      expect(b.streams, isEmpty);
+      final separate = await _shot(tester);
+      _expectPixel(separate, 40, 120, _red);
+      _expectPixel(separate, 120, 120, _red);
+      _expectPixel(separate, 200, 120, _green);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('continuous tall page still paints the later tile', (
       tester,
     ) async {
@@ -329,5 +457,70 @@ class _BlockedFileCache extends Fake implements BaseCacheManager {
   }) {
     lookups++;
     return response.future;
+  }
+}
+
+const _leftHalf = Rect.fromLTWH(0, 0, 55, 80);
+const _rightHalf = Rect.fromLTWH(55, 0, 55, 80);
+
+Widget _croppedViews(List<ImageProvider<Object>> providers, List<Rect> regions) =>
+    _scene(const Size(240, 160), Row(children: [
+      for (var i = 0; i < providers.length; i++)
+        Expanded(child: SubsamplingScaleImageView(
+          key: ValueKey('lookup-view-$i'), image: providers[i], srcRect: regions[i],
+        )),
+    ]));
+
+FileInfo _cachedInfo(File file, String url) => FileInfo(
+  const LocalFileSystem().file(file.path), FileSource.Cache, DateTime(2030), url,
+);
+
+Future<void> _settleViews(WidgetTester tester, int count) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+    await tester.pump(const Duration(milliseconds: 16));
+    final views = tester.renderObjectList<RenderSubsamplingImage>(
+      find.byType(SubsamplingImageRenderWidget),
+    ).toList();
+    if (views.length == count &&
+        views.every((view) => view.tilingEngine.isBaseLayerReady())) {
+      await tester.pump();
+      return;
+    }
+  }
+  fail('Reader did not finish loading split views');
+}
+
+class _LookupGateCache extends Fake implements BaseCacheManager {
+  final keys = <String>[];
+  final pending = <Completer<FileInfo?>>[];
+  final streams = <(String, String?, Map<String, String>?, bool)>[];
+  FileInfo? streamResult;
+
+  @override
+  Future<FileInfo?> getFileFromCache(String key, {bool ignoreMemCache = false}) {
+    keys.add(key);
+    final response = Completer<FileInfo?>();
+    pending.add(response);
+    return response.future;
+  }
+
+  void finishLookups(FileInfo? value) {
+    for (final response in pending) {
+      if (!response.isCompleted) response.complete(value);
+    }
+  }
+
+  void failLookups() {
+    for (final response in pending) {
+      if (!response.isCompleted) response.completeError(StateError('retired lookup'));
+    }
+  }
+
+  @override
+  Stream<FileResponse> getFileStream(String url, {String? key,
+      Map<String, String>? headers, bool withProgress = false}) {
+    streams.add((url, key, headers, withProgress));
+    return Stream<FileResponse>.value(streamResult!);
   }
 }

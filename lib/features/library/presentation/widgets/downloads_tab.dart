@@ -8,7 +8,9 @@ import 'dart:io';
 
 import '../../../../core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:octo_image/octo_image.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform, listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
@@ -51,6 +53,21 @@ import '../../../../core/utils/file_size_formatter.dart';
 import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
 import '../../../../shared/widgets/touch_long_press_feedback.dart';
+
+Widget _downloadNetworkPoster(String url, int? decodeWidth, Widget Function() placeholder) => OctoImage(
+  image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+      ? QueuedPosterImageProvider.defaultCacheDisk(url)
+      : CachedNetworkImageProvider(url),
+  width: 80,
+  height: 120,
+  fit: BoxFit.cover,
+  memCacheWidth: decodeWidth,
+  filterQuality: FilterQuality.medium,
+  // CachedNetworkImage supplies this empty placeholder even when callers
+  // omit one, preserving its normal fade transition.
+  placeholderBuilder: (_) => Container(),
+  errorBuilder: (_, _, _) => placeholder(),
+);
 
 Future<String?> _resolveLocalPlaybackUrl(
   WidgetRef ref,
@@ -1682,15 +1699,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                 final remote = url;
                 Widget fallback() => remote == null
                     ? placeholder()
-                    : CachedNetworkImage(
-                        imageUrl: remote,
-                        width: 80,
-                        height: 120,
-                        fit: BoxFit.cover,
-                        memCacheWidth: decodeWidth,
-                        filterQuality: FilterQuality.medium,
-                        errorWidget: (_, _, _) => placeholder(),
-                      );
+                    : _downloadNetworkPoster(remote, decodeWidth, placeholder);
                 final saved = snapshot.data;
                 if (saved != null) {
                   return Image(
@@ -2639,15 +2648,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile>
           : ArtworkDecode(
               paintedWidth: 80,
               sizeHighQualityToDisplay: true,
-              builder: (context, decodeWidth) => CachedNetworkImage(
-                imageUrl: url,
-                width: 80,
-                height: 120,
-                fit: BoxFit.cover,
-                memCacheWidth: decodeWidth,
-                filterQuality: FilterQuality.medium,
-                errorWidget: (_, _, _) => placeholder(),
-              ),
+              builder: (context, decodeWidth) => _downloadNetworkPoster(url, decodeWidth, placeholder),
             ),
     );
   }

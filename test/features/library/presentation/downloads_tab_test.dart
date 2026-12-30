@@ -3,6 +3,7 @@ import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -36,6 +37,11 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:file/file.dart' as artwork_fs;
+import 'package:flutter/foundation.dart' show debugPrintSynchronously, listEquals;
+import 'package:image/image.dart' as artwork_image;
+import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -55,6 +61,15 @@ import '../../../support/widget_completion.dart';
 part 'downloads_interaction_cases.dart';
 part 'downloads_job_guard_cases.dart';
 part 'downloads_identity_guard_cases.dart';
+part 'downloads_poster_native_copy_cases.dart';
+
+String? _downloadPosterLeafUrl(Widget widget) {
+  if (widget is! OctoImage) return null;
+  final image = widget.image;
+  final source = image is ResizeImage ? image.imageProvider : image;
+  return source is CachedNetworkImageProvider ? source.url : null;
+}
+
 
 class _ArtworkPaths extends PathProviderPlatform {
   _ArtworkPaths(this.root);
@@ -437,6 +452,7 @@ Widget _downloadsApp(
   Map<String, DownloadProgressData>? progressData,
   DownloadManagerV2? manager,
   bool openDownloadsScreen = false,
+  double? artworkDpr,
 }) {
   Widget home = openDownloadsScreen
       ? const DownloadsScreen()
@@ -480,6 +496,10 @@ Widget _downloadsApp(
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: theme == null,
+      builder: artworkDpr == null ? null : (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(devicePixelRatio: artworkDpr),
+        child: child!,
+      ),
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -909,7 +929,7 @@ void main() {
       media: _blackTorch().copyWith(posterUrl: url),
     );
     final remote = find.byWidgetPredicate(
-      (widget) => widget is CachedNetworkImage && widget.imageUrl == url,
+      (widget) => _downloadPosterLeafUrl(widget) == url,
     );
     await tester.pumpWidget(
       _downloadsApp([
@@ -1048,9 +1068,7 @@ void main() {
       final remote = find.descendant(
         of: headerDecode,
         matching: find.byWidgetPredicate(
-          (w) =>
-              w is CachedNetworkImage &&
-              (w.imageUrl == originalUrl || w.imageUrl == replacementUrl),
+          (w) => _downloadPosterLeafUrl(w) == originalUrl || _downloadPosterLeafUrl(w) == replacementUrl,
         ),
       );
       final posterImage = find.descendant(
@@ -1908,12 +1926,11 @@ void main() {
       await tester.pumpAndSettle();
       final live = find.byKey(const ValueKey('browse-live'));
       final retainedNetwork = find.byWidgetPredicate(
-        (widget) =>
-            widget is CachedNetworkImage && widget.imageUrl == posterUrl,
+        (widget) => _downloadPosterLeafUrl(widget) == posterUrl,
       );
 
       expect(
-        find.descendant(of: live, matching: find.byType(CachedNetworkImage)),
+        find.descendant(of: live, matching: find.byType(OctoImage)),
         findsNothing,
         reason: 'a download without a poster must not query an empty URL',
       );
@@ -4429,4 +4446,5 @@ void main() {
     expect(find.text('274KB/s'), findsNothing);
     expect(find.text('274 KB/s'), findsNothing);
   });
+  downloadsPosterNativeCopyCases();
 }

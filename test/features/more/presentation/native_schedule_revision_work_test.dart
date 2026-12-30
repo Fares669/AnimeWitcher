@@ -186,12 +186,34 @@ Map<Key, MultimediaCard> _cards(WidgetTester tester) => {
     card.key!: card,
 };
 
-Future<void> _tapDay(WidgetTester tester, String day) async {
+Future<void> _tapDay(
+  WidgetTester tester,
+  String day, {
+  bool Function()? loadingReached,
+}) async {
   final tab = find.widgetWithText(Tab, day);
   await tester.ensureVisible(tab);
   await tester.pumpAndSettle();
   await tester.tap(tab.hitTestable());
-  await tester.pumpAndSettle();
+  if (loadingReached == null) {
+    await tester.pumpAndSettle();
+    return;
+  }
+
+  // The caller deliberately holds this request, so its visible loading
+  // shimmer may keep scheduling frames. Wait for the requested tab and
+  // intercepted request, not global animation quiescence.
+  final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
+  final targetIndex = animeWitcherBroadcastDays.indexOf(day);
+  for (var frame = 0; frame < 125; frame++) {
+    await tester.pump(const Duration(milliseconds: 16));
+    if (controller.index == targetIndex &&
+        !controller.indexIsChanging &&
+        loadingReached()) {
+      return;
+    }
+  }
+  fail('The held request for $day did not start on the selected tab');
 }
 
 void main() {
@@ -291,7 +313,11 @@ void main() {
         (day) => day != initial && day != secondary,
       );
       offline.holdNext = true;
-      await _tapDay(tester, thirdDay);
+      await _tapDay(
+        tester,
+        thirdDay,
+        loadingReached: () => offline.held?.day == thirdDay,
+      );
       expect(offline.held!.day, thirdDay);
       final beforePending = offline.schedule.length;
       reviser.bump();

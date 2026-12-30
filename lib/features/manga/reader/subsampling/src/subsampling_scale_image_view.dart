@@ -960,6 +960,40 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     return path;
   }
 
+  // Split views can ask for the same uncached-on-this-view path before
+  // either lookup returns. Share only that manager's exact pending lookup,
+  // not progress streams, downloads, or any view's source ownership.
+  static final _pendingNetworkFileLookups =
+      Map<BaseCacheManager, Map<String, Future<FileInfo?>>>.identity();
+
+  static Future<FileInfo?> _lookupNetworkFile(
+    BaseCacheManager manager,
+    String key,
+  ) {
+    final byKey = _pendingNetworkFileLookups.putIfAbsent(manager, () => {});
+    final pending = byKey[key];
+    if (pending != null) return pending;
+    final complete = Completer<FileInfo?>();
+    final shared = complete.future;
+    byKey[key] = shared;
+    unawaited(() async {
+      try {
+        complete.complete(await manager.getFileFromCache(key));
+      } catch (error, stack) {
+        complete.completeError(error, stack);
+      } finally {
+        if (identical(byKey[key], shared)) {
+          byKey.remove(key);
+          if (byKey.isEmpty &&
+              identical(_pendingNetworkFileLookups[manager], byKey)) {
+            _pendingNetworkFileLookups.remove(manager);
+          }
+        }
+      }
+    }());
+    return shared;
+  }
+
   /// The downloaded file for [provider], fetched into the cache first when
   /// it is not there yet, or null if it cannot be had.
   Future<String?> _cachedNetworkFile(
@@ -983,7 +1017,7 @@ class _SubsamplingScaleImageViewState extends State<SubsamplingScaleImageView>
     final bounded = standardProvider && suppliedManager == null;
     final manager = suppliedManager ?? DefaultCacheManager();
     try {
-      final cached = await manager.getFileFromCache(key);
+      final cached = await _lookupNetworkFile(manager, key);
       if (!isCurrentSource()) return null;
       if (cached != null && cached.file.existsSync()) {
         return _rememberNetworkFile(key, cached.file.path, bounded: bounded);
