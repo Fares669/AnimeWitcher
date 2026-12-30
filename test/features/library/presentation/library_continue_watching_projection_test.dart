@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -28,6 +29,7 @@ import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 // This exercises the existing Material build of the real Home route.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -199,6 +201,47 @@ Future<void> _paint(WidgetTester tester) async {
   }
 }
 
+/// Drain the real cache/Hive/worker operation while the widget test can
+/// still pump work queued in its fake-async zone.
+Future<void> _finishIoWithPumps(
+  WidgetTester tester,
+  String label,
+  Future<void> Function() operation,
+) async {
+  var done = false;
+  Object? failure;
+  StackTrace? failureStack;
+  late Stopwatch elapsed;
+  final started = await tester.runAsync(() async {
+    elapsed = Stopwatch()..start();
+    unawaited(Future<void>.sync(operation).then<void>((_) {
+      done = true;
+    }, onError: (Object error, StackTrace stack) {
+      failure = error;
+      failureStack = stack;
+      done = true;
+    }));
+    return true;
+  });
+  expect(started, isTrue, reason: 'Could not start cleanup: $label');
+  const budget = Duration(seconds: 10);
+  while (!done && elapsed.elapsed < budget) {
+    await tester.pump(const Duration(milliseconds: 10));
+    if (!done) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+  }
+  elapsed.stop();
+  if (!done) {
+    throw TimeoutException('Resume fixture cleanup timed out: $label', budget);
+  }
+  if (failure != null) {
+    Error.throwWithStackTrace(failure!, failureStack!);
+  }
+}
+
 Finder _card(int index) {
   final url = _url(index);
   return find.byWidgetPredicate(
@@ -255,6 +298,7 @@ void main() {
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
     highQualityArtwork.value = true;
     addTearDown(() {
+      PathProviderPlatform.instance = paths;
       tester.view.reset();
       VisibilityDetectorController.instance.notifyNow();
       VisibilityDetectorController.instance.updateInterval = visibility;
@@ -302,67 +346,59 @@ void main() {
       return (temp: temp, worker: worker, storage: storage, cache: cache);
     });
     final storage = fixture!.storage;
-    addTearDown(() async {
-      try {
-        await fixture.cache.dispose();
-        await fixture.worker.close();
-        await Hive.close();
-        await fixture.temp.delete(recursive: true);
-      } finally {
-        PathProviderPlatform.instance = paths;
-      }
-    });
-
-    final unexpected = <String>[];
-    final homeLayoutRequests = <String>[];
-    final source = _Source(storage, unexpected, homeLayoutRequests);
-    final account = AnimeWitcherAccountService(
-      storage: storage,
-      secureStorage: _Secure(storage),
-    );
-    final container = ProviderContainer(
-      overrides: [
-        storageServiceProvider.overrideWithValue(storage),
-        animeWitcherAccountServiceProvider.overrideWithValue(account),
-        animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
-        extensionManagerProvider.overrideWithValue([source]),
-        activeProviderProvider.overrideWithValue(source),
-        mangaHasOwnTabProvider.overrideWithValue(false),
-        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        homeMalRankingPageProvider.overrideWith(
-          (_, _) async =>
-              const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final details = <String>[];
-    final router = GoRouter(
-      routes: [
-        GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
-        GoRoute(
-          path: '/details',
-          pageBuilder: (_, state) {
-            final extra = state.extra! as DetailsRouteExtra;
-            final item = extra.item;
-            details.add(item.url);
-            final child = Scaffold(body: Text('تفاصيل ${item.title}'));
-            final flight = extra.flight;
-            return flight == null
-                ? MaterialPage<void>(key: state.pageKey, child: child)
-                : CardFlightPage<void>(
-                    flight: flight,
-                    detailPage: true,
-                    key: state.pageKey,
-                    child: child,
-                  );
-          },
-        ),
-      ],
-    );
-    addTearDown(router.dispose);
-
+    ProviderContainer? cleanupContainer;
+    GoRouter? cleanupRouter;
+    var bodyFailed = false;
     try {
+      final unexpected = <String>[];
+      final homeLayoutRequests = <String>[];
+      final source = _Source(storage, unexpected, homeLayoutRequests);
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: _Secure(storage),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+          homeMalRankingPageProvider.overrideWith(
+            (_, _) async =>
+                const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+          ),
+        ],
+      );
+      cleanupContainer = container;
+      final details = <String>[];
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
+          GoRoute(
+            path: '/details',
+            pageBuilder: (_, state) {
+              final extra = state.extra! as DetailsRouteExtra;
+              final item = extra.item;
+              details.add(item.url);
+              final child = Scaffold(body: Text('تفاصيل ${item.title}'));
+              final flight = extra.flight;
+              return flight == null
+                  ? MaterialPage<void>(key: state.pageKey, child: child)
+                  : CardFlightPage<void>(
+                      flight: flight,
+                      detailPage: true,
+                      key: state.pageKey,
+                      child: child,
+                    );
+            },
+          ),
+        ],
+      );
+      cleanupRouter = router;
+
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
@@ -541,8 +577,71 @@ void main() {
           '${[frame, postSync, standard, afterEdit, afterBack, afterComplete]}',
         );
       }
+    } catch (_) {
+      bodyFailed = true;
+      rethrow;
     } finally {
-      await tester.pumpWidget(const SizedBox.shrink());
+      Object? cleanupError;
+      StackTrace? cleanupStack;
+      Future<bool> attempt(
+        String label,
+        Future<void> Function() step, {
+        bool real = false,
+      }) async {
+        debugPrintSynchronously('RESUME_CLEANUP begin $label');
+        try {
+          if (real) {
+            await _finishIoWithPumps(tester, label, step);
+          } else {
+            await step();
+          }
+          debugPrintSynchronously('RESUME_CLEANUP done $label');
+          return true;
+        } catch (error, stack) {
+          debugPrintSynchronously('RESUME_CLEANUP failed $label: $error\n$stack');
+          cleanupError ??= error;
+          cleanupStack ??= stack;
+          return false;
+        }
+      }
+      try {
+        await attempt(
+          'unmount',
+          () => tester.pumpWidget(const SizedBox.shrink()),
+        );
+        await attempt('router', () async { cleanupRouter?.dispose(); });
+        await attempt('container', () async { cleanupContainer?.dispose(); });
+        await attempt('image owners', () async {
+          VisibilityDetectorController.instance.notifyNow();
+          imageCache..clear()..clearLiveImages();
+          await tester.pump();
+        });
+        // Home's real layout fetch queues a settings write. Drain its lock
+        // while the widget clock can still service all pending callbacks.
+        final settingsDrained = await attempt(
+          'settings flush',
+          () => Hive.box<dynamic>(StorageService.kSettingsBox).flush(),
+          real: true,
+        );
+        final cacheClosed = await attempt('cache close', fixture.cache.dispose, real: true);
+        final workerClosed = await attempt('worker close', fixture.worker.close, real: true);
+        final hiveClosed = await attempt('Hive close', Hive.close, real: true);
+        if (settingsDrained && cacheClosed && workerClosed && hiveClosed) {
+          await attempt('temp delete', () async {
+            await fixture.temp.delete(recursive: true);
+          }, real: true);
+        } else {
+          // Do not delete the disposable fixture while outstanding I/O owns
+          // it. Fail explicitly after attempting all independent closures.
+          debugPrintSynchronously('RESUME_CLEANUP retained temp after unsuccessful close');
+        }
+      } finally {
+        PathProviderPlatform.instance = paths;
+      }
+      if (cleanupError != null && !bodyFailed) {
+        Error.throwWithStackTrace(cleanupError!, cleanupStack!);
+      }
     }
-  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}),
+      timeout: const Timeout(Duration(minutes: 2)));
 }
