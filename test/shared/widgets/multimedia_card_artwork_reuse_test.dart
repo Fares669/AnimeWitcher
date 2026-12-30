@@ -91,7 +91,7 @@ void main() {
       cache..clear()..clearLiveImages();
       highQualityArtwork.value=oldQuality; artworkFallbackEnabled.value=oldFallback; malArtworkUnreachable.value=oldHost;
       configureArtworkMemoryClass(lowRamAndroid:oldLowRam);
-      debugDefaultTargetPlatformOverride=originalPlatform;
+      // TargetPlatformVariant owns restoration of the global platform.
       tester.view.reset();
     });
     final service=_KnownArtwork();

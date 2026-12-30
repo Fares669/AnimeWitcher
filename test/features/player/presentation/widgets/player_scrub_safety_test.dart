@@ -89,36 +89,40 @@ void main() {
       final tooltip = find.text(endpoint);
       expect(tooltip, findsOneWidget);
       final tooltipRect = tester.getRect(tooltip);
-      final previous = debugOnRebuildDirtyWidget;
-      var barBuilds = 0;
+      // _ProgressClock is constructed directly in PlayerProgressBar.build.
+      // Count actual config replacements, independent of debug callback flags.
+      final clockConfig = find.ancestor(
+        of: fixture.track,
+        matching: find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == '_ProgressClock',
+        ),
+      );
+      expect(clockConfig, findsOneWidget);
+      var clock = tester.widget(clockConfig);
+      var parentConfigs = 0;
       var rawUpdates = 0;
       var track = tester.widget(fixture.track);
-      debugOnRebuildDirtyWidget = (element, builtOnce) {
-        previous?.call(element, builtOnce);
-        if (builtOnce && element.widget is PlayerProgressBar) barBuilds++;
-      };
       final seeksBefore = fixture.controller.seeks.length;
       final endsBefore = fixture.ends;
-      try {
-        for (var i = 0; i < 12; i++) {
-          await drag.moveTo(Offset(
-            edge + (34 + i * 3) * outward,
-            rect.center.dy,
-          ));
-          await tester.pump(const Duration(milliseconds: 16));
-          final next = tester.widget(fixture.track);
-          if (!identical(track, next)) rawUpdates++;
-          track = next;
-          expect(find.text('$endpoint / 2:00'), findsOneWidget);
-          expect(tester.getRect(tooltip), tooltipRect);
-        }
-      } finally {
-        debugOnRebuildDirtyWidget = previous;
+      for (var i = 0; i < 12; i++) {
+        await drag.moveTo(Offset(
+          edge + (34 + i * 3) * outward,
+          rect.center.dy,
+        ));
+        await tester.pump(const Duration(milliseconds: 16));
+        final next = tester.widget(fixture.track);
+        if (!identical(track, next)) rawUpdates++;
+        track = next;
+        final nextClock = tester.widget(clockConfig);
+        if (!identical(clock, nextClock)) parentConfigs++;
+        clock = nextClock;
+        expect(find.text('$endpoint / 2:00'), findsOneWidget);
+        expect(tester.getRect(tooltip), tooltipRect);
       }
       // ignore: avoid_print
       print('clamped ${right ? 'right' : 'left'} scrub: '
-          'parent_builds=$barBuilds raw_updates=$rawUpdates');
-      expect(barBuilds,
+          'parent_configs=$parentConfigs raw_updates=$rawUpdates');
+      expect(parentConfigs,
           const bool.fromEnvironment('CYCLE15_CLAMPED_SCRUB_BASELINE') ? 12 : 0);
       expect(rawUpdates, 12);
       expect(fixture.controller.seeks, hasLength(seeksBefore));
@@ -130,6 +134,7 @@ void main() {
       await drag.moveTo(rect.center);
       await tester.pump();
       expect(find.text('1:00 / 2:00'), findsOneWidget);
+      expect(tester.widget(clockConfig), isNot(same(clock)));
       expect(fixture.controller.seeks, hasLength(seeksBefore));
       await drag.up();
       await tester.pumpAndSettle();
