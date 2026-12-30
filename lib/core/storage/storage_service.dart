@@ -233,10 +233,8 @@ class StorageService {
   Map<dynamic, dynamic>? _latestHistoryMainEntry(String canonicalUrl) {
     Map<dynamic, dynamic>? latest;
     var latestTimestamp = -1;
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      if (key is String && key.startsWith('EP_')) continue;
-      final raw = _historyBox.getAt(i);
+    for (final row in _historyRows(_historyBox)) {
+      final raw = row.value;
       if (raw is! Map || !_historyEntryMatchesUrl(raw, canonicalUrl)) {
         continue;
       }
@@ -1730,12 +1728,10 @@ class StorageService {
     // URL variants before saving so opening a newer episode updates and moves
     // the same anime card instead of creating a second card.
     final staleMainKeys = <dynamic>[];
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      if (key == canonicalKey || (key is String && key.startsWith('EP_'))) {
-        continue;
-      }
-      final raw = _historyBox.getAt(i);
+    for (final row in _historyRows(_historyBox)) {
+      final key = row.key;
+      if (key == canonicalKey) continue;
+      final raw = row.value;
       if (raw is Map && _historyEntryMatchesUrl(raw, canonicalUrl)) {
         staleMainKeys.add(key);
       }
@@ -2146,9 +2142,9 @@ class StorageService {
 
   Map<String, List<dynamic>> _indexLegacyHistoryKeys() {
     final aliases = <String, List<dynamic>>{};
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      final row = _historyBox.getAt(i);
+    for (final entry in _historyRows(_historyBox)) {
+      final key = entry.key;
+      final row = entry.value;
       if (row is! Map) continue;
       final url = _legacyHistoryUrl(key, row);
       if (url != null) (aliases[url] ??= []).add(key);

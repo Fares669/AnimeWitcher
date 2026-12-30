@@ -84,6 +84,12 @@ final class GopeedDownloadGateway
   int _lastActiveCount = -1;
   double _lastBytesPerSec = -1;
   DateTime? _lastActiveNotifyAt;
+  bool _activeSummaryMembershipDirty = true;
+  int _debugActiveSummaryHandleVisits = 0;
+
+  @visibleForTesting
+  int get debugActiveSummaryHandleVisits => _debugActiveSummaryHandleVisits;
+
   bool _disposed = false;
 
   bool get _isSupportedPlatform {
@@ -478,6 +484,7 @@ final class GopeedDownloadGateway
     _awToGopeed[awTaskId] = gopeedTaskId;
     _gopeedToAw[gopeedTaskId] = awTaskId;
     _handles[awTaskId] = handle;
+    _activeSummaryMembershipDirty = true;
     return handle;
   }
 
@@ -486,6 +493,7 @@ final class GopeedDownloadGateway
     _gopeedToAw.remove(gopeedTaskId);
     final handle = _handles.remove(awTaskId);
     if (handle != null) {
+      _activeSummaryMembershipDirty = true;
       handle.disposeTimers();
     }
   }
@@ -527,12 +535,29 @@ final class GopeedDownloadGateway
     final callback = onActiveTaskCountChanged;
     if (callback == null) return;
 
+    // A steady sample cannot change the active count if neither the handle
+    // set nor the statuses that contribute to it have changed. Inside the
+    // existing summary throttle there is no consumer for an updated speed.
+    // In particular, don't scan every archived page on each native progress
+    // callback just to discard the summary. Dirty or forced transitions
+    // still sample the whole set, even inside the throttle.
+    final last = _lastActiveNotifyAt;
+    if (!force &&
+        !_activeSummaryMembershipDirty &&
+        last != null &&
+        clock.now().difference(last) < const Duration(milliseconds: 500)) {
+      return;
+    }
+
     var activeCount = 0;
     var totalBytesPerSec = 0.0;
     for (final handle in _handles.values) {
+      assert(() {
+        _debugActiveSummaryHandleVisits++;
+        return true;
+      }());
       final snapshot = handle.current;
-      if (snapshot.status == DownloadTransportStatus.running ||
-          snapshot.status == DownloadTransportStatus.queued) {
+      if (_countsAsActiveSummary(snapshot.status)) {
         activeCount++;
         if (snapshot.status == DownloadTransportStatus.running &&
             snapshot.networkSpeedMBps > 0) {
@@ -541,6 +566,7 @@ final class GopeedDownloadGateway
       }
     }
 
+    _activeSummaryMembershipDirty = false;
     final now = clock.now();
     final countChanged = activeCount != _lastActiveCount;
     final throttleElapsed =
@@ -569,6 +595,7 @@ final class GopeedDownloadGateway
       await handle.dispose();
     }
     _handles.clear();
+    _activeSummaryMembershipDirty = true;
     _awToGopeed.clear();
     _gopeedToAw.clear();
     _pendingEarlyEvents.clear();
@@ -649,6 +676,10 @@ final class GopeedDownloadGateway
     );
   }
 }
+
+bool _countsAsActiveSummary(DownloadTransportStatus status) =>
+    status == DownloadTransportStatus.running ||
+    status == DownloadTransportStatus.queued;
 
 DownloadTransportStatus _mapStatus(GopeedTaskStatus status) => switch (status) {
   GopeedTaskStatus.ready || GopeedTaskStatus.wait =>
@@ -736,6 +767,10 @@ final class _GopeedDownloadTransportHandle
     final enteredRunning =
         _current.status != DownloadTransportStatus.running &&
         next.status == DownloadTransportStatus.running;
+    if (_countsAsActiveSummary(_current.status) !=
+        _countsAsActiveSummary(next.status)) {
+      _gateway._activeSummaryMembershipDirty = true;
+    }
     _current = next;
     if (next.isFinal && !_completionCompleter.isCompleted) {
       _completionCompleter.complete();

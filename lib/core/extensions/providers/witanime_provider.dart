@@ -36,6 +36,31 @@ class WitanimeProvider extends AnimeWitcherProvider {
   @visibleForTesting
   int get debugCatalogMaterializations => _debugCatalogMaterializations;
 
+  int _debugShelfHeadingQueries = 0;
+  int _debugShelfHeadingReads = 0;
+
+  @visibleForTesting
+  int get debugShelfHeadingQueries => _debugShelfHeadingQueries;
+
+  @visibleForTesting
+  int get debugShelfHeadingReads => _debugShelfHeadingReads;
+
+  List<Element> _shelfHeadings(Element main) {
+    assert(() {
+      _debugShelfHeadingQueries++;
+      return true;
+    }());
+    return main.querySelectorAll('h2, h3');
+  }
+
+  String? _shelfHeadingText(Element heading) {
+    assert(() {
+      _debugShelfHeadingReads++;
+      return true;
+    }());
+    return _text(heading);
+  }
+
   static const id = 'witanime';
   static const watchUrlKey = 'witanimeWatchUrl';
   static final _origin = Uri.https('witanime.site');
@@ -160,8 +185,16 @@ class WitanimeProvider extends AnimeWitcherProvider {
     final items = <String, List<MultimediaItem>>{
       if (hero != null) 'Trending': _cards(hero, _origin),
     };
+    // Every named shelf uses the same Home document. Group exact heading
+    // matches in DOM order while keeping the configured shelf order.
+    final headingsByTitle = <String, List<Element>>{
+      for (final title in _homeShelves) title: <Element>[],
+    };
+    for (final heading in _shelfHeadings(main)) {
+      headingsByTitle[_shelfHeadingText(heading)]?.add(heading);
+    }
     for (final title in _homeShelves) {
-      final cards = _namedCards(main, title, _origin);
+      final cards = _cardsForHeadings(main, headingsByTitle[title]!, _origin);
       if (cards.isNotEmpty) items[title] = cards;
     }
     if (items.values.every((shelf) => shelf.isEmpty)) {
@@ -560,9 +593,19 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return main;
   }
 
-  static List<MultimediaItem> _namedCards(Element main, String title, Uri uri) {
-    for (final heading in main.querySelectorAll('h2, h3')) {
-      if (_text(heading) != title) continue;
+  List<MultimediaItem> _namedCards(Element main, String title, Uri uri) =>
+      _cardsForHeadings(
+        main,
+        _shelfHeadings(main).where((heading) => _shelfHeadingText(heading) == title),
+        uri,
+      );
+
+  static List<MultimediaItem> _cardsForHeadings(
+    Element main,
+    Iterable<Element> candidates,
+    Uri uri,
+  ) {
+    for (final heading in candidates) {
       for (
         var block = heading.parent;
         block != null && block != main;

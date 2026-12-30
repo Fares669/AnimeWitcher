@@ -24,7 +24,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 // This exercises the existing Material build of the real Home route.
@@ -415,11 +415,11 @@ void main() {
     await _paint(tester);
     final standardImage = find.descendant(
       of: _card(firstIndex),
-      matching: find.byType(CachedNetworkImage),
+      matching: find.byType(OctoImage),
     );
-    final standardWidth = tester
-        .widget<CachedNetworkImage>(standardImage)
-        .memCacheWidth!;
+    final standardLeaf = tester.widget<OctoImage>(standardImage);
+    expect(standardLeaf.image, isA<ResizeImage>());
+    final standardWidth = (standardLeaf.image as ResizeImage).width!;
     expect(standardWidth, lessThan(highWidth));
     await _paint(tester);
     final standard = await _hash(tester);

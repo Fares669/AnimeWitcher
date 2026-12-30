@@ -222,6 +222,17 @@ jobs:
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/shared/widgets/shared_loading_shimmer_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/details/presentation/details_artwork_viewer_native_copy_test.dart test/features/details/presentation/details_artwork_viewer_round4_test.dart test/features/details/presentation/details_hero_artwork_rebuild_test.dart test/features/manga/presentation/manga_details_screen_test.dart --reporter expanded || rc=1
           exit "$rc"
+      - name: Verify bounded Cycle 20 performance fixtures
+        id: cycle20_gate
+        if: contains(github.event.head_commit.message, '[cycle20-gate]')
+        timeout-minutes: 14
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/storage/history_alias_write_scan_test.dart test/core/storage/history_snapshot_retention_test.dart test/core/storage/watch_history_hive_key_traversal_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_offline_abort_validation_test.dart test/features/manga/reader/manga_reader_offline_integrity_gate_test.dart test/features/manga/reader/manga_reader_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/features/home/presentation/widgets/continue_watching_artwork_stability_test.dart test/features/library/presentation/library_continue_watching_projection_test.dart test/features/home/presentation/continue_watching_flight_test.dart --reporter expanded || rc=1
+          exit "$rc"
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -233,7 +244,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -254,14 +265,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -1243,3 +1254,91 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: flutter test --no-pub --dart-define=STOCK_VIEWER_DISK_COPY=true test/features/details/presentation/details_artwork_viewer_native_copy_test.dart --reporter expanded
+
+  cycle20-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle20-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 2d8a856a962050c41e3386a0f1feb2b03278108d
+          persist-credentials: false
+      - name: Copy paired fixtures and expose original heading and Gopeed observers
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/storage/history_alias_write_scan_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/features/manga/reader/manga_offline_abort_validation_test.dart test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart test/features/home/presentation/widgets/continue_watching_native_copy_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p = Path('lib/core/extensions/providers/witanime_provider.dart')
+          s = p.read_text()
+          marker = '  int get debugCatalogMaterializations => _debugCatalogMaterializations;'
+          assert s.count(marker) == 1
+          s = s.replace(marker, marker + '''
+            int _debugShelfHeadingQueries = 0;
+            int _debugShelfHeadingReads = 0;
+            @visibleForTesting
+            int get debugShelfHeadingQueries => _debugShelfHeadingQueries;
+            @visibleForTesting
+            int get debugShelfHeadingReads => _debugShelfHeadingReads;
+            List<Element> _shelfHeadings(Element main) {
+              assert(() { _debugShelfHeadingQueries++; return true; }());
+              return main.querySelectorAll('h2, h3');
+            }
+            String? _shelfHeadingText(Element heading) {
+              assert(() { _debugShelfHeadingReads++; return true; }());
+              return _text(heading);
+            }
+          ''')
+          old = "  static List<MultimediaItem> _namedCards(Element main, String title, Uri uri) {\n    for (final heading in main.querySelectorAll('h2, h3')) {\n      if (_text(heading) != title) continue;"
+          assert s.count(old) == 1
+          s = s.replace(old, old.replace('static List', 'List').replace("main.querySelectorAll('h2, h3')", '_shelfHeadings(main)').replace('_text(heading)', '_shelfHeadingText(heading)'))
+          p.write_text(s)
+          p = Path('lib/core/services/gopeed/gopeed_download_gateway.dart')
+          s = p.read_text()
+          marker = '  DateTime? _lastActiveNotifyAt;'
+          assert s.count(marker) == 1
+          s = s.replace(marker, marker + '\n  int _debugActiveSummaryHandleVisits = 0;\n  @visibleForTesting\n  int get debugActiveSummaryHandleVisits => _debugActiveSummaryHandleVisits;')
+          marker = '    for (final handle in _handles.values) {\n      final snapshot = handle.current;'
+          assert s.count(marker) == 1
+          s = s.replace(marker, marker.replace('      final snapshot', '      assert(() { _debugActiveSummaryHandleVisits++; return true; }());\n      final snapshot'))
+          p.write_text(s)
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original indexed history alias scans
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=HISTORY_ALIAS_SCAN_STOCK=true test/core/storage/history_alias_write_scan_test.dart --reporter expanded
+      - name: Measure original Witanime Home heading scans
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=AW_WITANIME_HOME_HEADINGS_STOCK=true test/core/extensions/providers/witanime_home_heading_scan_test.dart --reporter expanded
+      - name: Measure original offline adjacent page materialization
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=CYCLE20_OFFLINE_PRELOAD_BASELINE=true --plain-name 'offline adjacent preload does not materialize page URLs' test/features/manga/reader/manga_offline_abort_validation_test.dart --reporter expanded
+      - name: Measure original pending comment card rebuilds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=COMMENT_LIKE_PENDING_BASELINE=true --plain-name 'held comment likes update only the affected card on pending edges' test/features/comments/presentation/animewitcher_comment_pagination_work_test.dart --reporter expanded
+      - name: Measure original Continue Watching encoded copies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=STOCK_CONTINUE_DISK_COPY=true test/features/home/presentation/widgets/continue_watching_native_copy_test.dart --reporter expanded
+      - name: Measure original Gopeed summary scan visits
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: flutter test --no-pub --dart-define=AW_GOPEED_SUMMARY_SCAN_PRUNE=false --plain-name 'steady native progress avoids discarded historical summary scans' test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded

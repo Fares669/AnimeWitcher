@@ -4,11 +4,14 @@ import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:collection/collection.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:animewitcher/features/details/presentation/playback_launcher.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -116,13 +119,17 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       return ArtworkDecode(
         paintedWidth: inputs.width,
         sizeHighQualityToDisplay: true,
-        builder: (context, decodeWidth) => CachedNetworkImage(
-          imageUrl: candidates[index],
+        builder: (context, decodeWidth) => OctoImage(
+          image: !kIsWeb &&
+                  defaultTargetPlatform != TargetPlatform.windows &&
+                  decodeWidth != null
+              ? QueuedPosterImageProvider.defaultCacheDisk(candidates[index])
+              : CachedNetworkImageProvider(candidates[index]),
           fit: BoxFit.cover,
           memCacheWidth: decodeWidth,
           filterQuality: FilterQuality.medium,
-          placeholder: (_, _) => const SizedBox.shrink(),
-          errorWidget: (_, _, _) => buildCandidate(index + 1),
+          placeholderBuilder: (_) => const SizedBox.shrink(),
+          errorBuilder: (_, _, _) => buildCandidate(index + 1),
         ),
       );
     }

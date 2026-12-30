@@ -107,6 +107,11 @@ const _earlyEventWindow = bool.fromEnvironment(
   defaultValue: true,
 );
 
+const _summaryScanPruned = bool.fromEnvironment(
+  'AW_GOPEED_SUMMARY_SCAN_PRUNE',
+  defaultValue: true,
+);
+
 final class _CreateReplyGate {
   final entered = Completer<String>();
   final release = Completer<void>();
@@ -919,6 +924,262 @@ void main() {
         expect(handle.current.status, DownloadTransportStatus.complete);
       });
     },
+  );
+
+  test(
+    'steady native progress avoids discarded historical summary scans',
+    () async {
+      const timeout = Duration(seconds: 3);
+      final origin = DateTime.utc(2026, 1, 1);
+      var now = origin;
+      final summaries = <(int, int, double)>[];
+      final localGateway = GopeedDownloadGateway(
+        client: client,
+        autoStartEngine: false,
+        statusPollThrottle: const Duration(milliseconds: 50),
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false,
+          operatingSystem: 'linux',
+        ),
+        onActiveTaskCountChanged: (count, speed) => summaries.add(
+          (now.difference(origin).inMilliseconds, count, speed),
+        ),
+      );
+      addTearDown(localGateway.dispose);
+
+      _FakeTaskRecord nativeTask(
+        String id,
+        GopeedTaskStatus status, {
+        int downloaded = 0,
+      }) {
+        final task = _FakeTaskRecord(
+          id: 'gp_$id',
+          url: 'https://cdn.example/$id.mp4',
+          savePath: tempDir.path,
+          fileName: '$id.mp4',
+          headers: const {},
+          labels: {kGopeedAwTaskIdLabel: 'aw_$id'},
+          connections: 2,
+          total: 8192,
+          status: status,
+          downloaded: downloaded,
+        );
+        transport.tasks[task.id] = task;
+        return task;
+      }
+
+      await withClock(Clock(() => now), () async {
+        // The actual gateway keeps recovered, completed native handles in
+        // its summary inventory. Measure a large archive and two active
+        // transfers, without abstracting away the native event path.
+        const archived = 120;
+        const initialHandles = archived + 2;
+        for (var i = 0; i < archived; i++) {
+          nativeTask('archive_$i', GopeedTaskStatus.done, downloaded: 8192);
+        }
+        final a = nativeTask('a', GopeedTaskStatus.running);
+        final b = nativeTask('b', GopeedTaskStatus.running);
+        final recovered = await localGateway.rehydrate().timeout(timeout);
+        final first = recovered.firstWhere((handle) => handle.taskId == 'aw_a');
+        final second = recovered.firstWhere((handle) => handle.taskId == 'aw_b');
+        expect(recovered, hasLength(initialHandles));
+        expect(localGateway.debugActiveSummaryHandleVisits, initialHandles);
+        expect(summaries, [(0, 2, 0.0)]);
+
+        final delivered = <(String, int, double)>[];
+        Future<void> progress(
+          _FakeTaskRecord task,
+          DownloadTransportHandle handle,
+          int downloaded,
+          int speed,
+        ) async {
+          final received = handle.snapshots.firstWhere(
+            (snapshot) => snapshot.transferredBytes == downloaded,
+          );
+          task
+            ..downloaded = downloaded
+            ..speed = speed;
+          transport.emit(
+            GopeedTaskEvent(type: GopeedTaskEventType.progress, taskId: task.id),
+          );
+          final snapshot = await received.timeout(timeout);
+          expect(snapshot.status, DownloadTransportStatus.running);
+          expect(snapshot.networkSpeedMBps, speed / (1024 * 1024));
+          delivered.add((
+            snapshot.taskId,
+            snapshot.transferredBytes!,
+            snapshot.networkSpeedMBps * 1024 * 1024,
+          ));
+        }
+
+        final beforeBurst = localGateway.debugActiveSummaryHandleVisits;
+        for (var i = 0; i < 20; i++) {
+          // Alternate two tasks within the 50ms status poll cadence. The
+          // 20th sample sits just before the existing summary boundary.
+          now = origin.add(Duration(milliseconds: i == 19 ? 499 : i * 25));
+          await progress(
+            i.isEven ? a : b,
+            i.isEven ? first : second,
+            (i + 1) * 64,
+            i.isEven ? 1024 : 2048,
+          );
+        }
+        expect(delivered, [
+          for (var i = 0; i < 20; i++)
+            (
+              i.isEven ? 'aw_a' : 'aw_b',
+              (i + 1) * 64,
+              i.isEven ? 1024.0 : 2048.0,
+            ),
+        ]);
+        final discardedVisits =
+            localGateway.debugActiveSummaryHandleVisits - beforeBurst;
+        expect(
+          discardedVisits,
+          _summaryScanPruned ? 0 : initialHandles * 20,
+        );
+        expect(summaries, [(0, 2, 0.0)]);
+
+        // The exact existing 500ms boundary publishes the current sum.
+        now = origin.add(const Duration(milliseconds: 500));
+        var before = localGateway.debugActiveSummaryHandleVisits;
+        await progress(a, first, 1600, 4096);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          initialHandles,
+        );
+        expect(summaries.last, (500, 2, 6144.0));
+
+        // Attach does not itself publish a summary. A newly attached queued
+        // native task changes the count even inside the throttle, so the
+        // following otherwise-steady sample must still take a full scan.
+        nativeTask('new_queued', GopeedTaskStatus.wait);
+        final attached = await localGateway
+            .attach('aw_new_queued')
+            .timeout(timeout);
+        expect(attached!.current.status, DownloadTransportStatus.queued);
+        expect(summaries, hasLength(2));
+        now = origin.add(const Duration(milliseconds: 550));
+        before = localGateway.debugActiveSummaryHandleVisits;
+        await progress(a, first, 1800, 1024);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          initialHandles + 1,
+        );
+        expect(summaries.last, (550, 3, 3072.0));
+        before = localGateway.debugActiveSummaryHandleVisits;
+        await localGateway.removeTracking('aw_new_queued').timeout(timeout);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          initialHandles,
+        );
+        expect(summaries.last, (550, 2, 3072.0));
+
+        // A dirty membership may not actually alter the active count.
+        // Consume that dirty observation without inventing a notification
+        // or changing the timestamp of the last *published* summary.
+        nativeTask('new_archive', GopeedTaskStatus.done, downloaded: 8192);
+        final archivedHandle = await localGateway
+            .attach('aw_new_archive')
+            .timeout(timeout);
+        expect(archivedHandle!.current.status, DownloadTransportStatus.complete);
+        now = origin.add(const Duration(milliseconds: 600));
+        before = localGateway.debugActiveSummaryHandleVisits;
+        await progress(a, first, 2000, 2048);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          initialHandles + 1,
+        );
+        expect(summaries, hasLength(4));
+        now = origin.add(const Duration(milliseconds: 650));
+        before = localGateway.debugActiveSummaryHandleVisits;
+        await progress(a, first, 2200, 3072);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          _summaryScanPruned ? 0 : initialHandles + 1,
+        );
+        expect(summaries, hasLength(4));
+
+        // Dirty scans that did not publish must not move the throttle.
+        // The next eligible instant is 550+500, not 600+500.
+        now = origin.add(const Duration(milliseconds: 1049));
+        await progress(b, second, 2400, 2048);
+        expect(summaries, hasLength(4));
+        now = origin.add(const Duration(milliseconds: 1050));
+        before = localGateway.debugActiveSummaryHandleVisits;
+        await progress(a, first, 2600, 4096);
+        expect(
+          localGateway.debugActiveSummaryHandleVisits - before,
+          initialHandles + 1,
+        );
+        expect(summaries.last, (1050, 2, 6144.0));
+
+        expect(await first.pause().timeout(timeout), isTrue);
+        expect(summaries.last, (1050, 1, 2048.0));
+        expect(await first.resume().timeout(timeout), isTrue);
+        // Let the forced post-resume poll settle before the next event.
+        await Future<void>.delayed(Duration.zero);
+        expect(summaries.last, (1050, 2, 2048.0));
+
+        // The native engine can requeue a task between a pause event and
+        // its forced status read. Queued isn't a forced summary status,
+        // but it does contribute to the active count. Do not suppress it.
+        a.status = GopeedTaskStatus.wait;
+        final requeued = first.snapshots.firstWhere(
+          (snapshot) => snapshot.status == DownloadTransportStatus.queued,
+        );
+        transport.emit(
+          GopeedTaskEvent(type: GopeedTaskEventType.pause, taskId: a.id),
+        );
+        await requeued.timeout(timeout);
+        expect(summaries.last, (1050, 2, 2048.0));
+
+        for (final (task, handle) in [(a, first), (b, second)]) {
+          task
+            ..status = GopeedTaskStatus.done
+            ..downloaded = 8192
+            ..speed = 0;
+          transport.emit(
+            GopeedTaskEvent(type: GopeedTaskEventType.done, taskId: task.id),
+          );
+          await (handle as CompletingDownloadTransportHandleV2)
+              .completion
+              .timeout(timeout);
+          expect(handle.current.status, DownloadTransportStatus.complete);
+        }
+        expect(summaries, [
+          (0, 2, 0.0),
+          (500, 2, 6144.0),
+          (550, 3, 3072.0),
+          (550, 2, 3072.0),
+          (1050, 2, 6144.0),
+          (1050, 1, 2048.0),
+          (1050, 2, 2048.0),
+          (1050, 1, 2048.0),
+          (1050, 2, 2048.0),
+          (1050, 1, 2048.0),
+          (1050, 0, 0.0),
+        ]);
+
+        before = localGateway.debugActiveSummaryHandleVisits;
+        transport.emit(
+          GopeedTaskEvent(type: GopeedTaskEventType.progress, taskId: a.id),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(localGateway.debugActiveSummaryHandleVisits, before);
+        expect(summaries, hasLength(11));
+        await localGateway.dispose().timeout(timeout);
+        // Disposal's explicit forced zero summary stays observable too.
+        expect(summaries, hasLength(12));
+        expect(summaries.last, (1050, 0, 0.0));
+        // ignore: avoid_print
+        print(
+          'GOPEED_SUMMARY_VISITS archives=$archived progress=20 '
+          'discardedVisits=$discardedVisits trace=$summaries',
+        );
+      });
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
   );
 
   test('slow native status merges trailing progress without waiting timers', () async {

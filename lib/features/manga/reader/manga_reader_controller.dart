@@ -244,14 +244,14 @@ class MangaReaderController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final localPages = await _loadLocalPages(
+      final localPages = (await _loadLocalChapter(
         chapter,
         superseded: stale,
         preferExplicit: firstLoad,
         preferExplicitWhile: resumePageIndex == null
             ? null
             : localChapterDirectoryLookupPending,
-      );
+      )).pages;
       if (stale()) return;
       if (forceSourceReload && localPages.isEmpty) {
         _preloadedChapterPages.remove(target);
@@ -358,7 +358,7 @@ class MangaReaderController extends ChangeNotifier {
   Future<List<MangaPage>> fetchChapterPages(MangaChapter chapter) async {
     if (_disposed) return const <MangaPage>[];
     try {
-      final local = await _loadLocalPages(chapter);
+      final local = (await _loadLocalChapter(chapter)).pages;
       if (_disposed) return const <MangaPage>[];
       if (local.isNotEmpty) return List<MangaPage>.unmodifiable(local);
       final preloaded = _preloadedChapterPages.remove(_pageListKey(chapter));
@@ -453,20 +453,17 @@ class MangaReaderController extends ChangeNotifier {
           return;
         }
         try {
-          final local = await _loadLocalPages(chapter);
-          if (_disposed) return;
+          final local = await _loadLocalChapter(chapter, collectPages: false);
+          if (_disposed || local.complete) return;
+          // Local pages are always revalidated on navigation. A complete
+          // speculative check needs no page URLs or objects to discard.
           final mangaId = _mangaIdFor(chapter);
-          final cached = local.isEmpty
-              ? await _trackCacheOperation(_pageCache.get(mangaId, chapter))
-              : null;
+          final cached = await _trackCacheOperation(_pageCache.get(mangaId, chapter));
           if (_disposed) return;
-          final remote = local.isEmpty && cached == null
-              ? await _fetchRemotePages(chapter)
-              : null;
-          final pages = local.isNotEmpty ? local : cached ?? remote!.pages;
+          final remote = cached == null ? await _fetchRemotePages(chapter) : null;
+          final pages = cached ?? remote!.pages;
           if (_disposed) return;
-          // Local pages must be validated again when actually navigating.
-          if (pages.isNotEmpty && local.isEmpty) {
+          if (pages.isNotEmpty) {
             _rememberPreloadedChapter(
               key,
               pages,
@@ -485,14 +482,15 @@ class MangaReaderController extends ChangeNotifier {
     );
   }
 
-  Future<List<MangaPage>> _loadLocalPages(
+  Future<OfflineMangaReaderChapterValidation> _loadLocalChapter(
     MangaChapter chapter, {
     bool Function()? superseded,
+    bool collectPages = true,
     bool preferExplicit = false,
     bool Function()? preferExplicitWhile,
   }) async {
     bool shouldAbort() => _disposed || (superseded?.call() ?? false);
-    if (shouldAbort()) return const <MangaPage>[];
+    if (shouldAbort()) return offlineMangaReaderChapterUnavailable;
     final initial =
         chapter.id == _initialLocalChapter.id &&
         _mangaIdFor(chapter) == _mangaIdFor(_initialLocalChapter);
@@ -505,20 +503,20 @@ class MangaReaderController extends ChangeNotifier {
     // A downloads-route already knows the exact directory. A complete
     // local chapter should not wait for the full library to hydrate.
     if (triedExplicit) {
-      final pages = await _validateLocalPath(explicit, chapter, shouldAbort);
-      if (shouldAbort() || pages.isNotEmpty) return pages;
+      final pages = await _validateLocalPath(explicit, chapter, shouldAbort, collectPages: collectPages);
+      if (shouldAbort() || pages.complete) return pages;
     } else if (explicit.isNotEmpty && canUseUntil?.call() == true) {
       // Revalidate the exact route files during a pending archive refresh.
       // Stop if the authoritative path becomes available; it may have moved
       // or been repaired, so its normal validation below must still run.
       bool shouldYield() => shouldAbort() || canUseUntil?.call() != true;
       try {
-        final pages = await _validateLocalPath(explicit, chapter, shouldYield);
-        if (!shouldYield() && pages.isNotEmpty) return pages;
+        final pages = await _validateLocalPath(explicit, chapter, shouldYield, collectPages: collectPages);
+        if (!shouldYield() && pages.complete) return pages;
       } on FileSystemException {
         // The old folder may be retiring while the archive finds its new path.
       }
-      if (shouldAbort()) return const <MangaPage>[];
+      if (shouldAbort()) return offlineMangaReaderChapterUnavailable;
     }
 
     String? resolvedDirectory;
@@ -528,11 +526,11 @@ class MangaReaderController extends ChangeNotifier {
     } catch (_) {
       // An unavailable downloads projection must not hide the initial directory.
     }
-    if (shouldAbort()) return const <MangaPage>[];
+    if (shouldAbort()) return offlineMangaReaderChapterUnavailable;
     final resolved = resolvedDirectory ?? '';
     if (resolved.isNotEmpty && (!triedExplicit || resolved != explicit)) {
-      final pages = await _validateLocalPath(resolved, chapter, shouldAbort);
-      if (shouldAbort() || pages.isNotEmpty) return pages;
+      final pages = await _validateLocalPath(resolved, chapter, shouldAbort, collectPages: collectPages);
+      if (shouldAbort() || pages.complete) return pages;
     }
     // A stale registry location is a hint, not proof the already opened
     // folder is invalid. Validate it independently, once, before going online.
@@ -540,19 +538,20 @@ class MangaReaderController extends ChangeNotifier {
         !triedExplicit &&
         explicit.isNotEmpty &&
         explicit != resolved) {
-      return _validateLocalPath(explicit, chapter, shouldAbort);
+      return _validateLocalPath(explicit, chapter, shouldAbort, collectPages: collectPages);
     }
-    return const <MangaPage>[];
+    return offlineMangaReaderChapterUnavailable;
   }
 
-  Future<List<MangaPage>> _validateLocalPath(
+  Future<OfflineMangaReaderChapterValidation> _validateLocalPath(
     String rawDirectory,
     MangaChapter chapter,
-    bool Function() shouldAbort,
-  ) async {
+    bool Function() shouldAbort, {
+    required bool collectPages,
+  }) async {
     final directory = await resolveMangaChapterDirectoryV2(rawDirectory);
-    if (shouldAbort() || !await directory.exists()) return const <MangaPage>[];
-    if (shouldAbort()) return const <MangaPage>[];
+    if (shouldAbort() || !await directory.exists()) return offlineMangaReaderChapterUnavailable;
+    if (shouldAbort()) return offlineMangaReaderChapterUnavailable;
     final manifest = await MangaChapterManifestV2.readFrom(directory);
     if (shouldAbort() ||
         manifest == null ||
@@ -560,12 +559,13 @@ class MangaReaderController extends ChangeNotifier {
         manifest.mangaId != _mangaIdFor(chapter) ||
         manifest.chapterId != chapter.id ||
         manifest.pageCount <= 0) {
-      return const <MangaPage>[];
+      return offlineMangaReaderChapterUnavailable;
     }
 
-    return validateOfflineMangaReaderPages(
+    return validateOfflineMangaReaderChapter(
       directory,
       manifest,
+      collectPages: collectPages,
       shouldAbort: shouldAbort,
     );
   }

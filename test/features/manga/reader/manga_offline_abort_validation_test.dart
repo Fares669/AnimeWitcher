@@ -9,6 +9,7 @@ import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_controller.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +49,8 @@ class _ChapterTrace {
   final Completer<void>? releaseReads;
   int entries = 0;
   int stats = 0;
+  int statCompletions = 0;
+  int uriReads = 0;
   int opens = 0;
   int reads = 0;
   int bytes = 0;
@@ -125,16 +128,21 @@ class _TraceFile implements File {
   @override
   String get path => real.path;
   @override
-  Uri get uri => real.uri;
+  Uri get uri {
+    chapter.uriReads++;
+    return real.uri;
+  }
 
   @override
-  Future<FileStat> stat() {
+  Future<FileStat> stat() async {
     chapter.stats++;
     if (!_began) {
       _began = true;
       trace.starts.add(chapter.id);
     }
-    return real.stat();
+    final stat = await real.stat();
+    chapter.statCompletions++;
+    return stat;
   }
 
   @override
@@ -266,10 +274,10 @@ MangaChapterManifestV2 _manifest(String id, {int count = 4}) =>
 
 String _pageName(int index) => '${(index + 1).toString().padLeft(4, '0')}.jpg';
 
-Future<Directory> _folder(Directory root, String id) async {
+Future<Directory> _folder(Directory root, String id, {int count = 4}) async {
   final folder = await Directory(p.join(root.path, id)).create();
-  await _manifest(id).writeTo(folder);
-  for (var index = 0; index < 4; index++) {
+  await _manifest(id, count: count).writeTo(folder);
+  for (var index = 0; index < count; index++) {
     await File(p.join(folder.path, _pageName(index))).writeAsBytes(_bytes);
   }
   return folder;
@@ -308,7 +316,95 @@ class _FallbackSource extends Fake implements AnimeWitcherProvider {
   }
 }
 
+Future<void> _awaitCompleteLocalCheck(_ChapterTrace trace, int count) async {
+  final deadline = Stopwatch()..start();
+  while (trace.statCompletions < count * 2 &&
+      deadline.elapsed < const Duration(seconds: 10)) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  expect(trace.statCompletions, count * 2);
+  expect(trace.closes, count);
+  await Future<void>.delayed(Duration.zero);
+}
+
 void main() {
+  for (final corruptAfterPreload in [false, true]) {
+    test('offline adjacent preload does not materialize page URLs '
+        'corrupt=$corruptAfterPreload', () async {
+      const stock = bool.fromEnvironment('CYCLE20_OFFLINE_PRELOAD_BASELINE');
+      final count = corruptAfterPreload ? 8 : 128;
+      final root = await _temp();
+      final first = await _folder(root, 'preload-a');
+      final next = await _folder(root, 'preload-b', count: count);
+      const a = MangaChapter(id: 'preload-a', mangaId: _mangaId,
+          url: 'fixture:preload-a', name: 'A', number: 1);
+      const b = MangaChapter(id: 'preload-b', mangaId: _mangaId,
+          url: 'fixture:preload-b', name: 'B', number: 2);
+      final source = _FallbackSource();
+      final controller = MangaReaderController(
+        provider: source,
+        progressRepository: MangaReadingRepository(_Progress()),
+        manga: MultimediaItem(title: 'Offline', url: 'fixture:preload-book',
+            posterUrl: ''),
+        chapter: a,
+        chapters: const [a, b],
+        localChapterDirectory: first.path,
+        localChapterDirectoryFor: (chapter) async =>
+            chapter.id == a.id ? first.path : next.path,
+        pageCache: MangaReaderPageCache(cacheDirectory: Directory(p.join(root.path, 'cache'))),
+      );
+      addTearDown(controller.close);
+      final trace = _Trace();
+      final initial = _ChapterTrace('initial');
+      final speculative = _ChapterTrace('adjacent');
+      final visible = _ChapterTrace('visible');
+      final returnPreload = _ChapterTrace('return-preload');
+      final byPath = {first.path: initial, next.path: speculative};
+      await IOOverrides.runWithIOOverrides(() async {
+        await controller.load();
+        _hasExactPages(controller, first);
+        await _awaitCompleteLocalCheck(speculative, count);
+        expect(controller.currentChapter, a);
+        expect(source.calls, 0);
+        expect(speculative.opens, count);
+        expect(speculative.bytes, count * _pageBody);
+        expect(speculative.reads, count * 4);
+        expect(speculative.uriReads, stock ? count : 0);
+        // ignore: avoid_print
+        print('offline_preload pages=$count uri_reads=${speculative.uriReads} '
+            'integrity_bytes=${speculative.bytes} opens=${speculative.opens}');
+        if (corruptAfterPreload) {
+          final changed = Uint8List.fromList(_bytes)..[_bytes.length - 1] = 1;
+          await File(p.join(next.path, _pageName(0))).writeAsBytes(changed);
+        }
+        // A visible open independently repeats validation.
+        byPath[next.path] = visible;
+        byPath[first.path] = returnPreload;
+        await controller.openChapter(b);
+        expect(controller.currentChapter, b);
+        expect(controller.error, isNull);
+        if (corruptAfterPreload) {
+          expect(source.calls, 1);
+          expect(controller.pages.single.imageUrl, 'fixture:remote-explicit-retry');
+          expect(visible.opens, greaterThan(0));
+          expect(visible.uriReads, 0);
+        } else {
+          expect(source.calls, 0);
+          expect(visible.uriReads, count);
+          expect(visible.bytes, count * _pageBody);
+          expect(controller.pages.map((page) => page.index),
+              List<int>.generate(count, (index) => index));
+          expect(controller.pages.map((page) => page.imageUrl), [
+            for (var index = 0; index < count; index++)
+              File(p.join(next.path, _pageName(index))).uri.toString(),
+          ]);
+        }
+        await _awaitCompleteLocalCheck(returnPreload, 4);
+        expect(trace.open, 0);
+        await controller.close();
+      }, _TraceIO(trace, byPath));
+    });
+  }
   test('reader C779: stale registry on refresh cannot mask the exact valid explicit download', () async {
     final root = await _temp();
     final explicit = await _folder(root, 'actual');
