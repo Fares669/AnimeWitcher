@@ -38,27 +38,38 @@ class _Settings extends PlayerSettingsNotifier {
   Future<PlayerSettings> build() async => const PlayerSettings();
 }
 
-class _DragSettings extends _Settings {
-  final saved = <PlayerSettings>[];
-
-  @override
-  Future<PlayerSettings> build() async => const PlayerSettings(
+class _DragRecord {
+  PlayerSettings persisted = const PlayerSettings(
     subEdgeSize: 2,
     subBackgroundColor: 0xff202020,
   );
+  final saved = <PlayerSettings>[];
+  int applies = 0;
+}
+
+class _DragSettings extends _Settings {
+  _DragSettings(this.record);
+  final _DragRecord record;
+
+  @override
+  Future<PlayerSettings> build() async => record.persisted;
 
   @override
   Future<void> setSubtitleAppearanceSettings(PlayerSettings settings) async {
-    saved.add(settings);
+    record.persisted = settings;
+    record.saved.add(settings);
     state = AsyncData(settings);
   }
 }
 
 class _DragPlayer extends _Player {
-  int applies = 0;
+  _DragPlayer(this.record);
+  final _DragRecord record;
 
   @override
-  Future<void> applySubtitleSettings() async { applies++; }
+  Future<void> applySubtitleSettings() async {
+    record.applies++;
+  }
 }
 
 void main() {
@@ -161,14 +172,13 @@ void main() {
       ByteData.sublistView(File(_previewImage).readAsBytesSync()),
     );
     final capture = GlobalKey();
-    final settings = _DragSettings();
-    final player = _DragPlayer();
+    final record = _DragRecord();
     final semantics = tester.ensureSemantics();
     addTearDown(semantics.dispose);
     await tester.pumpWidget(ProviderScope(
       overrides: [
-        playerControllerProvider.overrideWith(() => player),
-        playerSettingsProvider.overrideWith(() => settings),
+        playerControllerProvider.overrideWith(() => _DragPlayer(record)),
+        playerSettingsProvider.overrideWith(() => _DragSettings(record)),
       ],
       child: MaterialApp(
         locale: const Locale('ar'),
@@ -348,18 +358,18 @@ void main() {
     }
     await tapButton('تطبيق الإعدادات');
     expect(dialog, findsNothing);
-    expect(player.applies, 1);
-    expect(settings.saved, hasLength(1));
-    expect(settings.saved.single.subElevation, 10);
-    expect(settings.saved.single.subBackgroundOpacity, 1);
-    expect(settings.saved.single.subEdgeSize, 2);
+    expect(record.applies, 1);
+    expect(record.saved, hasLength(1));
+    expect(record.saved.single.subElevation, 10);
+    expect(record.saved.single.subBackgroundOpacity, 1);
+    expect(record.saved.single.subEdgeSize, 2);
     await open();
     expect(value(400), 10);
     await moveToLimit(400, high: true);
     await tapButton('إلغاء');
     expect(dialog, findsNothing);
-    expect(settings.saved, hasLength(1));
-    expect(player.applies, 1);
+    expect(record.saved, hasLength(1));
+    expect(record.applies, 1);
     await open();
     expect(value(400), 10);
     await tapButton('إعادة الضبط');
@@ -369,11 +379,11 @@ void main() {
     expect(shift(), -4);
     await tapButton('تطبيق الإعدادات');
     expect(dialog, findsNothing);
-    expect(settings.saved, hasLength(2));
-    expect(settings.saved.last.subElevation, 20);
-    expect(settings.saved.last.subBackgroundOpacity, .5);
-    expect(settings.saved.last.subEdgeSize, isNull);
-    expect(player.applies, 2);
+    expect(record.saved, hasLength(2));
+    expect(record.saved.last.subElevation, 20);
+    expect(record.saved.last.subBackgroundOpacity, .5);
+    expect(record.saved.last.subEdgeSize, isNull);
+    expect(record.applies, 2);
     expect(tester.takeException(), isNull);
   });
 }
