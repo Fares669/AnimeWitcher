@@ -695,120 +695,123 @@ void main() {
     ).first).position;
     final offset = scroll.pixels;
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
-    Finder favorite(bool value) => find.byTooltip(value ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة');
-    final favoriteElement = tester.element(favorite(false));
-    final favoriteRect = tester.getRect(favorite(false));
-    void expectState(bool selected, bool busy) {
-      final bar = tester.widget<CharacterShortcuts>(shortcuts);
-      expect(bar.isFavorite, selected);
-      expect(bar.onFavorite == null, busy);
-      expect(bar.onComments, isNotNull);
-      expect(bar.onMore, isNotNull);
-      expect(favorite(selected), findsOneWidget);
-      if (!busy) expect(favorite(selected).hitTestable(), findsOneWidget);
-      expect(favorite(!selected), findsNothing);
-      expect(find.bySemanticsLabel(selected ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'), findsOneWidget);
-      expect(tester.element(favorite(selected)), same(favoriteElement));
-      expect(tester.getRect(favorite(selected)), favoriteRect);
-      expect(tester.element(profile), same(profileElement));
-      expect(tester.element(works), same(worksElement));
-      expect(tester.getRect(profile), profileRect);
-      expect(tester.getRect(shortcuts), shortcutsRect);
-      expect(tester.getRect(works), worksRect);
-      expect(scroll.pixels, offset);
-      expect(Directionality.of(pageElement), TextDirection.rtl);
-    }
-    Future<String> pixels() async => (await tester.runAsync(() async {
-      final canvas = tester.renderObject<RenderRepaintBoundary>(find.byKey(boundary));
-      final frame = await canvas.toImage();
-      try {
-        final data = (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-        return sha256.convert(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes)).toString();
-      } finally {
-        frame.dispose();
-      }
-    }))!;
-    expectState(false, false);
-    final initial = await pixels();
-    String? favorited;
-    String? busyPixels;
-    var pageBuilds = 0;
-    var profileBuilds = 0;
-    final previous = debugOnRebuildDirtyWidget;
-    debugOnRebuildDirtyWidget = (element, builtOnce) {
-      previous?.call(element, builtOnce);
-      if (identical(element, pageElement)) pageBuilds++;
-      if (identical(element, profileElement)) profileBuilds++;
-    };
-    const baseline = bool.fromEnvironment('CHARACTER_FAVORITE_SHORTCUT_BASELINE');
-    const toggles = 6;
-    const revisions = 8;
     try {
-      for (var i = 0; i < toggles; i++) {
-        final next = i.isEven;
-        final gate = Completer<bool>();
-        account.holdFavoriteWrite = () => gate.future;
-        await tester.tap(favorite(!next));
-        await tester.pumpAndSettle();
-        expectState(next, true);
-        expect(account.favoriteWrites, hasLength(i + 1));
-        await tester.tap(favorite(next));
-        await tester.pumpAndSettle();
-        expect(account.favoriteWrites, hasLength(i + 1));
-        if (i == 0) busyPixels = await pixels();
-        account.favorite = next;
-        gate.complete(next);
-        await tester.pumpAndSettle();
-        expectState(next, false);
-        final frame = await pixels();
-        if (next) {
-          favorited ??= frame;
-          expect(frame, favorited);
-          expect(frame, isNot(initial));
-        } else {
-          expect(frame, initial);
+      Finder favorite(bool value) => find.byTooltip(value ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة');
+      final favoriteElement = tester.element(favorite(false));
+      final favoriteRect = tester.getRect(favorite(false));
+      void expectState(bool selected, bool busy) {
+        final bar = tester.widget<CharacterShortcuts>(shortcuts);
+        expect(bar.isFavorite, selected);
+        expect(bar.onFavorite == null, busy);
+        expect(bar.onComments, isNotNull);
+        expect(bar.onMore, isNotNull);
+        expect(favorite(selected), findsOneWidget);
+        if (!busy) expect(favorite(selected).hitTestable(), findsOneWidget);
+        expect(favorite(!selected), findsNothing);
+        expect(find.bySemanticsLabel(selected ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'), findsOneWidget);
+        expect(tester.element(favorite(selected)), same(favoriteElement));
+        expect(tester.getRect(favorite(selected)), favoriteRect);
+        expect(tester.element(profile), same(profileElement));
+        expect(tester.element(works), same(worksElement));
+        expect(tester.getRect(profile), profileRect);
+        expect(tester.getRect(shortcuts), shortcutsRect);
+        expect(tester.getRect(works), worksRect);
+        expect(scroll.pixels, offset);
+        expect(Directionality.of(pageElement), TextDirection.rtl);
+      }
+      Future<String> pixels() async => (await tester.runAsync(() async {
+        final canvas = tester.renderObject<RenderRepaintBoundary>(find.byKey(boundary));
+        final frame = await canvas.toImage();
+        try {
+          final data = (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+          return sha256.convert(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes)).toString();
+        } finally {
+          frame.dispose();
         }
-      }
-      debugPrint('CHARACTER_FAVORITE_LAYOUT toggles=$toggles page_builds=$pageBuilds profile_builds=$profileBuilds');
-      expect(pageBuilds, baseline ? toggles * 2 : 0);
-      expect(profileBuilds, baseline ? toggles * 2 : 0);
-      account.holdFavoriteWrite = null;
-      final focus = Focus.of(tester.element(find.text('المفضلة')));
-      focus.requestFocus();
-      await tester.pumpAndSettle();
-      expect(focus.hasPrimaryFocus, isTrue);
-      final focused = await pixels();
-      final reads = account.favoriteReads;
-      pageBuilds = 0;
-      profileBuilds = 0;
-      for (var i = 0; i < revisions; i++) {
-        container.read(accountDataRevisionProvider.notifier).bump(progressOnly: true);
+      }))!;
+      expectState(false, false);
+      final initial = await pixels();
+      String? favorited;
+      String? busyPixels;
+      var pageBuilds = 0;
+      var profileBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (identical(element, pageElement)) pageBuilds++;
+        if (identical(element, profileElement)) profileBuilds++;
+      };
+      const baseline = bool.fromEnvironment('CHARACTER_FAVORITE_SHORTCUT_BASELINE');
+      const toggles = 6;
+      const revisions = 8;
+      try {
+        for (var i = 0; i < toggles; i++) {
+          final next = i.isEven;
+          final gate = Completer<bool>();
+          account.holdFavoriteWrite = () => gate.future;
+          await tester.tap(favorite(!next));
+          await tester.pumpAndSettle();
+          expectState(next, true);
+          expect(account.favoriteWrites, hasLength(i + 1));
+          await tester.tap(favorite(next));
+          await tester.pumpAndSettle();
+          expect(account.favoriteWrites, hasLength(i + 1));
+          if (i == 0) busyPixels = await pixels();
+          account.favorite = next;
+          gate.complete(next);
+          await tester.pumpAndSettle();
+          expectState(next, false);
+          final frame = await pixels();
+          if (next) {
+            favorited ??= frame;
+            expect(frame, favorited);
+            expect(frame, isNot(initial));
+          } else {
+            expect(frame, initial);
+          }
+        }
+        debugPrint('CHARACTER_FAVORITE_LAYOUT toggles=$toggles page_builds=$pageBuilds profile_builds=$profileBuilds');
+        expect(pageBuilds, baseline ? toggles * 2 : 0);
+        expect(profileBuilds, baseline ? toggles * 2 : 0);
+        account.holdFavoriteWrite = null;
+        final focus = Focus.of(tester.element(find.text('المفضلة')));
+        focus.requestFocus();
         await tester.pumpAndSettle();
-        expectState(false, false);
         expect(focus.hasPrimaryFocus, isTrue);
-        expect(await pixels(), focused);
+        final focused = await pixels();
+        final reads = account.favoriteReads;
+        pageBuilds = 0;
+        profileBuilds = 0;
+        for (var i = 0; i < revisions; i++) {
+          container.read(accountDataRevisionProvider.notifier).bump(progressOnly: true);
+          await tester.pumpAndSettle();
+          expectState(false, false);
+          expect(focus.hasPrimaryFocus, isTrue);
+          expect(await pixels(), focused);
+        }
+        debugPrint('CHARACTER_FAVORITE_REVISION reads=$revisions page_builds=$pageBuilds profile_builds=$profileBuilds');
+        expect(account.favoriteReads, reads + revisions);
+        expect(pageBuilds, baseline ? revisions : 0);
+        expect(profileBuilds, baseline ? revisions : 0);
+        debugPrint('CHARACTER_FAVORITE_PIXELS initial=$initial favorited=$favorited busy=$busyPixels focused=$focused');
+        pageBuilds = 0;
+        profileBuilds = 0;
+        account.favorite = true;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expectState(true, false);
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(pageBuilds, baseline ? 1 : 0);
+        expect(profileBuilds, baseline ? 1 : 0);
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
       }
-      debugPrint('CHARACTER_FAVORITE_REVISION reads=$revisions page_builds=$pageBuilds profile_builds=$profileBuilds');
-      expect(account.favoriteReads, reads + revisions);
-      expect(pageBuilds, baseline ? revisions : 0);
-      expect(profileBuilds, baseline ? revisions : 0);
-      debugPrint('CHARACTER_FAVORITE_PIXELS initial=$initial favorited=$favorited busy=$busyPixels focused=$focused');
-      pageBuilds = 0;
-      profileBuilds = 0;
-      account.favorite = true;
-      container.read(accountDataRevisionProvider.notifier).bump();
-      await tester.pumpAndSettle();
-      expectState(true, false);
-      expect(focus.hasPrimaryFocus, isTrue);
-      expect(pageBuilds, baseline ? 1 : 0);
-      expect(profileBuilds, baseline ? 1 : 0);
+      expect(account.favoriteWrites, List.filled(toggles, _characterId));
+      expect(native.calls, requests);
+      expect(tester.takeException(), isNull);
     } finally {
-      debugOnRebuildDirtyWidget = previous;
+      semantics.dispose();
     }
-    expect(account.favoriteWrites, List.filled(toggles, _characterId));
-    expect(native.calls, requests);
-    expect(tester.takeException(), isNull);
   });
 
   testWidgets('character favorite shortcut retires former session results', (tester) async {
