@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
 import 'package:animewitcher/core/providers/locale_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
@@ -41,12 +42,14 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:octo_image/octo_image.dart';
 
 import '../../../support/retained_row_slide.dart';
 import '../../../support/details_hero_controls.dart';
@@ -729,12 +732,37 @@ void main() {
       await tester.pump(const Duration(milliseconds: 220));
       final viewer = find.byType(InteractiveViewer);
       expect(viewer, findsOneWidget);
-      final image = tester.widget<CachedNetworkImage>(
-        find
-            .descendant(of: viewer, matching: find.byType(CachedNetworkImage))
-            .first,
+      final leaf = find.descendant(
+        of: viewer,
+        matching: find.byType(OctoImage),
       );
-      expect(image.imageUrl, cover);
+      expect(
+        leaf,
+        findsOneWidget,
+        reason: 'blank full field opens exactly the valid cover',
+      );
+      final image = tester.widget<OctoImage>(leaf);
+      expect(
+        image.image,
+        isA<CachedNetworkImageProvider>(),
+        reason: 'viewer retains full-source key',
+      );
+      final provider = image.image as CachedNetworkImageProvider;
+      expect(provider.url, cover);
+      expect(provider, const CachedNetworkImageProvider(cover));
+      expect(provider.cacheManager, isNull);
+      expect(provider.cacheKey, isNull);
+      expect(provider.headers, isNull);
+      expect(
+        provider is QueuedPosterImageProvider,
+        !kIsWeb && defaultTargetPlatform != TargetPlatform.windows,
+      );
+      if (provider is QueuedPosterImageProvider) {
+        expect(provider.reportProgress, isTrue);
+      }
+      expect(image.fit, BoxFit.contain);
+      expect(image.filterQuality, FilterQuality.high);
+      expect(image.gaplessPlayback, isFalse);
       await tester.tap(find.byTooltip('إغلاق الصورة').hitTestable());
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 320));

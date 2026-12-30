@@ -220,7 +220,7 @@ jobs:
             test/features/manga/reader/manga_reader_cache_utf8_test.dart \
             test/features/manga/reader/manga_reader_large_cache_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/shared/widgets/shared_loading_shimmer_test.dart --reporter expanded || rc=1
-          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/details/presentation/details_artwork_viewer_native_copy_test.dart test/features/details/presentation/details_artwork_viewer_round4_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/details/presentation/details_artwork_viewer_native_copy_test.dart test/features/details/presentation/details_artwork_viewer_round4_test.dart test/features/details/presentation/details_hero_artwork_rebuild_test.dart test/features/manga/presentation/manga_details_screen_test.dart --reporter expanded || rc=1
           exit "$rc"
       - name: Capture actual instant details and long press
         env:

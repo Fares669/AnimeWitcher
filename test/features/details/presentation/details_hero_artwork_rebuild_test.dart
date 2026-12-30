@@ -841,14 +841,44 @@ void main() {
         await tester.tap(find.byKey(_posterKey));
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.byType(InteractiveViewer), findsOneWidget);
-        final viewer = tester.widgetList<CachedNetworkImage>(
+        final viewer = tester.widgetList<OctoImage>(
           find.descendant(
             of: find.byType(InteractiveViewer),
-            matching: find.byType(CachedNetworkImage),
+            matching: find.byType(OctoImage),
           ),
+        ).toList();
+        final providers = <CachedNetworkImageProvider>[];
+        for (final image in viewer) {
+          expect(
+            image.image,
+            isA<CachedNetworkImageProvider>(),
+            reason: 'full-source, not ResizeImage',
+          );
+          final source = image.image as CachedNetworkImageProvider;
+          providers.add(source);
+          expect(source, CachedNetworkImageProvider(source.url));
+          expect(source.cacheManager, isNull);
+          expect(source.cacheKey, isNull);
+          expect(source.headers, isNull);
+          expect(
+            source is QueuedPosterImageProvider,
+            !kIsWeb && defaultTargetPlatform != TargetPlatform.windows,
+          );
+          if (source is QueuedPosterImageProvider) {
+            expect(source.reportProgress, isTrue);
+          }
+        }
+        expect(providers.map((source) => source.url), contains(_freshViewer));
+        expect(providers.map((source) => source.url), isNot(contains(_viewer)));
+        final primary = viewer.singleWhere(
+          (image) =>
+              (image.image as CachedNetworkImageProvider).url == _freshViewer,
         );
-        expect(viewer.map((image) => image.imageUrl), contains(_freshViewer));
-        expect(viewer.map((image) => image.imageUrl), isNot(contains(_viewer)));
+        expect(primary.fit, BoxFit.contain);
+        expect(primary.filterQuality, FilterQuality.high);
+        expect(primary.fadeInDuration, const Duration(milliseconds: 500));
+        expect(primary.fadeOutDuration, const Duration(seconds: 1));
+        expect(primary.gaplessPlayback, isFalse);
         final navigation = tester.state<NavigatorState>(find.byType(Navigator));
         navigation.pop();
         await tester.pumpAndSettle();
