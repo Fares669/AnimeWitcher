@@ -108,7 +108,23 @@ class MangaReaderPageCache {
       final file = await _file(mangaId, chapter);
       attemptedPath = file.path;
       final known = _recentReadable[slot];
-      if (known != null && known.path == attemptedPath && known.large) {
+      var useWorker = known != null && known.path == attemptedPath && known.large;
+      if (known?.path != attemptedPath) {
+        if (IOOverrides.current != null) {
+          // Preserve the caller's filesystem and original probe semantics.
+          if (!await file.exists()) return null;
+        } else {
+          // The cold path already probes the file. Ask for its length
+          // instead of presence so even a first large read uses bounded
+          // worker staging. This is a lane hint, never cached content.
+          try {
+            useWorker = await file.length() >= _largeCacheBytes;
+          } on FileSystemException {
+            return null;
+          }
+        }
+      }
+      if (useWorker) {
         // Read and decode directly on the existing worker lane. Do not
         // allocate raw bytes on the reader isolate, then copy them into
         // TransferableTypedData, merely to deliver this same local file.
@@ -120,7 +136,6 @@ class MangaReaderPageCache {
         );
         return result.pages;
       }
-      if (known?.path != attemptedPath && !await file.exists()) return null;
       final bytes = await file.readAsBytes();
       final large = bytes.length >= _largeCacheBytes;
       _recentReadable[slot] = (path: file.path, large: large);

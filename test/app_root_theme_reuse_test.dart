@@ -36,6 +36,8 @@ import 'package:visibility_detector/visibility_detector.dart';
 import 'core/services/download_v2/download_v2_test_support.dart';
 import 'support/memory_storage_service.dart';
 
+const _stockSeeds = bool.fromEnvironment('APP_THEME_SEED_STOCK');
+
 class _Storage extends MemoryStorageService {
   @override
   String getLanguage() => 'ar';
@@ -83,6 +85,9 @@ Future<void> _frames(WidgetTester tester) async {
 void main() {
   testWidgets('production startup reuses both theme inputs without changing '
       'the visible theme or its transitions', (tester) async {
+    final generated = <Brightness>[];
+    AppTheme.debugSeedGenerated = generated.add;
+    addTearDown(() => AppTheme.debugSeedGenerated = null);
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     tester.view.physicalSize = const Size(780, 1688);
@@ -146,6 +151,8 @@ void main() {
       ),
     );
     await _frames(tester);
+    expect(generated, [Brightness.light, Brightness.dark]);
+    generated.clear();
 
     final setup = find.byType(FirstRunSetupScreen);
     expect(setup, findsOneWidget);
@@ -164,8 +171,17 @@ void main() {
       final shell = tester.widget<MaterialApp>(scopeTheme);
       final light = shell.theme!;
       final dark = shell.darkTheme!;
-      final referenceLight = AppTheme.createLightTheme(null);
-      final referenceDark = AppTheme.darkThemeFor(style, null);
+      // Reference factories are only assertions; count production MyApp
+      // seed generation, not additional calls made by this fixture.
+      AppTheme.debugSeedGenerated = null;
+      final ThemeData referenceLight;
+      final ThemeData referenceDark;
+      try {
+        referenceLight = AppTheme.createLightTheme(null);
+        referenceDark = AppTheme.darkThemeFor(style, null);
+      } finally {
+        AppTheme.debugSeedGenerated = generated.add;
+      }
       expect(shell.themeMode, style.themeMode);
       expect(shell.locale, const Locale('ar'));
       expect(light.platform, referenceLight.platform);
@@ -266,6 +282,11 @@ void main() {
     expect(visible().colorScheme, amber.darkTheme!.colorScheme);
     expect(tester.state(setup), same(setupState));
     expect(graphIdentities.length, 6);
+    expect(generated, _stockSeeds
+        ? [Brightness.dark, Brightness.dark, Brightness.light, Brightness.dark]
+        : isEmpty);
+    debugPrint('APP_THEME_SEED_APPEARANCE stock=$_stockSeeds cold=2 '
+        'warm=${generated.length} themeGraphs=${graphIdentities.length}');
 
     for (var step = 0; step < 4; step++) {
       if (find.text('ابدأ المشاهدة').evaluate().isNotEmpty) break;

@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import '../../../core/account/animewitcher_character_models.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/cards_wrapper.dart';
 import '../../../shared/widgets/multimedia_card.dart';
 import 'character_portrait_image.dart';
 
-class CharacterPosterCard extends StatelessWidget {
+class CharacterPosterCard extends HookWidget {
   const CharacterPosterCard({
     super.key,
     required this.character,
@@ -30,18 +33,26 @@ class CharacterPosterCard extends StatelessWidget {
     final imageUrl = character.imageUrl ?? '';
     final tag = heroTag ?? 'character-${character.id}';
 
+    // Reuse only the image widget configuration when the portrait is
+    // unchanged. The image still owns its MediaQuery, quality and constraints.
+    final portraitImage = useMemoized(
+      () => CharacterPortraitImage(
+        url: imageUrl,
+        name: character.name,
+        radius: MultimediaCardLayout.posterRadius,
+        standardWidth: 160,
+        filterQuality: FilterQuality.medium,
+      ),
+      [imageUrl, character.name, defaultTargetPlatform,
+        ResponsiveBreakpoints.isDesktopPlatform()],
+    );
+
     final portrait = ClipRRect(
       borderRadius: BorderRadius.circular(MultimediaCardLayout.posterRadius),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          CharacterPortraitImage(
-            url: imageUrl,
-            name: character.name,
-            radius: MultimediaCardLayout.posterRadius,
-            standardWidth: 160,
-            filterQuality: FilterQuality.medium,
-          ),
+          portraitImage,
           if (character.likes > 0)
             Positioned(
               left: 6,

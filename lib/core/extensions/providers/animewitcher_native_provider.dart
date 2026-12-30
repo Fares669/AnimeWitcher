@@ -513,7 +513,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return raw;
   }
 
+  int _debugMapNormalizations = 0;
+
+  @visibleForTesting
+  int get debugMapNormalizations => _debugMapNormalizations;
+
   Map<String, dynamic> _map(dynamic raw) {
+    assert(() {
+      _debugMapNormalizations++;
+      return true;
+    }());
     raw = _decodeData(raw);
     if (raw is! Map) return <String, dynamic>{};
     return raw.map<String, dynamic>(
@@ -5154,9 +5163,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     resetStaleHttpClient(_dio);
   }
 
-  double? _scoreFromHit(Map<String, dynamic> source) {
-    final details = _map(source['details']);
-    final rating = _map(source['rating']);
+  double? _scoreFromHit(
+    Map<String, dynamic> source,
+    Map<String, dynamic> details,
+    Map<String, dynamic> rating,
+  ) {
     for (final raw in <dynamic>[
       details['mal_mean'],
       details['mal_score'],
@@ -5169,8 +5180,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return null;
   }
 
-  int? _durationFromHit(Map<String, dynamic> source) {
-    final details = _map(source['details']);
+  int? _durationFromHit(
+    Map<String, dynamic> source,
+    Map<String, dynamic> details,
+  ) {
     for (final raw in <dynamic>[details['duration'], source['duration']]) {
       if (raw is num && raw.toInt() > 0) return raw.toInt();
       final match = RegExp(r'\d+')
@@ -5288,8 +5301,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       syncData['awImdbId'] = imdbId;
     }
     final rating = _map(source['rating']);
-    final statistics = _map(source['statictes']).isNotEmpty
-        ? _map(source['statictes'])
+    // Reuse normalized snapshots for readers that originally called _map.
+    // Keep original typed-map alias access in the _readHitMap helpers below.
+    final legacyStatistics = _map(source['statictes']);
+    final statistics = legacyStatistics.isNotEmpty
+        ? legacyStatistics
         : _map(source['statistics']);
     final studios = _list(details['studio']).isNotEmpty
         ? _list(details['studio'])
@@ -5388,8 +5404,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           : MultimediaContentType.anime,
       provider: packageName,
       year: _yearFromHit(source),
-      score: _scoreFromHit(source),
-      duration: _durationFromHit(source),
+      score: _scoreFromHit(source, details, rating),
+      duration: _durationFromHit(source, details),
       status: _statusFromHit(source),
       tags: _stringList(source['tags']),
       contentRating: age.isEmpty ? null : age,
