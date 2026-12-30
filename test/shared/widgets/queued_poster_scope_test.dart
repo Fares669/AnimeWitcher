@@ -150,6 +150,7 @@ CachedNetworkImageProvider _source(OctoImage image) {
 void _expectImagePath(
   WidgetTester tester, {
   required bool queued,
+  bool quiet = false,
   required int? decodeWidth,
   String url = _url,
 }) {
@@ -157,13 +158,14 @@ void _expectImagePath(
   final source = _source(octo);
   expect(source.url, url);
   expect(source.cacheManager, same(posterCacheManager));
-  expect(source is QueuedPosterImageProvider, queued);
+  expect(queued && quiet, isFalse);
+  expect(source is QueuedPosterImageProvider, queued || quiet);
   if (source is QueuedPosterImageProvider) {
     expect(source.reportProgress, decodeWidth == null);
   }
   expect(
     find.byType(CachedNetworkImage),
-    queued ? findsNothing : findsOneWidget,
+    queued || quiet ? findsNothing : findsOneWidget,
   );
   expect(find.byKey(ValueKey<String>('$url#0')), findsOneWidget);
   if (decodeWidth == null) {
@@ -518,13 +520,13 @@ void main() {
       );
       expect(poster.queueStaticPosterDecode, isFalse);
       expect(poster.memCacheWidth, 512);
-      _expectImagePath(tester, queued: false, decodeWidth: 512);
+      _expectImagePath(tester, queued: false, quiet: defaultTargetPlatform != TargetPlatform.windows, decodeWidth: 512);
     },
     variant: TargetPlatformVariant.desktop(),
   );
 
   testWidgets(
-    'standard handset cards keep the original resized provider',
+    'standard handset cards keep the original resized key via quiet native disk',
     (tester) async {
       _configure(tester, size: const Size(400, 600));
       await _seedDecodedPoster(_url, width: 260);
@@ -535,7 +537,7 @@ void main() {
       );
       expect(poster.queueStaticPosterDecode, isFalse);
       expect(poster.memCacheWidth, 260);
-      _expectImagePath(tester, queued: false, decodeWidth: 260);
+      _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 260);
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.android,
@@ -549,7 +551,7 @@ void main() {
     _configure(tester);
     await _seedDecodedPoster(_url, width: 400);
     await tester.pumpWidget(_app(_card()));
-    _expectImagePath(tester, queued: false, decodeWidth: 400);
+    _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 400);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('changing artwork quality switches the mounted card path', (
@@ -563,7 +565,7 @@ void main() {
 
     highQualityArtwork.value = true;
     await tester.pump();
-    _expectImagePath(tester, queued: false, decodeWidth: 512);
+    _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 512);
 
     highQualityArtwork.value = false;
     await tester.pump();

@@ -3769,6 +3769,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return '';
   }
 
+  int _debugMangaArchiveChapterParses = 0;
+
+  @visibleForTesting
+  int get debugMangaArchiveChapterParses => _debugMangaArchiveChapterParses;
+
+  List<MangaChapter> _parseMangaArchivePage({
+    required String html,
+    required String mangaId,
+    required String documentUrl,
+  }) {
+    assert(() {
+      _debugMangaArchiveChapterParses++;
+      return true;
+    }());
+    return parseMangaLekArchiveChapters(
+      html: html,
+      mangaId: mangaId,
+      documentUrl: documentUrl,
+    );
+  }
+
   Future<List<MangaChapter>> _loadMangaArchiveChapters({
     required String sourceUrl,
     required String mangaId,
@@ -3791,19 +3812,24 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       for (var page = 0; page < maxPages; page++) {
         if (!visited.add(currentUrl)) break;
         try {
+          // Acceptance already parses and sorts this entire archive page.
+          // Reuse only that successful local result, not a rejected mirror
+          // or previous page. The original document URL remains unchanged.
+          List<MangaChapter>? accepted;
           final html = await _mangaHtml(
             currentUrl,
-            acceptHtml: (html) => parseMangaLekArchiveChapters(
-              html: html,
-              mangaId: mangaId,
-              documentUrl: currentUrl,
-            ).isNotEmpty,
+            acceptHtml: (html) {
+              final chapters = _parseMangaArchivePage(
+                html: html,
+                mangaId: mangaId,
+                documentUrl: currentUrl,
+              );
+              if (chapters.isEmpty) return false;
+              accepted = chapters;
+              return true;
+            },
           );
-          final parsed = parseMangaLekArchiveChapters(
-            html: html,
-            mangaId: mangaId,
-            documentUrl: currentUrl,
-          );
+          final parsed = accepted!;
           for (final chapter in parsed) {
             final key = chapter.number?.toString() ?? chapter.url;
             chaptersByKey.putIfAbsent(key, () => chapter);

@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 
 import '../network/poster_cache.dart';
 
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -2600,6 +2601,99 @@ class StorageService {
     }
   }
 
+  // A successful store barrier establishes that the manager's own opening
+  // future resolved. Retain only its identity, not any cache rows or sizes.
+  final _readyCacheIndexes = Expando<({
+    CacheInfoRepository repo,
+    Object store,
+    Completer<bool> ready,
+  })>();
+
+  @visibleForTesting
+  void Function(String cacheKey, bool storeBarrier)? debugCacheIndexScan;
+
+  static Completer<bool>? _cacheIndexReadiness(CacheInfoRepository repo) {
+    // In flutter_cache_manager 3.5, these exact implementations complete
+    // openCompleter only on successful open and replace it after close.
+    if (repo is CacheObjectProvider && repo.runtimeType == CacheObjectProvider) {
+      return repo.openConnections > 0 ? repo.openCompleter : null;
+    }
+    if (repo is JsonCacheInfoRepository &&
+        repo.runtimeType == JsonCacheInfoRepository) {
+      return repo.openConnections > 0 ? repo.openCompleter : null;
+    }
+    return null;
+  }
+
+  static Future<bool> _completedCacheIndexReady(Completer<bool>? ready) async {
+    // Never await an unfinished repository completer: a failed open can
+    // leave it incomplete. The original CacheStore future handles that.
+    if (ready == null || !ready.isCompleted) return false;
+    try {
+      return await ready.future;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Check synchronously in the caller, after awaiting the completed future
+  // and immediately before the indexed operation; close/reopen replaces it.
+  static bool _sameCacheIndex(
+    CacheManager manager,
+    CacheInfoRepository repo,
+    Object store,
+    Completer<bool>? ready,
+  ) => identical(manager.config.repo, repo) &&
+      identical(manager.store, store) &&
+      identical(_cacheIndexReadiness(repo), ready) &&
+      (repo is! CacheObjectProvider || repo.db?.isOpen == true);
+
+  Future<List<CacheObject>> _readIndexedCacheObjects(CacheManager manager) async {
+    final repo = manager.config.repo;
+    final store = manager.store;
+    final ready = _cacheIndexReadiness(repo);
+    final known = _readyCacheIndexes[manager];
+    final reuse = known != null &&
+        identical(known.repo, repo) &&
+        identical(known.store, store) &&
+        identical(known.ready, ready) &&
+        await _completedCacheIndexReady(ready) &&
+        _sameCacheIndex(manager, repo, store, ready);
+    if (!reuse) {
+      _readyCacheIndexes[manager] = null;
+      // Cold, unknown or reopened repositories keep the existing manager
+      // barrier. It also preserves failures of the store's initial open.
+      assert(() {
+        debugCacheIndexScan?.call(manager.config.cacheKey, true);
+        return true;
+      }());
+      await store.getCacheSize();
+    }
+    final indexedRepo = manager.config.repo;
+    try {
+      assert(() {
+        debugCacheIndexScan?.call(manager.config.cacheKey, false);
+        return true;
+      }());
+      final indexed = await indexedRepo.getAllObjects();
+      if (!reuse &&
+          ready != null &&
+          identical(indexedRepo, repo) &&
+          await _completedCacheIndexReady(ready) &&
+          _sameCacheIndex(manager, repo, store, ready)) {
+        _readyCacheIndexes[manager] = (repo: repo, store: store, ready: ready);
+      }
+      return indexed;
+    } catch (_) {
+      _readyCacheIndexes[manager] = null;
+      rethrow;
+    }
+  }
+
+  @visibleForTesting
+  Future<List<CacheObject>> debugReadIndexedCacheObjects(CacheManager manager) =>
+      _readIndexedCacheObjects(manager);
+
   Future<ScopedCacheFiles> _imageVideoCacheFiles() async {
     final files = <File>[];
     final directories = <Directory>[];
@@ -2607,12 +2701,11 @@ class StorageService {
       await (await getTemporaryDirectory()).resolveSymbolicLinks(),
     );
     for (final manager in [DefaultCacheManager(), posterCacheManager]) {
-      // Await the store's existing repository initialization. Do not open another
-      // repository connection or count the shared generic cache directory.
-      await manager.store.getCacheSize();
       final directory = Directory(p.join(temp.path, manager.config.cacheKey));
       directories.add(directory);
-      final indexed = await manager.config.repo.getAllObjects();
+      // Read the currently indexed media, without opening another repository
+      // connection or counting the shared generic cache directory.
+      final indexed = await _readIndexedCacheObjects(manager);
       for (final entry in indexed) {
         final name = entry.relativePath;
         if (name.isEmpty ||

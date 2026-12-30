@@ -738,8 +738,11 @@ class PlayerController extends Notifier<PlayerState> {
   int _previousStreamIndex = -1;
   int? _manualOpenSession;
   _AutomaticEpisodeStartup? _automaticEpisodeStartup;
-  ({int session, String link, Future<List<StreamResult>> request})?
-  _sourceExtraction;
+  ({
+    int session,
+    AnimeWitcherProvider provider,
+    Map<String, Future<List<StreamResult>>> pending,
+  })? _sourceExtractions;
 
   // A quality change must not turn a deliberate pause (including one
   // received during asynchronous extraction or seeking) into autoplay.
@@ -877,7 +880,7 @@ class PlayerController extends Notifier<PlayerState> {
     _isApplyingPendingResumeSeek = false;
     _pendingResumeSeekFuture = null;
     _automaticPreparationSession = null;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(automaticEpisode);
     automaticEpisode?.session = nextSessionId;
     _retireHealthProbeBatches();
@@ -996,6 +999,7 @@ class PlayerController extends Notifier<PlayerState> {
       _completedEpisodeLookup.clear();
       _externalSubtitleInventory.clear();
       _isDisposed = true;
+      _sourceExtractions = null;
       releaseOptionalUpscaling();
       _clearVideoViewListeners();
       _skipDuration.cancel();
@@ -1104,7 +1108,7 @@ class PlayerController extends Notifier<PlayerState> {
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _automaticPreparationSession = null;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
@@ -3473,17 +3477,37 @@ class PlayerController extends Notifier<PlayerState> {
     String link,
     int session,
   ) async {
-    final pending = _sourceExtraction;
-    if (pending != null && pending.session == session && pending.link == link) {
-      return pending.request;
+    if (!_isCurrentSourceSession(session)) return const [];
+    final owner = _sourceExtractions;
+    final pending = owner != null &&
+            owner.session == session &&
+            identical(owner.provider, provider)
+        ? owner.pending
+        : <String, Future<List<StreamResult>>>{};
+    final existing = pending[link];
+    if (existing != null) return existing;
+
+    // Keep only exact pending work for this provider/source session.
+    // Each caller still owns its choice generation and decides what opens.
+    if (!identical(owner?.pending, pending)) {
+      _sourceExtractions = (session: session, provider: provider, pending: pending);
     }
-    final request = provider.loadStreams(link);
-    final extraction = (session: session, link: link, request: request);
-    _sourceExtraction = extraction;
+    // Register before the provider can synchronously publish another choice.
+    final completion = Completer<List<StreamResult>>();
+    final request = completion.future;
+    pending[link] = request;
     try {
+      try {
+        completion.complete(provider.loadStreams(link));
+      } catch (error, stack) {
+        completion.completeError(error, stack);
+      }
       return await request;
     } finally {
-      if (_sourceExtraction == extraction) _sourceExtraction = null;
+      if (identical(pending[link], request)) pending.remove(link);
+      if (pending.isEmpty && identical(_sourceExtractions?.pending, pending)) {
+        _sourceExtractions = null;
+      }
     }
   }
 
@@ -5450,7 +5474,7 @@ class PlayerController extends Notifier<PlayerState> {
     _disableAnime4kMetal(after: retainPresentationUntil);
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();

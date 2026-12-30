@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/localized_text.dart';
@@ -7,6 +8,48 @@ import '../../../../core/domain/entity/manga.dart';
 import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/touch_long_press_feedback.dart';
+
+/// The merged repository value has identity equality, so an unchanged
+/// cloud-confirmed chapter can be represented by a fresh object on every
+/// reader revision. Compare the full immutable record, including its
+/// non-rendered metadata, rather than retaining any stale account data.
+final class MangaChapterRowReading {
+  const MangaChapterRowReading(this.progress);
+
+  final MangaReadingProgress? progress;
+
+  Object? get _snapshot {
+    final value = progress;
+    return value == null
+        ? null
+        : (
+            value.mangaId,
+            value.chapterId,
+            value.pageIndex,
+            value.pageCount,
+            value.updatedAt,
+            value.isRead,
+            value.isBookmarked,
+          );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is MangaChapterRowReading && _snapshot == other._snapshot;
+
+  @override
+  int get hashCode => _snapshot.hashCode;
+}
+
+/// Details and downloaded chapters share the same mounted-row projection.
+/// Repo replacement on account scope changes and explicit reading revisions
+/// both refresh the same authority.
+final mangaChapterRowReadingProvider = Provider.autoDispose
+    .family<MangaChapterRowReading, (String, String)>((ref, identity) {
+      ref.watch(mangaReadingRevisionProvider);
+      final repository = ref.watch(mangaReadingRepositoryProvider);
+      return MangaChapterRowReading(repository.get(identity.$1, identity.$2));
+    });
 
 class MangaChapterRow extends StatelessWidget {
   const MangaChapterRow({

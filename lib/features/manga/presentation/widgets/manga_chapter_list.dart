@@ -115,47 +115,6 @@ final class _ChapterActionProgress {
       rows.length > 16 || rows.keys.any((key) => key.startsWith('manga_'));
 }
 
-/// The merged repository value has identity equality, so an unchanged
-/// cloud-confirmed chapter can be represented by a fresh object on every
-/// reader revision. Compare the full immutable record, including its
-/// non-rendered metadata, rather than retaining any stale account data.
-final class _ChapterRowReading {
-  const _ChapterRowReading(this.progress);
-
-  final MangaReadingProgress? progress;
-
-  Object? get _snapshot {
-    final value = progress;
-    return value == null
-        ? null
-        : (
-            value.mangaId,
-            value.chapterId,
-            value.pageIndex,
-            value.pageCount,
-            value.updatedAt,
-            value.isRead,
-            value.isBookmarked,
-          );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is _ChapterRowReading && _snapshot == other._snapshot;
-
-  @override
-  int get hashCode => _snapshot.hashCode;
-}
-
-/// Only mounted rows read progress. Repo replacement on account scope
-/// changes and explicit reading revisions both refresh the same authority.
-final _chapterRowReadingProvider = Provider.autoDispose
-    .family<_ChapterRowReading, (String, String)>((ref, identity) {
-      ref.watch(mangaReadingRevisionProvider);
-      final repository = ref.watch(mangaReadingRepositoryProvider);
-      return _ChapterRowReading(repository.get(identity.$1, identity.$2));
-    });
-
 class MangaChapterSortButton extends ConsumerWidget {
   const MangaChapterSortButton({super.key});
 
@@ -1123,7 +1082,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         key: ValueKey((chapter.mangaId, chapter.id, chapter.url)),
         builder: (_, rowRef, _) {
           final reading = rowRef.watch(
-            _chapterRowReadingProvider((chapter.mangaId, chapter.id)),
+            mangaChapterRowReadingProvider((chapter.mangaId, chapter.id)),
           );
           return MangaChapterRow(
             key: ValueKey<String>('manga-chapter-row-${chapter.id}'),

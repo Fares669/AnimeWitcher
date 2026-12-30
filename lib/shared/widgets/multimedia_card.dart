@@ -758,6 +758,11 @@ class MultimediaCard extends StatelessWidget {
     required String seed,
     required bool shimmer,
   }) {
+    final queued = !kIsWeb &&
+        (artworkUsesLowRamAndroid ||
+            (ResponsiveBreakpoints.isDesktopPlatform() &&
+                !highQualityArtwork.value &&
+                decodeWidth != null));
     return FallbackPosterImage(
       imageUrl: imageUrl,
       malId: malId,
@@ -767,12 +772,10 @@ class MultimediaCard extends StatelessWidget {
       width: double.infinity,
       height: double.infinity,
       memCacheWidth: decodeWidth,
-      queueStaticPosterDecode:
-          !kIsWeb &&
-          (artworkUsesLowRamAndroid ||
-              (ResponsiveBreakpoints.isDesktopPlatform() &&
-                  !highQualityArtwork.value &&
-                  decodeWidth != null)),
+      queueStaticPosterDecode: queued,
+      // Bounded non-queued art can decode from a cached native file without
+      // copying its encoded bytes into Dart. Platform guards stay in the loader.
+      quietNativeDisk: decodeWidth != null && !queued,
       filterQuality: FilterQuality.medium,
       // Harbor's plate: the card's own colour, from its title, until the
       // picture is in.
