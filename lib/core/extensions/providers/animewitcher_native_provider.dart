@@ -294,6 +294,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final _nativeFranchiseRequests = <String, Future<List<dynamic>>>{};
   final _animeListMalIdRequests = <String, Future<List<dynamic>>>{};
   final _aniZipEpisodeMappingRequests = <int, Future<Map<String, dynamic>?>>{};
+  final _characterDocumentRequests = <String, Future<Map<String, dynamic>>>{};
   List<AnimeWitcherHomeSection>? _officialHomeSectionsCache;
   DateTime _officialHomeSectionsExpiresAt = DateTime.fromMillisecondsSinceEpoch(
     0,
@@ -1347,14 +1348,29 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
+  Future<Map<String, dynamic>> _readCharacterDocumentFields(String id) async {
+    // Public profile routes for the same canonical character can overlap.
+    // Share the source read only, not the mutable projected anime lists.
+    // Completed and denied reads remain uncached, as before.
+    final pending = _characterDocumentRequests[id];
+    if (pending != null) return pending;
+    final request = _firestoreDocumentFields(animeWitcherCharactersListPath(id));
+    _characterDocumentRequests[id] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_characterDocumentRequests[id], request)) {
+        _characterDocumentRequests.remove(id);
+      }
+    }
+  }
+
   Future<AnimeWitcherCharacterDocument?> getCharacterDocument(
     String characterId,
   ) async {
     final id = characterId.trim();
     if (id.isEmpty) return null;
-    final fields = await _firestoreDocumentFields(
-      animeWitcherCharactersListPath(id),
-    );
+    final fields = await _readCharacterDocumentFields(id);
     if (fields.isEmpty) return null;
     final document = AnimeWitcherCharacterDocument.fromFields(id, fields);
     if (document.name.isEmpty) return null;
@@ -5041,6 +5057,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _nativeFranchiseRequests.clear();
     _animeListMalIdRequests.clear();
     _aniZipEpisodeMappingRequests.clear();
+    _characterDocumentRequests.clear();
     _invalidateMangaCatalogRequests();
     resetStaleHttpClient(_dio);
   }

@@ -626,3 +626,52 @@ jobs:
             --dart-define=AW_DOWNLOAD_METRICS_PARK=false \
             --plain-name 'running row parks hidden metric timers and refreshes on return' \
             test/features/library/presentation/downloads_card_metrics_test.dart
+
+  crop-center-pan-baseline:
+    # Same pointer traces, focus transitions and allocation measurement.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[crop-center-pan-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 1c1db492c210bdbeaca05296c4eca5c0650bd9b1
+          persist-credentials: false
+      - name: Copy identical paired fixtures from candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/features/settings/presentation/account_crop_phone_test.dart test/features/search/presentation/discovery/search_grid_result_focus_test.dart test/features/player/presentation/widgets/player_metadata_scrim_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure pre-optimization live crop pan frames
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=CROP_CENTER_PAN_BASELINE=true \
+            --plain-name 'moving crop center keeps controls idle' \
+            test/features/settings/presentation/account_crop_phone_test.dart
+      - name: Measure pre-optimization search entry focus reads
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=AW_SEARCH_ENTRY_OBSERVE_ONLY_PINNED=false \
+            --plain-name 'Search entry only checks unrelated focus changes while pinned' \
+            test/features/search/presentation/discovery/search_grid_result_focus_test.dart
+      - name: Count pre-optimization player metadata motion allocations
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=CYCLE11_SCRIM_EAGER_BASELINE=true \
+            --plain-name 'metadata motion is created only on first actual show' \
+            test/features/player/presentation/widgets/player_metadata_scrim_test.dart

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'home_hero_layout.dart';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -1296,6 +1297,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     }
     return ArtworkDecode(
       paintedWidth: logoWidth,
+      // The finite contain-fit logo already has display-width headroom in
+      // High; avoid decoding the full raster on smaller native displays.
+      sizeHighQualityToDisplay: !kIsWeb,
       builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
         imageUrl: logoUrl,
         height: logoHeight,

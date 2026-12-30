@@ -6,6 +6,7 @@ import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/settings/presentation/account_image_crop_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -257,6 +258,98 @@ void main() {
       );
     },
   );
+
+  for (final kind in AnimeWitcherProfileImageKind.values) {
+    testWidgets('moving crop center keeps controls idle (${kind.name})', (t) async {
+      Uint8List? output;
+      var deliveries = 0;
+      await _open(t, kind: kind, onComplete: (bytes) {
+        deliveries++;
+        output = bytes;
+      });
+      t.widget<Slider>(_slider).onChanged!(.55);
+      await t.pumpAndSettle();
+      final overlay = find.descendant(of: _canvas, matching: find.byType(CustomPaint)).last;
+      final canvasBounds = t.getRect(_canvas);
+      final sliderBounds = t.getRect(_slider);
+      final applyBounds = t.getRect(_apply);
+      final resetBounds = t.getRect(_reset);
+      final screen = t.element(find.byWidgetPredicate(
+        (w) => w.runtimeType.toString() == '_AnimeWitcherAccountImageCropScreen',
+      ));
+      final slider = t.element(_slider);
+      final render = t.renderObject<RenderRepaintBoundary>(find.byKey(_shotBoundary));
+      Future<String> digest() async => (await t.runAsync(() async {
+        final frame = await render.toImage();
+        try {
+          final pixels = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
+          return sha256.convert(Uint8List.sublistView(pixels!)).toString();
+        } finally {
+          frame.dispose();
+        }
+      }))!;
+      final gesture = await t.startGesture(canvasBounds.center);
+      // Cross the recognizer's touch slop before counting true pan frames.
+      await gesture.moveBy(const Offset(32, 32));
+      await t.pump();
+      final frames = <String>[await digest()];
+      var screenBuilds = 0;
+      var sliderBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (identical(element, screen)) screenBuilds++;
+        if (identical(element, slider)) sliderBuilds++;
+      };
+      const samples = 12;
+      const baseline = bool.fromEnvironment('CROP_CENTER_PAN_BASELINE');
+      try {
+        for (var i = 0; i < samples; i++) {
+          final prior = t.widget<CustomPaint>(overlay).painter!;
+          await gesture.moveBy(const Offset(3, 1));
+          await t.pump(const Duration(milliseconds: 16));
+          expect(t.widget<CustomPaint>(overlay).painter!.shouldRepaint(prior), isTrue);
+          expect(t.widget<Slider>(_slider).value, .55);
+          expect(t.widget<Slider>(_slider).semanticFormatterCallback!(.55), '55%');
+          expect(t.element(_slider), same(slider));
+          expect(t.getRect(_canvas), canvasBounds);
+          expect(t.getRect(_slider), sliderBounds);
+          expect(t.getRect(_apply), applyBounds);
+          expect(t.getRect(_reset), resetBounds);
+          expect(t.widget<FilledButton>(_apply).onPressed, isNotNull);
+          expect(t.widget<OutlinedButton>(_reset).onPressed, isNotNull);
+          frames.add(await digest());
+        }
+        expect(frames.toSet(), hasLength(samples + 1));
+        debugPrint('CROP_LIVE_PAN ${kind.name} samples=$samples '
+            'screen_builds=$screenBuilds slider_builds=$sliderBuilds');
+        debugPrint('CROP_LIVE_PAN_PIXELS ${kind.name} ${frames.join(' ')}');
+        expect(screenBuilds, baseline ? samples : 0);
+        expect(sliderBuilds, baseline ? samples : 0);
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+        await gesture.up();
+      }
+      await t.pumpAndSettle();
+      expect(await digest(), frames.last);
+      await t.tap(_apply);
+      await t.pump();
+      expect(t.widget<FilledButton>(_apply).onPressed, isNull);
+      for (var i = 0; i < 500 && deliveries == 0; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump(const Duration(milliseconds: 16));
+      }
+      await t.pumpAndSettle();
+      expect(deliveries, 1);
+      final bytes = output!;
+      final decoded = img.decodeJpg(bytes)!;
+      final isAvatar = kind == AnimeWitcherProfileImageKind.avatar;
+      expect(decoded.width, isAvatar ? 720 : 1400);
+      expect(decoded.height, isAvatar ? 720 : 800);
+      debugPrint('CROP_LIVE_PAN_EXPORT ${kind.name} ${sha256.convert(bytes)}');
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'L067 Back cannot discard a submitted profile picture mid-export',

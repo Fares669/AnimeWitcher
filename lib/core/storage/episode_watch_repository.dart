@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../account/account_providers.dart';
@@ -70,12 +71,27 @@ class EpisodeWatchRepository {
     this._historyRepository,
     this._accountService,
     this._notifyChanged,
-  );
+  ) : _v2Digest = _sha256Identity;
+
+  @visibleForTesting
+  EpisodeWatchRepository.test(
+    this._storageService,
+    this._historyRepository,
+    this._accountService,
+    this._notifyChanged, {
+    required String Function(String identity) v2Digest,
+  }) : _v2Digest = v2Digest;
 
   final StorageService _storageService;
   final HistoryRepository _historyRepository;
   final AnimeWitcherAccountService _accountService;
   final void Function() _notifyChanged;
+  final String Function(String identity) _v2Digest;
+  final _v2EpisodeKeys = Expando<String>();
+
+  static String _sha256Identity(String identity) =>
+      sha256.convert(utf8.encode(identity)).toString();
+
 
   static const String _legacyStorageKey = 'episode_watch_overrides_v1';
   static const String _storageKey = 'episode_watch_states_v2';
@@ -121,10 +137,17 @@ class EpisodeWatchRepository {
   }
 
   String _episodeKey(Episode episode) {
+    // Only the concrete model guarantees immutable identity fields. A
+    // subclass can override a getter, so always re-read it on that path.
+    if (episode.runtimeType != Episode) return _calculateEpisodeKey(episode);
+    return _v2EpisodeKeys[episode] ??= _calculateEpisodeKey(episode);
+  }
+
+  String _calculateEpisodeKey(Episode episode) {
     // v2 intentionally keys a non-empty episode by its own stable URL rather
     // than by the transient parent item URL and mutable metadata fields.
     final identity = 'episode_watch_v2|${_stableEpisodeId(episode)}';
-    return sha256.convert(utf8.encode(identity)).toString();
+    return _v2Digest(identity);
   }
 
   String _legacyEpisodeKey(String mainUrl, Episode episode) {

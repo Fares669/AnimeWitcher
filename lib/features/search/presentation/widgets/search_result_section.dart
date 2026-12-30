@@ -39,6 +39,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
   final ScrollController _scrollController = ScrollController();
   final FocusManager _focusManager = FocusManager.instance;
   String? _entryFocusUrl;
+  bool _observingEntryBlur = false;
 
   int get _itemCount {
     final length = widget.results.length;
@@ -62,8 +63,15 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
   void initState() {
     super.initState();
     _entryFocusUrl = _firstResultUrl;
-    if (widget.firstCardFocusNode != null) {
+  }
+
+  void _observeEntryBlur(bool observe) {
+    if (_observingEntryBlur == observe) return;
+    _observingEntryBlur = observe;
+    if (observe) {
       _focusManager.addListener(_resetEntryAfterBlur);
+    } else {
+      _focusManager.removeListener(_resetEntryAfterBlur);
     }
   }
 
@@ -72,28 +80,33 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     super.didUpdateWidget(oldWidget);
     final node = widget.firstCardFocusNode;
     final previous = oldWidget.firstCardFocusNode;
-    if (node != previous) {
-      if (previous == null) _focusManager.addListener(_resetEntryAfterBlur);
-      if (node == null) _focusManager.removeListener(_resetEntryAfterBlur);
-    }
     if (node == null || node != previous || !node.hasPrimaryFocus) {
       _entryFocusUrl = _firstResultUrl;
+      _observeEntryBlur(false);
       return;
     }
     // The entry node belongs to the active card until focus leaves it. A
     // refresh must not make Enter open a different title that became first.
-    if (_entryIndex(_itemCount) != null) return;
+    if (_entryIndex(_itemCount) != null) {
+      // Only a relocated entry needs global focus changes. Keep listening to
+      // the manager (not just the node) while pinned, because a detached
+      // sliver child may no longer receive its own focus notifications.
+      _observeEntryBlur(_entryFocusUrl != _firstResultUrl);
+      return;
+    }
     _entryFocusUrl = _firstResultUrl;
+    _observeEntryBlur(false);
     if (_entryFocusUrl != null) _restoreEntryAfterRemoval(node);
   }
 
   void _resetEntryAfterBlur() {
     final node = widget.firstCardFocusNode;
-    if (node == null || node.hasFocus || _entryFocusUrl == _firstResultUrl) {
-      return;
-    }
+    if (node == null || node.hasFocus) return;
+    _observeEntryBlur(false);
+    final first = _firstResultUrl;
+    if (_entryFocusUrl == first) return;
     // A fresh Down from the search field should enter the new first card.
-    setState(() => _entryFocusUrl = _firstResultUrl);
+    setState(() => _entryFocusUrl = first);
   }
 
   void _restoreEntryAfterRemoval(FocusNode node) {
@@ -123,9 +136,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
 
   @override
   void dispose() {
-    if (widget.firstCardFocusNode != null) {
-      _focusManager.removeListener(_resetEntryAfterBlur);
-    }
+    _observeEntryBlur(false);
     _scrollController.dispose();
     super.dispose();
   }

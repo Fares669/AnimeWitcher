@@ -61,6 +61,7 @@ class _AnimeWitcherAccountImageCropScreenState
 
   Offset _cropCenter = const Offset(0.5, 0.5);
   double _cropScale = _initialCropScale;
+  final _cropPanChanges = ValueNotifier<int>(0);
 
   Rect? _activeImageRect;
   Rect? _activeCropRect;
@@ -85,6 +86,7 @@ class _AnimeWitcherAccountImageCropScreenState
 
   @override
   void dispose() {
+    _cropPanChanges.dispose();
     _image?.dispose();
     super.dispose();
   }
@@ -240,15 +242,7 @@ class _AnimeWitcherAccountImageCropScreenState
     return LayoutBuilder(
       builder: (context, constraints) {
         final imageRect = _resolveImageRect(image, constraints);
-        final normalizedCrop = _normalizedCropRect();
-        final cropRect = Rect.fromLTWH(
-          imageRect.left + normalizedCrop.left * imageRect.width,
-          imageRect.top + normalizedCrop.top * imageRect.height,
-          normalizedCrop.width * imageRect.width,
-          normalizedCrop.height * imageRect.height,
-        );
         _activeImageRect = imageRect;
-        _activeCropRect = cropRect;
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -271,12 +265,25 @@ class _AnimeWitcherAccountImageCropScreenState
                     painter: _AccountCropBackground(image, imageRect),
                   ),
                 ),
-                CustomPaint(
-                  painter: _AccountImageCropPainter(
-                    cropRect: cropRect,
-                    isCircle: _isAvatar,
-                    accentColor: colors.primary,
-                  ),
+                ValueListenableBuilder<int>(
+                  valueListenable: _cropPanChanges,
+                  builder: (_, __, ___) {
+                    final normalizedCrop = _normalizedCropRect();
+                    final cropRect = Rect.fromLTWH(
+                      imageRect.left + normalizedCrop.left * imageRect.width,
+                      imageRect.top + normalizedCrop.top * imageRect.height,
+                      normalizedCrop.width * imageRect.width,
+                      normalizedCrop.height * imageRect.height,
+                    );
+                    _activeCropRect = cropRect;
+                    return CustomPaint(
+                      painter: _AccountImageCropPainter(
+                        cropRect: cropRect,
+                        isCircle: _isAvatar,
+                        accentColor: colors.primary,
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
@@ -509,6 +516,13 @@ class _AnimeWitcherAccountImageCropScreenState
     final clampedCenter = _clampCropCenter(center, scale);
     // Pointer updates can continue once the crop has reached its limit.
     if (scale == _cropScale && clampedCenter == _cropCenter) return;
+    if (scale == _cropScale) {
+      // A one-finger pan moves only the overlay. The slider, title, action
+      // semantics and source viewport still have exactly the same inputs.
+      _cropCenter = clampedCenter;
+      _cropPanChanges.value++;
+      return;
+    }
     setState(() {
       _cropScale = scale;
       _cropCenter = clampedCenter;
