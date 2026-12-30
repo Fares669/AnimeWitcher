@@ -315,16 +315,17 @@ final class _PollFixture {
     return gate;
   }
 
-  void dispose() {
-    var closed = false;
-    unawaited(() async {
-      await gateway.dispose();
-      await client.dispose();
-      await transport.close();
-      closed = true;
-    }());
+  Future<void> dispose() async {
+    // Run teardown in the ordinary test zone. Broadcast subscription cancel
+    // can return the SDK's shared root-zone Future, which flushing only
+    // FakeAsync microtasks cannot reliably drain.
+    const timeout = Duration(seconds: 2);
+    await gateway.dispose().timeout(timeout);
+    await client.dispose().timeout(timeout);
+    await transport.close().timeout(timeout);
     time.flushMicrotasks();
-    expect(closed, isTrue);
+    expect(transport._events.isClosed, isTrue);
+    expect(transport._events.hasListener, isFalse);
     expect(time.nonPeriodicTimerCount, 0);
   }
 }
@@ -540,8 +541,8 @@ void main() {
     },
   );
 
-  test('slow native status merges trailing progress without waiting timers', () {
-    fakeAsync((time) {
+  test('slow native status merges trailing progress without waiting timers', () async {
+    final fixture = fakeAsync((time) {
       final fixture = _PollFixture(time);
       fixture.task.downloaded = 256;
       final gate = fixture.hold(GopeedTaskEventType.progress);
@@ -564,12 +565,13 @@ void main() {
       expect(time.nonPeriodicTimerCount, 0);
       time.elapse(_PollFixture.throttle * 2);
       expect(fixture.transport.statusPolls, 3);
-      fixture.dispose();
+      return fixture;
     });
+    await fixture.dispose();
   });
 
-  test('quick native status preserves throttle and a forced read absorbs its timer', () {
-    fakeAsync((time) {
+  test('quick native status preserves throttle and a forced read absorbs its timer', () async {
+    final fixture = fakeAsync((time) {
       final fixture = _PollFixture(time);
       final gate = fixture.hold(GopeedTaskEventType.progress);
       fixture.emit(GopeedTaskEventType.progress);
@@ -592,12 +594,13 @@ void main() {
       expect(time.nonPeriodicTimerCount, 0);
       time.elapse(_PollFixture.throttle);
       expect(fixture.transport.statusPolls, 4);
-      fixture.dispose();
+      return fixture;
     });
+    await fixture.dispose();
   });
 
-  test('forced lifecycle status survives a pending read but completion clears it', () {
-    fakeAsync((time) {
+  test('forced lifecycle status survives a pending read but completion clears it', () async {
+    final fixture = fakeAsync((time) {
       final fixture = _PollFixture(time);
       final first = fixture.hold(GopeedTaskEventType.progress);
       fixture.emit(GopeedTaskEventType.progress);
@@ -643,12 +646,13 @@ void main() {
       expect(fixture.transport.statusPolls, 5);
       expect(fixture.handle.current.status, DownloadTransportStatus.complete);
       expect(time.nonPeriodicTimerCount, 0);
-      fixture.dispose();
+      return fixture;
     });
+    await fixture.dispose();
   });
 
-  test('source replacement drops old forced demand until explicit resume', () {
-    fakeAsync((time) {
+  test('source replacement drops old forced demand until explicit resume', () async {
+    final fixture = fakeAsync((time) {
       final fixture = _PollFixture(time);
       final oldStatus = fixture.hold(GopeedTaskEventType.progress);
       fixture.emit(GopeedTaskEventType.start);
@@ -686,12 +690,14 @@ void main() {
       expect(resumed, isTrue);
       expect(fixture.transport.statusPolls, 3);
       expect(fixture.handle.current.status, DownloadTransportStatus.running);
-      fixture.dispose();
+      return fixture;
     });
+    await fixture.dispose();
   });
 
-  test('failed status drains newer demand and pause/dispose clear pending work', () {
-    fakeAsync((time) {
+  test('failed status drains newer demand and pause/dispose clear pending work', () async {
+    late final Completer<void> beforeDispose;
+    final fixture = fakeAsync((time) {
       final fixture = _PollFixture(time);
       final failed = fixture.hold(GopeedTaskEventType.progress);
       fixture.task.downloaded = 512;
@@ -721,11 +727,17 @@ void main() {
       expect(fixture.handle.current.status, DownloadTransportStatus.paused);
 
       fixture.task.status = GopeedTaskStatus.running;
-      final beforeDispose = fixture.hold(GopeedTaskEventType.start);
+      beforeDispose = fixture.hold(GopeedTaskEventType.start);
       fixture.emit(GopeedTaskEventType.progress);
       fixture.emit(GopeedTaskEventType.start);
       expect(fixture.transport.statusPolls, 5);
-      fixture.dispose();
+      return fixture;
+    });
+
+    // Complete the held native reply only after the actual awaited disposal,
+    // then use the same fake clock to prove no stale trailing demand survives.
+    await fixture.dispose();
+    fixture.time.run((time) {
       beforeDispose.complete();
       time.flushMicrotasks();
       time.elapse(_PollFixture.throttle * 2);
