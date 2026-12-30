@@ -69,6 +69,14 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
   ({double width, String? episode, String? backdrop, String poster})?
   _artworkInputs;
   Widget? _artwork;
+  _ContinueWatchingScrimPainter? _scrimPainter;
+
+  _ContinueWatchingScrimPainter _scrimFor(double fadeHeight) {
+    final current = _scrimPainter;
+    if (current != null && current.fadeHeight == fadeHeight) return current;
+    return _scrimPainter = _ContinueWatchingScrimPainter(fadeHeight: fadeHeight);
+  }
+
 
   EpisodeLabel? _labels;
 
@@ -89,6 +97,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
 
   @override
   void dispose() {
+    _scrimPainter = null;
     _hovered.dispose();
     super.dispose();
   }
@@ -432,9 +441,7 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                   left: 0,
                   right: 0,
                   child: CustomPaint(
-                    painter: _ContinueWatchingScrimPainter(
-                      fadeHeight: widget.isLarge ? 84.0 : 68.0,
-                    ),
+                    painter: _scrimFor(widget.isLarge ? 84.0 : 68.0),
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
                         12,
@@ -646,7 +653,10 @@ class _TintPainter extends CustomPainter {
 class _ContinueWatchingScrimPainter extends CustomPainter {
   final double fadeHeight;
 
-  const _ContinueWatchingScrimPainter({required this.fadeHeight});
+  _ContinueWatchingScrimPainter({required this.fadeHeight});
+
+  Paint? _paint;
+  Size? _shaderSize;
 
   static const double _textTopAlpha = 0.52;
   static const double _bottomAlpha = 0.86;
@@ -658,57 +668,59 @@ class _ContinueWatchingScrimPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
 
-    final height = size.height;
-    final fade = fadeHeight.clamp(0.0, height);
-    final body = height - fade;
-    // Match the slope across the fade-to-text boundary so the transition into
-    // the caption area never creates a hard line or Mach band.
-    final bodySlope = body > 0
-        ? (_bottomAlpha - _textTopAlpha) * _easeOutPower / body
-        : 0.0;
-    final endSlope = (bodySlope * fade).clamp(0.0, _textTopAlpha * 1.5);
-
-    final colors = <Color>[];
-    final stops = <double>[];
-
-    if (fade > 0) {
-      for (var i = 0; i <= _fadeSteps; i++) {
-        final s = i / _fadeSteps;
-        final s2 = s * s;
-        final s3 = s2 * s;
-        // Cubic Hermite: a(0) = 0, a'(0) = 0, a(1) = _textTopAlpha, a'(1) = endSlope.
-        final alpha =
-            ((3 * _textTopAlpha - endSlope) * s2 +
-                    (endSlope - 2 * _textTopAlpha) * s3)
-                .clamp(0.0, 1.0);
-        colors.add(Colors.black.withValues(alpha: alpha));
-        stops.add((s * fade) / height);
-      }
-    }
-
-    if (body > 0) {
-      for (var i = fade > 0 ? 1 : 0; i <= _bodySteps; i++) {
-        final u = i / _bodySteps;
-        final alpha =
-            _textTopAlpha +
-            (_bottomAlpha - _textTopAlpha) *
-                (1 - math.pow(1 - u, _easeOutPower).toDouble());
-        colors.add(Colors.black.withValues(alpha: alpha.clamp(0.0, 1.0)));
-        stops.add((fade + u * body) / height);
-      }
-    }
-
-    if (colors.length < 2) return;
-
     final rect = Offset.zero & size;
-    final paint = Paint()
-      ..shader = ui.Gradient.linear(
+    if (_shaderSize != size || _paint == null) {
+      final height = size.height;
+      final fade = fadeHeight.clamp(0.0, height);
+      final body = height - fade;
+      // Match the slope across the fade-to-text boundary so the transition into
+      // the caption area never creates a hard line or Mach band.
+      final bodySlope = body > 0
+          ? (_bottomAlpha - _textTopAlpha) * _easeOutPower / body
+          : 0.0;
+      final endSlope = (bodySlope * fade).clamp(0.0, _textTopAlpha * 1.5);
+
+      final colors = <Color>[];
+      final stops = <double>[];
+
+      if (fade > 0) {
+        for (var i = 0; i <= _fadeSteps; i++) {
+          final s = i / _fadeSteps;
+          final s2 = s * s;
+          final s3 = s2 * s;
+          // Cubic Hermite: a(0) = 0, a'(0) = 0, a(1) = _textTopAlpha, a'(1) = endSlope.
+          final alpha =
+              ((3 * _textTopAlpha - endSlope) * s2 +
+                      (endSlope - 2 * _textTopAlpha) * s3)
+                  .clamp(0.0, 1.0);
+          colors.add(Colors.black.withValues(alpha: alpha));
+          stops.add((s * fade) / height);
+        }
+      }
+
+      if (body > 0) {
+        for (var i = fade > 0 ? 1 : 0; i <= _bodySteps; i++) {
+          final u = i / _bodySteps;
+          final alpha =
+              _textTopAlpha +
+              (_bottomAlpha - _textTopAlpha) *
+                  (1 - math.pow(1 - u, _easeOutPower).toDouble());
+          colors.add(Colors.black.withValues(alpha: alpha.clamp(0.0, 1.0)));
+          stops.add((fade + u * body) / height);
+        }
+      }
+
+      if (colors.length < 2) return;
+
+      (_paint ??= Paint()).shader = ui.Gradient.linear(
         rect.topCenter,
         rect.bottomCenter,
         colors,
         stops,
       );
-    canvas.drawRect(rect, paint);
+      _shaderSize = size;
+    }
+    canvas.drawRect(rect, _paint!);
   }
 
   @override

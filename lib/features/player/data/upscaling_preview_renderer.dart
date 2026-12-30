@@ -531,12 +531,16 @@ bool _verifyPair(
   var max = 0;
   var originalMin = 255;
   var originalMax = 0;
+  // getPixel can reposition the existing reference view. Consume its
+  // channels before moving it again instead of allocating one per pixel.
+  img.Pixel? referencePixel;
   for (final pixel in enhanced) {
     if (pixel.a != 255) return false;
     final luminance = pixel.luminance.toInt();
     min = math.min(min, luminance);
     max = math.max(max, luminance);
-    final before = original.getPixel(pixel.x, pixel.y);
+    final before = original.getPixel(pixel.x, pixel.y, referencePixel);
+    referencePixel = before;
     if (before.a != 255) return false;
     final oldLuminance = before.luminance.toInt();
     originalMin = math.min(originalMin, oldLuminance);

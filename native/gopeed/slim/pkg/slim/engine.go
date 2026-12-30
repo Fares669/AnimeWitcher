@@ -931,6 +931,25 @@ func (e *Engine) GetTask(id string) *Task {
 func (e *Engine) filterTaskRefs(filter *TaskFilter) []*Task {
 	e.tasksMu.RLock()
 	defer e.tasksMu.RUnlock()
+	// Persisted and newly created tasks are indexed by their immutable ID.
+	// A point filter need not visit the archived tasks or allocate their
+	// full capacity, but must use the same live deletion/status checks.
+	if filter != nil && len(filter.IDs) == 1 {
+		t := e.tasks[filter.IDs[0]]
+		if t == nil || t.deleted.Load() || t.ID != filter.IDs[0] {
+			return []*Task{}
+		}
+		t.statusMu.Lock()
+		st := t.Status
+		t.statusMu.Unlock()
+		if len(filter.Statuses) > 0 && !slices.Contains(filter.Statuses, st) {
+			return []*Task{}
+		}
+		if len(filter.NotStatuses) > 0 && slices.Contains(filter.NotStatuses, st) {
+			return []*Task{}
+		}
+		return []*Task{t}
+	}
 	out := make([]*Task, 0, len(e.tasks))
 	for _, t := range e.tasks {
 		if t.deleted.Load() {

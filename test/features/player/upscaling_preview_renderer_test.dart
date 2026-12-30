@@ -412,10 +412,22 @@ void main() {
 
       final accepted = await renderer.render(request);
       expect(accepted.unavailableReason, isNull);
-      final original = img.decodePng(accepted.originalPng!)!.getPixel(12, 12);
-      final enhanced = img.decodePng(accepted.enhancedPng!)!.getPixel(12, 12);
+      expect((accepted.width, accepted.height), (512, 512));
+      expect(attempts, 2);
+      final originalImage = img.decodePng(accepted.originalPng!)!;
+      final enhancedImage = img.decodePng(accepted.enhancedPng!)!;
+      expect((originalImage.width, originalImage.height), (512, 512));
+      expect((enhancedImage.width, enhancedImage.height), (512, 512));
+      final original = originalImage.getPixel(12, 12);
+      final enhanced = enhancedImage.getPixel(12, 12);
       expect(enhanced.a, 255);
       expect(enhanced.g, isNot(original.g));
+      // ignore: avoid_print
+      print('C35_PREVIEW_VERIFY_OUTPUT '
+          'original=${sha256.convert(accepted.originalPng!)} '
+          'enhanced=${sha256.convert(accepted.enhancedPng!)} '
+          'original_rgba=${sha256.convert(originalImage.getBytes(order: img.ChannelOrder.rgba))} '
+          'enhanced_rgba=${sha256.convert(enhancedImage.getBytes(order: img.ChannelOrder.rgba))}');
       expect(scratch.listSync(), isEmpty);
     },
   );

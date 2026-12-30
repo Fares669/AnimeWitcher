@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -392,3 +392,37 @@ jobs:
           cp test/tools/gopeed_event_metadata_probe.py "$stock/test/tools/"
           (cd "$stock" && python3 test/tools/gopeed_event_metadata_probe.py --stock --upstream "$UP") | tee "$stocklog"
           diff <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$stocklog") <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$candidate")
+
+
+  cycle35-gopeed-point-filter-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle35-native]')
+    name: Compare original and current native Gopeed point task selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native point-filter race, allocation and operation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c35-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c35-candidate.log"
+          stocklog="$RUNNER_TEMP/c35-stock.log"
+          python3 test/tools/gopeed_point_filter_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin b40165c0c580d86d7aca3e24ac1076670b751838
+          stock="$RUNNER_TEMP/c35-stock"
+          git worktree add --detach "$stock" b40165c0c580d86d7aca3e24ac1076670b751838
+          cp native/gopeed/slim/pkg/slim/task_point_filter_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_point_filter_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_point_filter_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$stocklog") <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$candidate")

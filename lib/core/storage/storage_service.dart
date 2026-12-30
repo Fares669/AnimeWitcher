@@ -1819,7 +1819,21 @@ class StorageService {
   }) async {
     final mainKey = _getKey(item.url);
     final existing = _continueWatchingBox.get(mainKey);
-    final previous = existing is Map
+    // A normal playback checkpoint replaces the entire row except for these
+    // two sync fields. The eager Hive box retains our typed map between
+    // writes. Snapshot just the fields before reading item getters, as the
+    // old shallow copy did. Reopened/legacy or nonstandard maps keep the
+    // original copy and lookup order (including their validation/errors).
+    final syncSnapshot = existing is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(existing.runtimeType)
+        ? (
+            uid: existing['animeWitcherSyncedUid'],
+            at: existing['animeWitcherSyncedAt'],
+          )
+        : null;
+    final previous = syncSnapshot != null
+        ? null
+        : existing is Map
         ? Map<dynamic, dynamic>.from(existing)
         : const <dynamic, dynamic>{};
     final entry = <String, dynamic>{
@@ -1854,12 +1868,20 @@ class StorageService {
       'timestamp': timestamp ?? DateTime.now().millisecondsSinceEpoch,
       if (syncedAccountUid != null)
         'animeWitcherSyncedUid': syncedAccountUid
-      else if (previous['animeWitcherSyncedUid'] != null)
-        'animeWitcherSyncedUid': previous['animeWitcherSyncedUid'],
+      else if ((previous == null
+              ? syncSnapshot!.uid
+              : previous['animeWitcherSyncedUid']) != null)
+        'animeWitcherSyncedUid': previous == null
+            ? syncSnapshot!.uid
+            : previous['animeWitcherSyncedUid'],
       if (syncedAt != null)
         'animeWitcherSyncedAt': syncedAt
-      else if (previous['animeWitcherSyncedAt'] != null)
-        'animeWitcherSyncedAt': previous['animeWitcherSyncedAt'],
+      else if ((previous == null
+              ? syncSnapshot!.at
+              : previous['animeWitcherSyncedAt']) != null)
+        'animeWitcherSyncedAt': previous == null
+            ? syncSnapshot!.at
+            : previous['animeWitcherSyncedAt'],
     };
 
     final isSeries =

@@ -2499,10 +2499,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     // row filtered by this preference still owns its URL; a later duplicate
     // must not bypass it.
     final hideEcchi = applyEcchiFilter && hidesEcchiInDiscovery;
+    final ecchiMemo = hideEcchi ? <String, bool>{} : null;
     final output = <MultimediaItem>[];
     void append(Map<String, dynamic> hit, String url) {
       final tags = _stringList(hit['tags']);
-      if (hideEcchi && _containsEcchiTag(tags)) return;
+      if (hideEcchi && _containsEcchiTag(tags, memo: ecchiMemo)) return;
       output.add(
         _mapHit(
           hit,
@@ -2536,8 +2537,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   /// category.
   List<MultimediaItem> _filterEcchiItems(Iterable<MultimediaItem> items) {
     if (!hidesEcchiInDiscovery) return items.toList(growable: false);
+    final ecchiMemo = <String, bool>{};
     return items
-        .where((item) => !_containsEcchiTag(item.tags ?? const <String>[]))
+        .where((item) => !_containsEcchiTag(
+          item.tags ?? const <String>[], memo: ecchiMemo,
+        ))
         .toList(growable: false);
   }
 
@@ -2545,11 +2549,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   static final _arabicDiacritics = RegExp(r'[\u064B-\u065F\u0670]');
   static final _tagWhitespace = RegExp(r'[\s_-]+');
 
-  bool _containsEcchiTag(Iterable<String> tags) {
+  bool _containsEcchiTag(Iterable<String> tags, {Map<String, bool>? memo}) {
     for (final tag in tags) {
-      for (final part in tag.split(_catalogTagSeparator)) {
-        if (_isEcchiTag(part)) return true;
+      // This memo belongs only to one filtering pass. Exact labels share
+      // classification; rare/long labels still use the original parser.
+      if (memo != null && tag.length <= 256) {
+        var contains = memo[tag];
+        if (contains == null) {
+          contains = _rawTagContainsEcchi(tag);
+          if (memo.length < 128) memo[tag] = contains;
+        }
+        if (contains) return true;
+      } else if (_rawTagContainsEcchi(tag)) {
+        return true;
       }
+    }
+    return false;
+  }
+
+  bool _rawTagContainsEcchi(String tag) {
+    for (final part in tag.split(_catalogTagSeparator)) {
+      if (_isEcchiTag(part)) return true;
     }
     return false;
   }
@@ -5927,6 +5947,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       );
     }
     final hideEcchi = _isEcchiHidden();
+    final ecchiMemo = hideEcchi ? <String, bool>{} : null;
     final hitsPerPage = includeAll
         ? _similarAllHitsPerPage
         : _similarHitsPerPage;
@@ -5953,7 +5974,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
             !seenIds.add(hitAnimeId)) {
           continue;
         }
-        if (hideEcchi && _containsEcchiTag(_stringList(hit['tags']))) {
+        if (hideEcchi && _containsEcchiTag(_stringList(hit['tags']), memo: ecchiMemo)) {
           continue;
         }
         hits.add(hit);
