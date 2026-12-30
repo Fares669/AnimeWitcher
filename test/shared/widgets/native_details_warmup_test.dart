@@ -142,29 +142,71 @@ void main() {
 
   testWidgets('a changed native warmup identity revalidates queued and retired callbacks', (t) async {
     final item = _CountedWarmupItem(700);
+    final originalUrl = item.currentUrl;
     final warmed = <String>[];
     final coordinator = _ObservedWarmup(warmed);
     final container = ProviderContainer(overrides: [nativeDetailsWarmupCoordinatorProvider.overrideWithValue(coordinator)]);
     container.read(nativeDetailsWarmupCoordinatorProvider);
-    final refresh=ValueNotifier(0);
+    final refresh = ValueNotifier(0);
+    var mutateInChild = false;
+    String? observedBeforeMutation;
+    int? readsBeforeMutation;
     addTearDown(() {refresh.dispose();container.dispose();coordinator.dispose();});
-    WidgetsBinding.instance.addPostFrameCallback((_) {item.currentUrl='https://else.test/watch/counted-700';});
-    await t.pumpWidget(UncontrolledProviderScope(container:container,child:MaterialApp(home:Scaffold(body:Center(child:ValueListenableBuilder<int>(valueListenable:refresh,builder:(_,_,_)=>NativeDetailsWarmup(item:item,child:const SizedBox.square(dimension:100))))))));
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: ValueListenableBuilder<int>(
+                valueListenable: refresh,
+                builder: (_, _, _) => NativeDetailsWarmup(
+                  item: item,
+                  child: Builder(builder: (_) {
+                    // The marker has already accepted the new configuration.
+                    // Mutate the fixture before its queued visibility probe.
+                    if (mutateInChild) {
+                      observedBeforeMutation = item.currentUrl;
+                      readsBeforeMutation = item.urlReads;
+                      mutateInChild = false;
+                      item.currentUrl = 'https://else.test/watch/counted-700';
+                    }
+                    return const SizedBox.square(dimension: 100);
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     await t.pumpAndSettle();
-    expect(coordinator.offers,greaterThan(0));
-    expect(warmed,isEmpty);
+    expect(warmed,[originalUrl]);
+    final marker = t.renderObject(find.byType(NativeDetailsWarmup));
+    final offersBefore = coordinator.offers;
+    final readsBefore = item.urlReads;
+    const acceptedUrl = 'https://animewitcher.com/watch/counted-accepted';
+    item.currentUrl = acceptedUrl;
+    mutateInChild = true;
+    refresh.value++;
+    await t.pumpAndSettle();
+    expect(observedBeforeMutation,acceptedUrl);
+    expect(readsBeforeMutation,greaterThan(readsBefore));
+    expect(t.renderObject(find.byType(NativeDetailsWarmup)),same(marker));
+    expect(coordinator.offers,greaterThan(offersBefore));
+    expect(warmed,[originalUrl]);
     item.currentUrl='https://animewitcher.com/watch/counted-new';
     refresh.value++;
     await t.pumpAndSettle();
-    expect(warmed,[item.currentUrl]);
+    expect(warmed,[originalUrl,item.currentUrl]);
     item.currentUrl='https://animewitcher.com/watch/a%2Fb';
     refresh.value++;
     await t.pumpAndSettle();
-    expect(warmed,['https://animewitcher.com/watch/counted-new']);
+    expect(warmed,[originalUrl,'https://animewitcher.com/watch/counted-new']);
     item.currentUrl='https://animewitcher.com/watch/counted-last';
     refresh.value++;
     await t.pumpAndSettle();
-    expect(warmed,['https://animewitcher.com/watch/counted-new', item.currentUrl]);
+    expect(warmed,[originalUrl,'https://animewitcher.com/watch/counted-new',item.currentUrl]);
     expect(t.takeException(),isNull);
     await t.pumpWidget(const SizedBox.shrink());
   });
