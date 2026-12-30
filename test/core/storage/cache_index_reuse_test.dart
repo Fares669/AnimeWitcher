@@ -232,8 +232,9 @@ void main() {
     calls.clear();
     await expectLater(storage.debugReadIndexedCacheObjects(manager), throwsA(same(failure)));
     expect(calls, [true]);
-    await expectLater(manager.dispose(), throwsA(same(failure)));
-    await repo.close();
+    await expectLater(manager.store.dispose(), throwsA(same(failure)));
+    await manager.dispose();
+    expect(repo.openCompleter, isNull);
   });
 
   test('unknown repositories keep both actual reads and original failure', () async {
