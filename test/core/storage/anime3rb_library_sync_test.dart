@@ -369,7 +369,7 @@ void main() {
       storage: storage, accountService: account,
       backend: HttpAnime3rbLibraryBackend(transport), now: () => at,
     )
-      ..debugEntryHydrated = () => hydrated++
+      ..debugEntryHydrated = () { hydrated++; }
       ..debugEntryMapProjection = (fields, reused) {
         projectedMaps++;
         projectedFields += fields;
