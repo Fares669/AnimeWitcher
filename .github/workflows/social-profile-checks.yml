@@ -281,14 +281,20 @@ jobs:
           set -euo pipefail
           source_file=lib/core/services/download_v2/download_integrity_verifier_v2.dart
           cp "$source_file" "$RUNNER_TEMP/c23-verifier-original.dart"
-          trap 'cp "$RUNNER_TEMP/c23-verifier-original.dart" "$source_file"' EXIT
+          probe=''
+          trap 'cp "$RUNNER_TEMP/c23-verifier-original.dart" "$source_file"; if [[ -n "$probe" ]]; then rm -rf -- "$probe"; fi' EXIT
           python3 - <<'PYPROBE'
           from pathlib import Path
           p=Path('lib/core/services/download_v2/download_integrity_verifier_v2.dart')
           s=p.read_text()
           pairs=[
           ("    return Isolate.run(\n", "    print('CARD23_ONEOFF');\n    return Isolate.run(\n"),
-          ("    final stat = file.statSync();\n", "    print('CARD23_STAT');\n    final stat = file.statSync();\n"),
+          ("    final stat = file.statSync();\n", """    final stat = file.statSync();
+              final witness = Platform.environment['AW_CARD23_STAT_DIRECTORY'] ??
+                  const String.fromEnvironment('AW_CARD23_STAT_DIRECTORY');
+              if (witness.isEmpty) throw StateError('Missing stat witness directory');
+              Directory(witness).createTempSync('stat-');
+          """),
           ("    final isolate = await Isolate.spawn(\n", """    print('CARD23_POOL_ATTEMPT');
               if (const bool.fromEnvironment('AW_CARD_VERIFY_FAIL_WORKER')) {
                 throw StateError('injected card worker spawn failure');
@@ -306,11 +312,18 @@ jobs:
           run_probe() {
             local label="$1" expected="$2"
             shift 2
-            flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "$@" --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-$label.log"
+            probe=$(mktemp -d "$RUNNER_TEMP/aw-card23-stat.XXXXXX")
+            AW_CARD23_STAT_DIRECTORY="$probe" flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_CARD23_STAT_DIRECTORY="$probe" "$@" --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-$label.log"
             local counts=()
             for marker in ONEOFF STAT POOL_ATTEMPT POOL_LAUNCH POOL_RELEASE; do
-              counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-$label.log" || true)")
+              if [[ "$marker" == STAT ]]; then
+                counts+=("$(find "$probe" -mindepth 1 -maxdepth 1 -type d -name 'stat-*' -printf '.' | wc -c)")
+              else
+                counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-$label.log" || true)")
+              fi
             done
+            rm -rf -- "$probe"
+            probe=''
             local actual
             actual=$(IFS=,; echo "${counts[*]}")
             echo "CARD23_COUNTS $label $actual"
@@ -1829,7 +1842,12 @@ jobs:
           s=p.read_text()
           pairs=[
           ("    return Isolate.run(\n", "    print('CARD23_ONEOFF');\n    return Isolate.run(\n"),
-          ("    final stat = file.statSync();\n", "    print('CARD23_STAT');\n    final stat = file.statSync();\n"),
+          ("    final stat = file.statSync();\n", """    final stat = file.statSync();
+              final witness = Platform.environment['AW_CARD23_STAT_DIRECTORY'] ??
+                  const String.fromEnvironment('AW_CARD23_STAT_DIRECTORY');
+              if (witness.isEmpty) throw StateError('Missing stat witness directory');
+              Directory(witness).createTempSync('stat-');
+          """),
           ("    final isolate = await Isolate.spawn(\n", """    print('CARD23_POOL_ATTEMPT');
               if (const bool.fromEnvironment('AW_CARD_VERIFY_FAIL_WORKER')) {
                 throw StateError('injected card worker spawn failure');
@@ -1844,10 +1862,16 @@ jobs:
               s=s.replace(a,b)
           p.write_text(s)
           PYPROBE
-          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-stock.log"
+          probe=$(mktemp -d "$RUNNER_TEMP/aw-card23-stat.XXXXXX")
+          trap 'rm -rf -- "$probe"' EXIT
+          AW_CARD23_STAT_DIRECTORY="$probe" flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_CARD23_STAT_DIRECTORY="$probe" --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-stock.log"
           counts=()
           for marker in ONEOFF STAT POOL_ATTEMPT POOL_LAUNCH POOL_RELEASE; do
-            counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-stock.log" || true)")
+            if [[ "$marker" == STAT ]]; then
+              counts+=("$(find "$probe" -mindepth 1 -maxdepth 1 -type d -name 'stat-*' -printf '.' | wc -c)")
+            else
+              counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-stock.log" || true)")
+            fi
           done
           actual=$(IFS=,; echo "${counts[*]}")
           echo "CARD23_COUNTS stock $actual"

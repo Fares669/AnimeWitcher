@@ -121,15 +121,23 @@ CachedNetworkImageProvider? _source(OctoImage leaf) {
   final source = p is ResizeImage ? p.imageProvider : p;
   return source is CachedNetworkImageProvider ? source : null;
 }
-Finder _leaf(String url) => find.byWidgetPredicate((w) => w is OctoImage && _source(w)?.url == url);
-Finder _raw(String url) => find.descendant(of: _leaf(url), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null));
-Future<void> _wait(WidgetTester t, bool Function() ready, String stage) async {
+// The sliver deliberately keeps more mounted rows than it paints. Inspect
+// every mounted decode for copy/backing metrics; test visibility separately.
+Finder _leaf(String url, {bool skipOffstage = false}) =>
+    find.byWidgetPredicate((w) => w is OctoImage && _source(w)?.url == url,
+        skipOffstage: skipOffstage);
+Finder _raw(String url, {bool skipOffstage = false}) => find.descendant(
+    of: _leaf(url, skipOffstage: skipOffstage),
+    matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null,
+        skipOffstage: skipOffstage),
+    skipOffstage: skipOffstage);
+Future<void> _wait(WidgetTester t, bool Function() ready, String stage, {String Function()? diagnostics}) async {
   var polls = 0;
   for (; polls < 250 && !ready(); polls++) {
     await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
     await t.pump();
   }
-  debugPrintSynchronously('DRAWER_ART_READY $stage ready=${ready()} polls=$polls');
+  debugPrintSynchronously('DRAWER_ART_READY $stage ready=${ready()} polls=$polls ${diagnostics?.call() ?? ''}');
   expect(ready(), isTrue, reason: stage);
 }
 Future<Uint8List> _rgba(ui.Image image) async => Uint8List.sublistView((await image.toByteData(format: ui.ImageByteFormat.rawRgba))!);
@@ -268,6 +276,15 @@ void main() {
       ImageStreamListener? badListener;
       var badErrors = 0, badImages = 0;
       int count(String url) => url == _shared ? 2 : 1;
+      String routeWitness() => [..._healthy, _bad].map((url) {
+        final file = names[url]!;
+        return '${url.split('/').last}:mounted=${_leaf(url).evaluate().length},'
+            'visible=${_leaf(url, skipOffstage: true).evaluate().length},'
+            'decoded=${_raw(url).evaluate().length},'
+            'visibleDecoded=${_raw(url, skipOffstage: true).evaluate().length},'
+            'opens=${work.opened.where((name) => name == file).length},'
+            'reads=${work.reads[file] ?? 0}';
+      }).join(' ');
       void expectCopies(String url, int copies) {
         final name = names[url]!;
         expect(work.opened, contains(name));
@@ -302,7 +319,15 @@ void main() {
         visible.value = true;
         await t.pump();
         await t.pumpAndSettle();
-        await _wait(t, () => work.opened.contains(names[_shared]!) && work.opened.contains(names[_bad]!) && _leaf(_shared).evaluate().length == 2 && _leaf(_bad).evaluate().length == 1, '$tag held streams');
+        await _wait(t, () => work.opened.contains(names[_shared]!) && work.opened.contains(names[_bad]!) && _leaf(_shared).evaluate().length == 2 && _leaf(_bad).evaluate().length == 1, '$tag held streams', diagnostics: routeWitness);
+        for (final url in [..._healthy, _bad]) {
+          expect(_leaf(url), findsNWidgets(count(url)), reason: routeWitness());
+        }
+        expect(_leaf(_shared, skipOffstage: true), findsNWidgets(2));
+        expect(_leaf(_third, skipOffstage: true), findsOneWidget);
+        expect(_leaf(_bad, skipOffstage: true), findsOneWidget);
+        expect(_leaf(_far3, skipOffstage: true), findsNothing);
+        expect(find.text(titles.first).hitTestable(), findsOneWidget);
         expect(budget() == null, full);
         for (final leaf in t.widgetList<OctoImage>(_leaf(_shared))) { _assertLeaf(leaf, _shared, budget(), native()); }
         _assertLeaf(t.widget<OctoImage>(_leaf(_bad)), _bad, budget(), native());
@@ -310,7 +335,10 @@ void main() {
         expect(_raw(_bad), findsNothing);
         expect(work.reads[names[_shared]] ?? 0, 0);
         expect(work.reads[names[_bad]] ?? 0, 0);
-        await _wait(t, () => _healthy.where((url) => url != _shared).every((url) => _raw(url).evaluate().length == 1), '$tag other cold frames');
+        await _wait(t, () => _healthy.where((url) => url != _shared).every((url) => _raw(url).evaluate().length == 1), '$tag other cold frames', diagnostics: routeWitness);
+        expect(_raw(_third, skipOffstage: true), findsOneWidget);
+        expect(_raw(_far3, skipOffstage: true), findsNothing);
+        expect(_raw(_far3), findsOneWidget);
         await t.pump();
         await frame('held');
 
@@ -355,6 +383,9 @@ void main() {
         await t.pumpAndSettle();
         final ending = find.text(titles.last);
         expect(ending.hitTestable(), findsOneWidget);
+        expect(_raw(_far3, skipOffstage: true), findsOneWidget);
+        expect(_raw(_shared, skipOffstage: true), findsNothing);
+        debugPrintSynchronously('DRAWER_ART_READY $tag scroll-end ${routeWitness()}');
         expect(await verify('scroll-end', _far3), firstHashes[_far3]);
         expectCopies(_far3, native() ? 0 : 1);
         await frame('scroll-end');
@@ -362,10 +393,14 @@ void main() {
         await t.pumpAndSettle();
         expect(chosen, [episodes.last]);
         expect(visible.value, isFalse);
-        expect(_leaf(_shared), findsNothing);
+        expect(_leaf(_shared, skipOffstage: true), findsNothing);
+        expect(find.byType(PlayerEpisodesPanel), findsNothing);
+        expect(_leaf(_shared), findsNWidgets(2));
         visible.value = true;
         await t.pumpAndSettle();
         expect(find.text(titles.first).hitTestable(), findsOneWidget);
+        expect(_raw(_shared, skipOffstage: true), findsNWidgets(2));
+        expect(_raw(_far3, skipOffstage: true), findsNothing);
         expect(await verify('reopen', _shared), firstHashes[_shared]);
         for (final url in _healthy) { expectCopies(url, native() ? 0 : 1); }
         await frame('reopen');
@@ -378,6 +413,7 @@ void main() {
             expectCopies(url, native() ? 0 : 2);
           }
           await t.pumpAndSettle();
+          debugPrintSynchronously('DRAWER_ART_READY $tag standard ${routeWitness()}');
           await frame('standard');
         }
       } finally {
