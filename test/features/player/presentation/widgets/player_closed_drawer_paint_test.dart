@@ -1,3 +1,7 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui show ImageByteFormat;
+
+import 'package:crypto/crypto.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_side_panel.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
@@ -278,5 +282,127 @@ void main() {
       'DRAWER582 retainedOffset=${fixture.scroll.offset} choices=${fixture.selections}',
     );
     expect(tester.takeException(), isNull);
+  });
+  testWidgets('drawer masks retain exact edge pixels in bounded layer strips', (tester) async {
+    const stock = bool.fromEnvironment('CYCLE32_DRAWER_EDGE_BASELINE');
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final cases = <(Size, double)>[
+      (const Size(1000, 720), 1),
+      (const Size(801, 451), 1.5),
+      (const Size(1181, 708), 3),
+      (const Size(480, 640), 2),
+      (const Size(6, 120), 2),
+    ];
+    for (var i = 0; i < cases.length; i++) {
+      final (physical, dpr) = cases[i];
+      tester.view.devicePixelRatio = dpr;
+      tester.view.physicalSize = physical;
+      final visible = ValueNotifier(false);
+      final picture = ValueNotifier(0);
+      addTearDown(visible.dispose);
+      addTearDown(picture.dispose);
+      final capture = GlobalKey();
+      await tester.pumpWidget(MaterialApp(
+        key: ValueKey(i),
+        locale: const Locale('ar'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData(platform: TargetPlatform.iOS),
+        home: RepaintBoundary(key: capture, child: Scaffold(body: Stack(
+          fit: StackFit.expand,
+          children: [
+            ValueListenableBuilder<int>(valueListenable: picture,
+              builder: (_, revision, _) => DecoratedBox(decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: revision.isEven
+                    ? const [Color(0xffcb126e), Color(0xff173e9d), Color(0xffe1ab30)]
+                    : const [Color(0xff32715f), Color(0xffe57631), Color(0xff2d2d91)],
+                  stops: const [0, .42, 1],
+                ),
+              )),
+            ),
+            ValueListenableBuilder<bool>(valueListenable: visible,
+              builder: (_, open, child) => PlayerSidePanel(
+                isVisible: open, onDismiss: () => visible.value = false,
+                child: child!,
+              ),
+              child: const Center(child: SizedBox(width: 8, height: 8,
+                child: ColoredBox(color: Colors.white),
+              )),
+            ),
+          ],
+        ))),
+      ));
+      await tester.pumpAndSettle();
+      final shell = find.byType(PlayerSidePanel);
+      final clip = find.descendant(of: shell, matching: find.byType(ClipRect)).first;
+      List<ShaderMaskLayer> layers() => tester.layers.whereType<ShaderMaskLayer>().toList();
+      expect(layers(), isEmpty);
+      Future<String> sample(String phase) async {
+        final overflow = find.descendant(of: shell, matching: find.byType(OverflowBox));
+        final drawerWidth = tester.widget<OverflowBox>(overflow).maxWidth!;
+        final drawerHeight = tester.getSize(overflow).height;
+        final maskLayers = layers();
+        expect(maskLayers, hasLength(2));
+        final bounds = maskLayers.map((layer) => layer.maskRect!).toList();
+        final expectedWidth = stock ? drawerWidth : math.min(4.0, drawerWidth);
+        for (final layer in maskLayers) { expect(layer.blendMode, BlendMode.dstIn); }
+        for (final rect in bounds) {
+          expect(rect.width, closeTo(expectedWidth, .0001));
+          expect(rect.height, closeTo(drawerHeight, .0001));
+        }
+        final masks = find.descendant(of: shell, matching: find.byType(ShaderMask));
+        expect(masks, findsNWidgets(2));
+        for (final widget in tester.widgetList<ShaderMask>(masks)) {
+          final rect = tester.getRect(find.byWidget(widget));
+          expect(rect.right, closeTo(tester.getRect(clip).right, .0001));
+          expect(rect.width, closeTo(expectedWidth, .0001));
+        }
+        final area = bounds.fold<double>(0, (sum, rect) => sum + rect.width * rect.height);
+        final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(capture));
+        final digest = await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: dpr);
+          try {
+            final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+            return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+          } finally { image.dispose(); }
+        });
+        expect(digest, isNotNull);
+        debugPrint('CYCLE32_DRAWER_EDGE case=$i phase=$phase mask_area=${area.toStringAsFixed(3)} mask_width=$expectedWidth height=$drawerHeight sha256=$digest');
+        return digest!;
+      }
+      visible.value = true;
+      await tester.pump();
+      expect(tester.getSize(clip).width, 0);
+      await tester.pump(const Duration(milliseconds: 90));
+      final intermediate = tester.getSize(clip).width;
+      expect(intermediate, greaterThan(0));
+      await sample('opening');
+      await tester.pumpAndSettle();
+      final full = tester.getSize(clip).width;
+      expect(full, greaterThan(intermediate));
+      await sample('open');
+      picture.value++;
+      await tester.pump();
+      final changedPicture = await sample('picture_changed');
+      visible.value = false;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(tester.getSize(clip).width, inExclusiveRange(0, full));
+      await sample('closing');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clip).width, 0);
+      expect(layers(), isEmpty);
+      visible.value = true;
+      await tester.pumpAndSettle();
+      expect(tester.getSize(clip).width, full);
+      expect(await sample('reopen'), changedPicture);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }
   });
 }

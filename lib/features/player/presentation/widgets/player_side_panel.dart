@@ -410,16 +410,26 @@ class _PanelSurface extends StatelessWidget {
       stops: stops,
     );
     return Positioned.fill(
-      child: IgnorePointer(
-        child: ShaderMask(
-          shaderCallback: fade.createShader,
-          blendMode: BlendMode.dstIn,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              border: Border(
-                right: BorderSide(
-                  color: Colors.white.withValues(alpha: alpha),
-                  width: width,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: SizedBox(
+          // Only the right stroke has pixels. Keep the same mask operation
+          // and transparent padding around its inner anti-aliased edge, but
+          // don't give the shader the entire drawer-sized layer bounds.
+          width: 4,
+          height: double.infinity,
+          child: IgnorePointer(
+            child: ShaderMask(
+              shaderCallback: fade.createShader,
+              blendMode: BlendMode.dstIn,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    right: BorderSide(
+                      color: Colors.white.withValues(alpha: alpha),
+                      width: width,
+                    ),
+                  ),
                 ),
               ),
             ),

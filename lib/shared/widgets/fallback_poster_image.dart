@@ -523,22 +523,19 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final candidates = _decodedWidthsByUrl[(url, highQuality)];
     if (candidates != null && candidates.isNotEmpty) {
       int? bestSized;
-      var hasFullRes = false;
+      // The exact requested key was already checked. Cache status probes are
+      // read-only; only a smaller compatible cached width can beat the winner.
       for (final candidate in candidates) {
-        if (candidate == null) {
-          if (_isWidthCached(source, null)) hasFullRes = true;
+        if (candidate == null ||
+            candidate <= requested ||
+            candidate > requested * 2 ||
+            (bestSized != null && candidate >= bestSized)) {
           continue;
         }
-        if (candidate >= requested &&
-            candidate <= requested * 2 &&
-            _isWidthCached(source, candidate)) {
-          if (bestSized == null || candidate < bestSized) {
-            bestSized = candidate;
-          }
-        }
+        if (_isWidthCached(source, candidate)) bestSized = candidate;
       }
       if (bestSized != null) return bestSized;
-      if (hasFullRes) return null;
+      if (candidates.contains(null) && _isWidthCached(source, null)) return null;
     }
     _recordDecodedWidth(url, highQuality, requested);
     return requested;

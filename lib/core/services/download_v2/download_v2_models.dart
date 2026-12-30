@@ -266,10 +266,16 @@ final class LogicalDownloadRecordV2 {
   static LogicalDownloadRecordV2? fromJsonForAdmissionSnapshot(Object? raw) =>
       _decode(raw, admissionOnly: true);
 
+  static LogicalDownloadRecordV2? fromJsonForBatchTitleVideos(
+    Object? raw,
+    String title,
+  ) => _decode(raw, videoTitle: title);
+
   static LogicalDownloadRecordV2? _decode(
     Object? raw, {
     bool omitCompleted = false,
     bool admissionOnly = false,
+    String? videoTitle,
   }) {
     if (raw is! Map) return null;
     final map = Map<String, Object?>.from(raw);
@@ -319,7 +325,10 @@ final class LogicalDownloadRecordV2 {
         : false;
     if ((omitCompleted && completedAtMillis != null) ||
         (admissionOnly &&
-            (intent != DownloadUserIntent.active || !awaitingAdmission))) {
+            (intent != DownloadUserIntent.active || !awaitingAdmission)) ||
+        (videoTitle != null &&
+            (mediaKind != DownloadMediaKind.videoEpisode ||
+                mediaId != videoTitle))) {
       // Required fields have all been validated, including constructor
       // invariants. No record or logical ID needs allocating just to discard.
       return null;

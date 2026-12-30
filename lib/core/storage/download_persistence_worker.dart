@@ -238,21 +238,20 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
       case 'hive.batchTitleVideos':
         // Avoid allocating/copying unrelated inventory on the launcher
         // isolate. Small boxes keep the original read path. Even for a large
-        // box, decode every row in the same order so malformed unrelated
-        // metadata fails exactly like the unfiltered read.
+        // box, validate every row in the same order so malformed unrelated
+        // metadata fails exactly like the unfiltered read. Only matching
+        // video models need to be allocated after that validation.
         if (box.length < 32) {
           return (records: _decodeLogicalRecords(box), titleFiltered: false);
         }
         final title = (args[1] as String).trim();
         final records = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
-          final record = LogicalDownloadRecordV2.fromJson(raw);
-          // The decoder already trims the persisted media ID.
-          if (record != null &&
-              record.mediaKind == DownloadMediaKind.videoEpisode &&
-              record.mediaId == title) {
-            records.add(record);
-          }
+          final record = LogicalDownloadRecordV2.fromJsonForBatchTitleVideos(
+            raw,
+            title,
+          );
+          if (record != null) records.add(record);
         }
         return (records: records, titleFiltered: true);
       case 'hive.admissionRecords':

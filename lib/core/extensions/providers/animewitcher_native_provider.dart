@@ -3460,6 +3460,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   static const Duration _mangaCatalogTtl = Duration(minutes: 10);
   static const int _maxSharedMangaCatalogRequests = 4;
+  static final _plainMangaCatalogMapType = <String, dynamic>{}.runtimeType;
 
   /// Do not keep an account's catalog or share its pending requests after a
   /// change of account or search configuration.
@@ -3560,6 +3561,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       );
       final raw = _list(payload['hits']);
       for (final hit in raw) {
+        // Decoded JSON rows already have ordinary string keys. Copy once
+        // for cache ownership; legacy and custom maps still normalize first.
+        if (hit is Map<String, dynamic> &&
+            hit.runtimeType == _plainMangaCatalogMapType) {
+          if (hit.isNotEmpty) hits.add(Map<String, Object?>.from(hit));
+          continue;
+        }
         final source = _map(hit);
         if (source.isNotEmpty) hits.add(Map<String, Object?>.from(source));
       }

@@ -694,6 +694,46 @@ jobs:
           p.write_text(s)
           PYSEED
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/details/presentation/details_review_scroll_dispatch_work_test.dart --reporter expanded
+      - name: Verify bounded Cycle 32 performance fixtures
+        id: cycle32_gate
+        if: contains(github.event.head_commit.message, '[cycle32-gate]')
+        timeout-minutes: 18
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_manga_catalog_row_copy_test.dart test/core/extensions/providers/animewitcher_manga_catalog_request_test.dart test/core/extensions/providers/animewitcher_manga_catalog_cold_dedupe_test.dart test/core/extensions/providers/animewitcher_manga_genre_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/search/presentation/search_scroll_admission_work_test.dart test/features/search/presentation/discovery/search_route_challenges_test.dart test/features/search/presentation/discovery/search_response_window_test.dart test/features/search/presentation/search_domain_generation_test.dart test/features/search/presentation/search_cursor_work_test.dart test/features/search/presentation/discovery/search_toolbar_route_parity_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/download_v2/logical_batch_title_materialization_test.dart test/core/services/download_v2/logical_download_store_v2_test.dart test/core/services/download_v2/logical_snapshot_materialization_test.dart test/core/services/download_v2/download_admission_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player/presentation/widgets/player_closed_drawer_paint_test.dart test/features/player/presentation/widgets/player_episode_drawer_focus_test.dart test/features/player/presentation/widgets/player_episode_drawer_lazy_test.dart test/features/player/presentation/widgets/player_ui_round_two_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/shared/widgets/poster_compatible_width_probe_test.dart test/core/router/card_flight_smoothness_test.dart test/shared/widgets/queued_poster_scope_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Measure actual batch-title record materializations
+        id: cycle32_witness
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[cycle32-gate]') }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          model=lib/core/services/download_v2/download_v2_models.dart
+          worker=lib/core/storage/download_persistence_worker.dart
+          cp "$model" "$RUNNER_TEMP/c32-model.dart"
+          cp "$worker" "$RUNNER_TEMP/c32-worker.dart"
+          trap 'cp "$RUNNER_TEMP/c32-model.dart" "$model"; cp "$RUNNER_TEMP/c32-worker.dart" "$worker"' EXIT
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/download_v2/download_v2_models.dart')
+          s=p.read_text()
+          a='final class LogicalDownloadRecordV2 {'
+          assert s.count(a)==1
+          s=s.replace(a,a+'\n  static int? debugMaterializations;')
+          a='    return LogicalDownloadRecordV2(\n      schemaVersion: kLogicalDownloadSchemaVersionV2,'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,'    final count = debugMaterializations;\n    if (count != null) debugMaterializations = count + 1;\n'+a))
+          p=Path('lib/core/storage/download_persistence_worker.dart')
+          s=p.read_text()
+          a="  if (operation == 'close') return Hive.close();"
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"  if (operation == 'debug.logicalRecordMaterializations') { final previous = LogicalDownloadRecordV2.debugMaterializations; LogicalDownloadRecordV2.debugMaterializations = args.single == true ? 0 : null; return previous; }\n"+a))
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=LOGICAL_BATCH_TITLE_TRACE=true test/core/services/download_v2/logical_batch_title_materialization_test.dart --reporter expanded
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -705,7 +745,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' && steps.cycle32_gate.outcome != 'failure' && steps.cycle32_gate.outcome != 'cancelled' && steps.cycle32_witness.outcome != 'failure' && steps.cycle32_witness.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -726,14 +766,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' && steps.cycle32_gate.outcome != 'failure' && steps.cycle32_gate.outcome != 'cancelled' && steps.cycle32_witness.outcome != 'failure' && steps.cycle32_witness.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' && steps.cycle25_gate.outcome != 'failure' && steps.cycle25_gate.outcome != 'cancelled' && steps.cycle25_android_witness.outcome != 'failure' && steps.cycle25_android_witness.outcome != 'cancelled' && steps.cycle26_gate.outcome != 'failure' && steps.cycle26_gate.outcome != 'cancelled' && steps.cycle26_watcher.outcome != 'failure' && steps.cycle26_watcher.outcome != 'cancelled' && steps.cycle27_gate.outcome != 'failure' && steps.cycle27_gate.outcome != 'cancelled' && steps.cycle28_gate.outcome != 'failure' && steps.cycle28_gate.outcome != 'cancelled' && steps.cycle28_throughput.outcome != 'failure' && steps.cycle28_throughput.outcome != 'cancelled' && steps.cycle29_gate.outcome != 'failure' && steps.cycle29_gate.outcome != 'cancelled' && steps.cycle29_witness.outcome != 'failure' && steps.cycle29_witness.outcome != 'cancelled' && steps.cycle30_gate.outcome != 'failure' && steps.cycle30_gate.outcome != 'cancelled' && steps.cycle30_witness.outcome != 'failure' && steps.cycle30_witness.outcome != 'cancelled' && steps.cycle31_gate.outcome != 'failure' && steps.cycle31_gate.outcome != 'cancelled' && steps.cycle31_witness.outcome != 'failure' && steps.cycle31_witness.outcome != 'cancelled' && steps.cycle31_review_seed.outcome != 'failure' && steps.cycle31_review_seed.outcome != 'cancelled' && steps.cycle32_gate.outcome != 'failure' && steps.cycle32_gate.outcome != 'cancelled' && steps.cycle32_witness.outcome != 'failure' && steps.cycle32_witness.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -3094,3 +3134,76 @@ jobs:
           p.write_text(s)
           PYPROBE
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=LOGICAL_POINT_PROJECTION_TRACE=true --dart-define=LOGICAL_POINT_PROJECTION_STOCK=true test/core/services/download_v2/logical_point_projection_test.dart --reporter expanded
+
+
+  cycle32-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle32-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 2349ce8f9ade3c2fc862cd26f8c991b5ebe3a9e2
+          persist-credentials: false
+      - name: Copy paired Cycle 32 fixtures
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/extensions/providers/animewitcher_manga_catalog_row_copy_test.dart test/features/search/presentation/search_scroll_admission_work_test.dart test/core/services/download_v2/logical_batch_title_materialization_test.dart test/features/player/presentation/widgets/player_closed_drawer_paint_test.dart test/shared/widgets/poster_compatible_width_probe_test.dart; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original native manga row normalizations
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_MANGA_CATALOG_ROW_COPY_STOCK=true test/core/extensions/providers/animewitcher_manga_catalog_row_copy_test.dart --reporter expanded
+      - name: Measure original Search scroll admissions
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=SEARCH_SCROLL_ADMISSION_BASELINE=true test/features/search/presentation/search_scroll_admission_work_test.dart --reporter expanded
+      - name: Measure original player drawer shader masks
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CYCLE32_DRAWER_EDGE_BASELINE=true test/features/player/presentation/widgets/player_closed_drawer_paint_test.dart --reporter expanded
+      - name: Measure original poster compatible-width cache probes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_COMPATIBLE_WIDTH_PROBES=true test/shared/widgets/poster_compatible_width_probe_test.dart --reporter expanded
+      - name: Measure original batch-title record materializations
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          model=lib/core/services/download_v2/download_v2_models.dart
+          worker=lib/core/storage/download_persistence_worker.dart
+          cp "$model" "$RUNNER_TEMP/c32-model.dart"
+          cp "$worker" "$RUNNER_TEMP/c32-worker.dart"
+          trap 'cp "$RUNNER_TEMP/c32-model.dart" "$model"; cp "$RUNNER_TEMP/c32-worker.dart" "$worker"' EXIT
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/download_v2/download_v2_models.dart')
+          s=p.read_text()
+          a='final class LogicalDownloadRecordV2 {'
+          assert s.count(a)==1
+          s=s.replace(a,a+'\n  static int? debugMaterializations;')
+          a='    return LogicalDownloadRecordV2(\n      schemaVersion: kLogicalDownloadSchemaVersionV2,'
+          assert s.count(a)==1
+          p.write_text(s.replace(a,'    final count = debugMaterializations;\n    if (count != null) debugMaterializations = count + 1;\n'+a))
+          p=Path('lib/core/storage/download_persistence_worker.dart')
+          s=p.read_text()
+          a="  if (operation == 'close') return Hive.close();"
+          assert s.count(a)==1
+          p.write_text(s.replace(a,"  if (operation == 'debug.logicalRecordMaterializations') { final previous = LogicalDownloadRecordV2.debugMaterializations; LogicalDownloadRecordV2.debugMaterializations = args.single == true ? 0 : null; return previous; }\n"+a))
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=LOGICAL_BATCH_TITLE_TRACE=true --dart-define=LOGICAL_BATCH_TITLE_STOCK=true test/core/services/download_v2/logical_batch_title_materialization_test.dart --reporter expanded

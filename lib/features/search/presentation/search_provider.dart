@@ -701,13 +701,20 @@ class PagedSearchNotifier extends Notifier<SearchAggregateState> {
     }
   }
 
+  bool _canLoadMore({required bool retry}) {
+    final current = state;
+    return !current.isLoading &&
+        !current.isLoadingMore &&
+        current.hasMore &&
+        (!current.loadMoreFailed || retry);
+  }
+
+  /// Scroll notifications are frequent even while an append is pending or
+  /// exhausted. Let the UI check the same live admission guard synchronously.
+  bool get canAutomaticallyLoadMore => _canLoadMore(retry: false);
+
   Future<void> loadMore({bool retry = false}) async {
-    if (state.isLoading ||
-        state.isLoadingMore ||
-        !state.hasMore ||
-        (state.loadMoreFailed && !retry)) {
-      return;
-    }
+    if (!_canLoadMore(retry: retry)) return;
     final provider = _provider();
     if (provider == null) return;
     final generation = _generation;

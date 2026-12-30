@@ -233,7 +233,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final position = _resultsScrollController.position;
     _updateResultsUnderHeader(position);
     if (position.extentAfter < 600) {
-      ref.read(searchPagedResultsProvider.notifier).loadMore();
+      final pager = ref.read(searchPagedResultsProvider.notifier);
+      if (pager.canAutomaticallyLoadMore) pager.loadMore();
     }
   }
 
