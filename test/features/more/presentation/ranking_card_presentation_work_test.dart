@@ -16,6 +16,7 @@ import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
 import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:animewitcher/shared/widgets/native_details_warmup.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -370,7 +371,21 @@ void main() {
       expect(f.config(t, 2).malId, 88);
       expect(f.config(t, 2).lookupTitle, 'Artwork lookup');
       if (english) {
-        expect(find.text('Updated display'), findsOneWidget);
+        // The missing-artwork label and the caption both use the current
+        // English display title. Check each actual surface separately.
+        final caption = find.descendant(
+          of: f.card(2),
+          matching: find.byWidgetPredicate((widget) => widget is Text &&
+            widget.data == 'Updated display' && widget.maxLines == 1 &&
+            widget.textAlign == TextAlign.left),
+        );
+        final placeholder = find.descendant(
+          of: f.card(2), matching: find.byType(ThumbnailErrorPlaceholder),
+        );
+        expect(caption, findsOneWidget);
+        expect(placeholder, findsOneWidget);
+        expect(t.widget<ThumbnailErrorPlaceholder>(placeholder).label, 'Updated display');
+        expect(find.descendant(of: placeholder, matching: find.text('Updated display')), findsOneWidget);
         expect(find.text('Original display'), findsNothing);
       }
       expect(f.config(t, 5).catalogRating?.score, 8.2);

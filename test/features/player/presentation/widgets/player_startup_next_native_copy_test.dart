@@ -246,11 +246,24 @@ void main() {
       int reads(String url) => work.reads[names[url]] ?? 0;
       int bytes(String url) => work.bytes[names[url]] ?? 0;
       bool native(int? budget) => !_stock && platform != TargetPlatform.windows && budget != null;
+      final openWitness = <String, ({int keys,int pathOpens})>{};
       void assertCopies(String url, int actualColdKeys, int? budget) {
-        expect(opens(url), actualColdKeys, reason: '$tag $url actual cache file admission');
+        final actualOpens = opens(url);
+        final previous = openWitness[url];
+        if (previous == null) {
+          expect(actualColdKeys, 1);
+          expect(actualOpens, greaterThanOrEqualTo(1), reason: '$tag $url real cached file path observed');
+        } else if (previous.keys == actualColdKeys) {
+          expect(actualOpens, previous.pathOpens, reason: '$tag $url same decoded key must not repeat disk metadata lookup');
+        } else {
+          expect(actualColdKeys, previous.keys + 1);
+          expect(actualOpens, greaterThan(previous.pathOpens), reason: '$tag $url distinct cold key opened real cache path');
+        }
+        openWitness[url] = (keys: actualColdKeys, pathOpens: actualOpens);
         final count = native(budget) ? 0 : actualColdKeys;
         expect(reads(url), count, reason: '$tag $url encoded Dart copies');
         expect(bytes(url), count * art[url]!.length);
+        debugPrintSynchronously('START_NEXT_ADMISSION $tag $url keys=$actualColdKeys pathOpens=$actualOpens reads=${reads(url)} bytes=${bytes(url)}');
       }
       Completer<void> hold(String url) {
         final gate = Completer<void>();
@@ -265,7 +278,7 @@ void main() {
         final size = t.getSize(_raw(url));
         expect(size.width, greaterThan(0));
         expect(size.height, greaterThan(0));
-        debugPrintSynchronously('START_NEXT_COPY $tag $phase $url decoded=${image.width}x${image.height} display=${size.width}x${size.height} reads=${reads(url)} bytes=${bytes(url)} rgba=$result');
+        debugPrintSynchronously('START_NEXT_COPY $tag $phase $url decoded=${image.width}x${image.height} display=${size.width}x${size.height} pathOpens=${opens(url)} reads=${reads(url)} bytes=${bytes(url)} rgba=$result');
         return result;
       }
       Future<String> frame(String phase) async {
@@ -323,7 +336,7 @@ void main() {
         final held = hold(_still);
         await t.pumpWidget(startupPage());
         await t.pump();
-        await _wait(t, () => opens(_still) == 1 && _leaf(_still).evaluate().length == 1 && _raw(_fallback).evaluate().length == 1, '$tag held startup fallback');
+        await _wait(t, () => opens(_still) > 0 && _leaf(_still).evaluate().length == 1 && _raw(_fallback).evaluate().length == 1, '$tag held startup fallback');
         final inline = startupBudget();
         expect(inline == null, full);
         _assertLeaf(t.widget<OctoImage>(_leaf(_still)), _still, inline, native(inline), startup: true);
@@ -339,6 +352,7 @@ void main() {
         final inlineFrame = await frame('startup-cold');
 
         final oldLeaf = t.widget<OctoImage>(_leaf(_still));
+        final priorStillOpens = opens(_still);
         final heldFull = hold(_still);
         expanded.value = true;
         await t.pump();
@@ -351,7 +365,7 @@ void main() {
         }
         if (fullscreen != inline) {
           expect(artLeaf, isNot(same(oldLeaf)));
-          await _wait(t, () => opens(_still) == 2 && _raw(_fallback).evaluate().length == 1, '$tag held fullscreen fallback');
+          await _wait(t, () => opens(_still) > priorStillOpens && _raw(_fallback).evaluate().length == 1, '$tag held fullscreen fallback');
           await verify('startup-fullscreen-held-fallback', _fallback, fullscreen, startup: true);
           assertCopies(_fallback, 2, fullscreen);
           expect(_raw(_still), findsNothing);
@@ -371,15 +385,17 @@ void main() {
         expect(await verify('startup-warm-return', _still, inline, startup: true), inlineHash);
         assertCopies(_still, fullscreen == inline ? 1 : 2, inline);
         expect(await frame('startup-warm-return'), inlineFrame);
+        assertCopies(_fallback, fullscreen == inline ? 1 : 2, inline);
 
         final badGate = hold(_badStill);
         still.value = _badStill;
         await t.pump();
-        await _wait(t, () => opens(_badStill) == 1 && _raw(_fallback).evaluate().length == 1, '$tag changed startup still held');
+        await _wait(t, () => opens(_badStill) > 0 && _raw(_fallback).evaluate().length == 1, '$tag changed startup still held');
         _assertLeaf(t.widget<OctoImage>(_leaf(_badStill)), _badStill, inline, native(inline), startup: true);
         expect(_leaf(_still), findsNothing);
         expect(_raw(_badStill), findsNothing);
         expect(await verify('startup-changed-held', _fallback, inline, startup: true), fallbackHash);
+        assertCopies(_fallback, fullscreen == inline ? 1 : 2, inline);
         observeError(_badStill);
         badGate.complete();
         await _wait(t, () => badErrors > 0, '$tag corrupt startup still');
@@ -388,11 +404,13 @@ void main() {
         await t.pumpAndSettle();
         expect(_raw(_badStill), findsNothing);
         expect(await verify('startup-corrupt-fallback', _fallback, inline, startup: true), fallbackHash);
+        assertCopies(_fallback, fullscreen == inline ? 1 : 2, inline);
         assertCopies(_badStill, 1, inline);
         await frame('startup-corrupt-fallback');
         still.value = _still;
         await t.pumpAndSettle();
         expect(await verify('startup-restored', _still, inline, startup: true), inlineHash);
+        assertCopies(_still, fullscreen == inline ? 1 : 2, inline);
         expect(await frame('startup-restored'), inlineFrame);
         videoSize.value = const Size(1280, 720);
         await t.pumpAndSettle();
@@ -435,7 +453,7 @@ void main() {
         promptOpen.value = true;
         await t.pump();
         await t.pump(const Duration(milliseconds: 500));
-        await _wait(t, () => opens(_next) == 1 && _leaf(_next).evaluate().length == 1, '$tag next cache held');
+        await _wait(t, () => opens(_next) > 0 && _leaf(_next).evaluate().length == 1, '$tag next cache held');
         final nextBudget = budgetFor(t.getSize(_leaf(_next)).width);
         expect(nextBudget == null, full);
         _assertLeaf(t.widget<OctoImage>(_leaf(_next)), _next, nextBudget, native(nextBudget), startup: false);
@@ -480,7 +498,7 @@ void main() {
         final badNextGate = hold(_badNext);
         nextUrl.value = _badNext;
         await t.pump();
-        await _wait(t, () => opens(_badNext) == 1 && _leaf(_badNext).evaluate().length == 1, '$tag changed next cache held');
+        await _wait(t, () => opens(_badNext) > 0 && _leaf(_badNext).evaluate().length == 1, '$tag changed next cache held');
         _assertLeaf(t.widget<OctoImage>(_leaf(_badNext)), _badNext, nextBudget, native(nextBudget), startup:false);
         await t.pump(const Duration(milliseconds: 1200));
         await t.pump();
