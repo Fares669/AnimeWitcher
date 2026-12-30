@@ -92,7 +92,7 @@ private class Format {
 private class TrackGroup {
     val type = C.TRACK_TYPE_AUDIO
     val length = 0
-    fun isTrackSupported(index: Int) = false
+    fun isTrackSupported(index: Int, allowExceedsCapabilities: Boolean) = false
     fun getTrackFormat(index: Int) = Format()
 }
 private class Tracks {
