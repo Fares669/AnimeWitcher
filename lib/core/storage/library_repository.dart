@@ -227,6 +227,18 @@ class LibraryRepository {
     return _storageService.getLibraryItems(category: category?.storageKey);
   }
 
+  ({MultimediaItem? item})? tryProjectMutationCard({
+    required LibraryCategory category,
+    required bool manga,
+    required String identity,
+    required String Function(String url) identityFor,
+  }) => runtimeType == LibraryRepository && _storageService.runtimeType == StorageService
+      ? _storageService.tryProjectLibraryMutationCard(
+          category: category.storageKey, manga: manga,
+          identity: identity, identityFor: identityFor,
+        )
+      : null;
+
   ({List<MultimediaItem> items, int total}) getLocalShelf({
     required LibraryCategory category,
     required bool manga,

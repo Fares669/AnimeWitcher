@@ -4543,6 +4543,20 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return page.items;
   }
 
+  // Global ranking consumes cards and their first-viewport detail seeds,
+  // never the full title document. Keep the complete containers so legacy
+  // JSON strings and nested fields retain the same fallback behavior.
+  static const _rankingCardFieldPaths = <String>[
+    'objectID', 'anime_id', 'animeId', 'parent_anime_id', 'parentAnimeId',
+    'series_id', 'seriesId', 'anime', 'series', 'doc_ref', 'docRef', 'id', 'path',
+    'name', 'english_title', 'story', 'description', 'details', 'rating',
+    'poster', 'poster_uri', 'cover_uri', 'poster_url_aniList', 'posterUrlAniList',
+    'type', 'state', 'status', 'year', 'source', 'duration', 'tags', 'dubbed',
+    'mal_id', 'malId', 'malID', 'aniList_id', 'anilist_id', 'aniListId', 'anilistId',
+    'imdb_rate', 'imdbRate', 'imdb_score', 'imdbScore',
+    'imdb_id', 'imdbId', 'imdbID',
+  ];
+
   Future<ProviderMediaPage> getGlobalRankingPage(
     AnimeWitcherGlobalRanking ranking, {
     int offset = 0,
@@ -4554,6 +4568,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final filterValue = ranking.filterValue;
 
     final structuredQuery = <String, dynamic>{
+      'select': <String, dynamic>{
+        'fields': <Map<String, dynamic>>[
+          for (final path in _rankingCardFieldPaths)
+            <String, dynamic>{'fieldPath': path},
+        ],
+      },
       'from': const <Map<String, dynamic>>[
         <String, dynamic>{'collectionId': 'anime_list'},
       ],

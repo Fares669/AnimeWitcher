@@ -71,6 +71,60 @@ DownloadItem? _activeEpisodeDownload(
   });
 }
 
+typedef _EpisodeDownloadProjection = ({
+  DownloadItem? completedDownload,
+  DownloadItem? activeDownload,
+  String? progressKey,
+});
+
+// Preserve first matches in provider order and check legacy URL alias safety.
+_EpisodeDownloadProjection _projectEpisodeDownloads(
+  List<DownloadItem> downloads,
+  String episodeUrl,
+  MultimediaItem parentItem,
+) {
+  final key = episodeUrl.trim();
+  final parentUrl = parentItem.url.trim();
+  DownloadItem? completed;
+  DownloadItem? active;
+  String? logicalId;
+  var aliasConflicts = false;
+
+  for (final item in downloads) {
+    if (item.mediaKind != DownloadMediaKind.videoEpisode ||
+        (item.trackingUrl.trim() != key && item.episode?.url.trim() != key)) {
+      continue;
+    }
+    final sameProvider = sameDownloadProvider(item.item, parentItem);
+    final sameParent = item.item.url.trim() == parentUrl;
+    if (!sameProvider || !sameParent) aliasConflicts = true;
+    if (sameProvider && (parentUrl.isEmpty || sameParent)) {
+      if (item.status == TaskStatus.complete) {
+        // completedEpisodeDownload deliberately rejects an empty target URL.
+        if (key.isNotEmpty) completed ??= item;
+      } else if (active == null && item.status != TaskStatus.canceled) {
+        active = item;
+        logicalId = item.logicalId?.trim();
+      }
+    }
+    if (active != null &&
+        (completed != null || key.isEmpty) &&
+        (logicalId?.isNotEmpty == true || aliasConflicts)) {
+      break;
+    }
+  }
+
+  return (
+    completedDownload: completed,
+    activeDownload: active,
+    progressKey: active == null || logicalId?.isNotEmpty == true
+        ? logicalId
+        : aliasConflicts
+        ? null
+        : episodeUrl,
+  );
+}
+
 String _playerEpisodeDownloadTitle(
   BuildContext context,
   MultimediaItem item,
@@ -1022,45 +1076,25 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   Widget build(BuildContext context) {
     final ep = widget.episode;
     final parentItem = widget.parentItem;
-    // The paint selector and the completion listener both inspect the same
-    // provider update. Share their active-row lookup for that exact snapshot
-    // without losing the listener's synchronous active→inactive edge.
-    AsyncValue<List<DownloadItem>>? activeSnapshot;
-    DownloadItem? activeForSnapshot;
-    DownloadItem? findActive(AsyncValue<List<DownloadItem>> snapshot) {
-      if (!identical(activeSnapshot, snapshot)) {
-        activeForSnapshot = _activeEpisodeDownload(
+    // The paint selector and completion listener inspect the same delivered
+    // snapshot. Share its projection without retaining a cache across row
+    // builds or missing the synchronous active→inactive edge.
+    AsyncValue<List<DownloadItem>>? projectedSnapshot;
+    _EpisodeDownloadProjection? projection;
+    _EpisodeDownloadProjection project(AsyncValue<List<DownloadItem>> snapshot) {
+      if (!identical(projectedSnapshot, snapshot)) {
+        projection = _projectEpisodeDownloads(
           snapshot.value ?? const <DownloadItem>[],
           ep.url,
           parentItem,
         );
-        activeSnapshot = snapshot;
+        projectedSnapshot = snapshot;
       }
-      return activeForSnapshot;
+      return projection!;
     }
 
-    final (completedDownload, activeDownload, progressKey) = ref.watch(
-      downloadsProvider.select((snapshot) {
-        final downloads = snapshot.value ?? const <DownloadItem>[];
-        final completed = completedEpisodeDownload(downloads, parentItem, ep);
-        final active = findActive(snapshot);
-        final logicalId = active?.logicalId?.trim();
-        if (active == null || (logicalId != null && logicalId.isNotEmpty)) {
-          return (completed, active, logicalId);
-        }
-
-        final episodeUrl = ep.url.trim();
-        final parentUrl = parentItem.url.trim();
-        final aliasConflicts = downloads.any(
-          (item) =>
-              item.mediaKind == DownloadMediaKind.videoEpisode &&
-              (item.trackingUrl.trim() == episodeUrl ||
-                  item.episode?.url.trim() == episodeUrl) &&
-              (!sameDownloadProvider(item.item, parentItem) ||
-                  item.item.url.trim() != parentUrl),
-        );
-        return (completed, active, aliasConflicts ? null : ep.url);
-      }),
+    final (:completedDownload, :activeDownload, :progressKey) = ref.watch(
+      downloadsProvider.select(project),
     );
     final isDownloading = activeDownload != null;
     final logicalId = activeDownload?.logicalId?.trim();
@@ -1080,7 +1114,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       downloadedFilesProvider.select((files) => files[fileKey]),
     );
     ref.listen(
-      downloadsProvider.select((snapshot) => findActive(snapshot) != null),
+      downloadsProvider.select((snapshot) => project(snapshot).activeDownload != null),
       (wasDownloading, isStillDownloading) {
         if (wasDownloading == true && !isStillDownloading) {
           _queueDownloadedFileCheck();

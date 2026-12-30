@@ -343,6 +343,7 @@ void main() {
     expect(blank, findsOneWidget);
     expect(crop, findsNothing);
     expect(art.mangaReads, [42]);
+    expect(tester.widget<FallbackPosterImage>(find.byKey(const ValueKey('quick-preview-manga-banner'))).quietNativeDisk, isTrue);
     expect(art.animeReads, 0);
     expect(tester.widget<Text>(find.byKey(_synopsis)).maxLines, 5);
     expect(find.text('مغامرة  •  خيال'), findsOneWidget);

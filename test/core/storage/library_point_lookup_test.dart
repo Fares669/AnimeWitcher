@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
+import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/download_persistence_worker.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
@@ -34,6 +35,11 @@ Map<String, dynamic> _row(
   if (favorite != null) 'isFavorite': favorite,
   if (category != null) 'libraryCategory': category,
 };
+
+final class _VirtualStorage extends StorageService {
+  @override
+  List<MultimediaItem> getLibraryItems({String? category}) => [];
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -462,4 +468,105 @@ void main() {
       expect(storage.isInLibrary(changed), isFalse);
     },
   );
+  test('single mutation card avoids full shelf hydration but preserves rank', () async {
+    const count = 1000;
+    const target = 'https://animewitcher.com/watch/target';
+    final rows = {
+      for (var i = 0; i < count; i++) i: {
+        ..._row('https://animewitcher.com/watch/filler-$i', updatedAt: i,
+          category: 'watching', favorite: i.isEven),
+        'title': 'Filler $i', 'type': i % 4 == 0 ? 'manga' : 'anime',
+      },
+      count: {
+        ..._row(target, updatedAt: 5000, owner: 'canonical-owner', category: 'watching', favorite: false),
+        'title': 'First canonical manga', 'type': 'manga',
+      },
+      count + 1: {
+        ..._row(' HTTP://WWW.ANIMEWITCHER.COM/watch/target/extra?x=1 ',
+          updatedAt: 9999, owner: 'newer-owner', category: 'watching', favorite: true),
+        'title': 'Later canonical anime', 'type': 'anime',
+      },
+      count + 2: {
+        ..._row('https://animewitcher.com/WATCH/target', updatedAt: 7000, category: 'watching', favorite: true),
+        'title': 'Alias winner', 'type': 'movie',
+      },
+      count + 3: {
+        ..._row('https://animewitcher.com/WaTcH/target?legacy=1', updatedAt: 6000, category: 'watching', favorite: false),
+        'title': 'Older alias', 'type': 'anime',
+      },
+      count + 4: {
+        ..._row('https://animewitcher.com/WATCH/target?manga=1', updatedAt: 8000, category: 'watching', favorite: true),
+        'title': 'Manga alias winner', 'type': 'manga',
+      },
+    };
+    await box.putAll(rows);
+    final account = AnimeWitcherAccountService(storage: storage, secureStorage: SecureTokenStorage(storage));
+    final repository = LibraryRepository(storage, account);
+    String identityFor(String url) {
+      final id = AnimeWitcherSyncIds.animeIdFromUrl(url);
+      return id == null ? url.trim() : 'aw:$id';
+    }
+    final virtual = _VirtualStorage()..debugBindLibraryBox(box);
+    final virtualRepo = LibraryRepository(virtual, account);
+    expect(virtualRepo.tryProjectMutationCard(category: LibraryCategory.watching,
+      manga: false, identity: identityFor(target), identityFor: identityFor), isNull);
+    expect(virtualRepo.getLibraryItems(category: LibraryCategory.watching), isEmpty);
+    var hydrated = 0;
+    final sortedSizes = <int>[];
+    storage.debugLibraryHydrate = () => hydrated++;
+    storage.debugLibrarySort = sortedSizes.add;
+
+    ({MultimediaItem? item})? project(LibraryCategory category, bool manga, String url) =>
+      repository.tryProjectMutationCard(category: category, manga: manga,
+        identity: identityFor(url), identityFor: identityFor);
+
+    void verify(LibraryCategory category, bool manga, String url, int fullSize, String? title) {
+      hydrated = 0;
+      sortedSizes.clear();
+      final old = repository.getLibraryItems(category: category).where((item) =>
+        (item.contentType == MultimediaContentType.manga) == manga &&
+        identityFor(item.url) == identityFor(url)).firstOrNull;
+      expect(old?.title, title);
+      expect(hydrated, fullSize);
+      expect(sortedSizes, [fullSize]);
+      hydrated = 0;
+      sortedSizes.clear();
+      final projected = project(category, manga, url);
+      expect(projected, isNotNull, reason: 'A missing card is a supported empty result');
+      expect(projected!.item?.toJson(), old?.toJson());
+      expect(hydrated, old == null ? 0 : 1);
+      expect(sortedSizes, isEmpty);
+    }
+    verify(LibraryCategory.watching, false, target, 1004, 'Alias winner');
+    verify(LibraryCategory.watching, true, target, 1004, 'Manga alias winner');
+    verify(LibraryCategory.watching, false, 'https://animewitcher.com/watch/absent', 1004, null);
+    verify(LibraryCategory.favorite, false, target, 503, 'Later canonical anime');
+    expect(box.get(count), containsPair('animeWitcherSyncedUid', 'canonical-owner'));
+    expect(box.get(count + 1), containsPair('animeWitcherSyncedUid', 'newer-owner'));
+
+    final edited = box.get(count + 3) as Map;
+    edited['updatedAt'] = 9000;
+    edited['title'] = 'Fresh alias';
+    verify(LibraryCategory.watching, false, target, 1004, 'Fresh alias');
+    await box.put(count + 5, {
+      ..._row('https://animewitcher.com/wAtCh/target?tie=1', updatedAt: 9000, category: 'watching'),
+      'title': 'FRESH ALIAS', 'type': 'anime',
+    });
+    hydrated = 0;
+    sortedSizes.clear();
+    expect(project(LibraryCategory.watching, false, target), isNull,
+      reason: 'Identical top rank leaves the original list sort authoritative');
+    expect(hydrated, 0);
+    expect(sortedSizes, isEmpty);
+    await box.delete(count + 5);
+    await box.delete(count);
+    verify(LibraryCategory.watching, false, target, 1004, 'Later canonical anime');
+
+    await box.put(count + 6, {
+      ..._row('https://animewitcher.com/watch/bad', category: 'watching'),
+      'type': 'anime', 'posterUrl': 7,
+    });
+    expect(project(LibraryCategory.watching, false, target), isNull);
+    expect(() => repository.getLibraryItems(category: LibraryCategory.watching), throwsA(isA<TypeError>()));
+  });
 }

@@ -604,6 +604,7 @@ class _PreviewArtwork extends StatelessWidget {
           return FallbackPosterImage(
             key: const ValueKey('quick-preview-poster-crop'),
             imageUrl: poster,
+            quietNativeDisk: true,
             malId: null,
             fit: BoxFit.cover,
             alignment: const Alignment(0, -0.2),
@@ -621,6 +622,7 @@ class _PreviewArtwork extends StatelessWidget {
           return FallbackPosterImage(
             key: const ValueKey('quick-preview-manga-banner'),
             imageUrl: '',
+            quietNativeDisk: true,
             manga: true,
             malId: item.artworkLookupMalId,
             title: item.artworkLookupTitle,
@@ -636,6 +638,7 @@ class _PreviewArtwork extends StatelessWidget {
         return FallbackPosterImage(
           key: ValueKey(('quick-preview-banner', banner)),
           imageUrl: banner,
+          quietNativeDisk: true,
           malId: null,
           preferBanner: true,
           fit: BoxFit.cover,

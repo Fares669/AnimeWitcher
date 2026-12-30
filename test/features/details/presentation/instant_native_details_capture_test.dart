@@ -14,6 +14,9 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/network/dio_client_provider.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
@@ -124,21 +127,44 @@ final class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationSupportPath() async => root;
 }
 
+final class _MeasuredArtFile
+    extends fs.ForwardingFileSystemEntity<fs.File, File>
+    with fs.ForwardingFile {
+  _MeasuredArtFile(this.delegate, this.onRead);
+  @override final fs.File delegate;
+  final void Function(int) onRead;
+  @override fs.FileSystem get fileSystem => delegate.fileSystem;
+  @override fs.File wrapFile(File delegate) => _MeasuredArtFile(fileSystem.file(delegate.path), onRead);
+  @override fs.Directory wrapDirectory(Directory delegate) => fileSystem.directory(delegate.path);
+  @override fs.Link wrapLink(Link delegate) => fileSystem.link(delegate.path);
+  @override Future<Uint8List> readAsBytes() async {
+    final bytes = await delegate.readAsBytes();
+    onRead(bytes.length);
+    return bytes;
+  }
+}
 final class _ArtReads implements cache.FileSystem {
-  _ArtReads(this.delegate, {this.heldFile, this.release});
+  _ArtReads(this.delegate, {this.heldFile, this.release, this.measure = false});
   final cache.FileSystem delegate;
   final String? heldFile;
   final Future<void>? release;
+  final bool measure;
   final opened = <String>[];
+  final dartReads = <String,int>{};
+  final dartBytes = <String,int>{};
 
   @override
   Future<fs.File> createFile(String name) {
     opened.add(name);
     final pending = release;
-    if (name == heldFile && pending != null) {
-      return pending.then((_) => delegate.createFile(name));
-    }
-    return delegate.createFile(name);
+    final f = name == heldFile && pending != null
+        ? pending.then((_) => delegate.createFile(name))
+        : delegate.createFile(name);
+    if (!measure) return f;
+    return f.then((file) => _MeasuredArtFile(file, (length) {
+      dartReads.update(name, (n) => n+1, ifAbsent: () => 1);
+      dartBytes.update(name, (n) => n+length, ifAbsent: () => length);
+    }));
   }
 }
 
@@ -589,6 +615,7 @@ typedef _Harness = ({
   _HeldNative source,
   List<String> unexpectedRequests,
   _VideoAccount? videoAccount,
+  _ArtReads artworkReads,
 });
 
 Future<_Harness> _openShelf(
@@ -598,16 +625,19 @@ Future<_Harness> _openShelf(
   bool pendingWarmup = false,
   bool signedInVideo = false,
   Completer<void>? holdBanner,
+  TargetPlatform platform = TargetPlatform.iOS,
+  bool measureReads = false,
+  bool fullSource = false,
 }) async {
   tester.view.physicalSize = _viewport;
   tester.view.devicePixelRatio = 1;
-  debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+  debugDefaultTargetPlatformOverride = platform;
   final oldArtworkFallback = artworkFallbackEnabled.value;
   final oldReachability = malArtworkUnreachable.value;
   final oldQuality = highQualityArtwork.value;
   artworkFallbackEnabled.value = false;
   malArtworkUnreachable.value = false;
-  highQualityArtwork.value = false;
+  highQualityArtwork.value = fullSource;
   imageCache
     ..clear()
     ..clearLiveImages();
@@ -616,6 +646,7 @@ Future<_Harness> _openShelf(
     originalFiles,
     heldFile: holdBanner == null ? null : bannerFile,
     release: holdBanner?.future,
+    measure: measureReads,
   );
   posterCacheManager.store.fileSystem = artworkReads;
   addTearDown(() {
@@ -682,7 +713,7 @@ Future<_Harness> _openShelf(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-        builder: (_, child) => RepaintBoundary(key: _frame, child: child!),
+        builder: (context, child) => RepaintBoundary(key: _frame, child: fullSource ? MediaQuery(data: MediaQuery.of(context).copyWith(devicePixelRatio:6), child: child!) : child!),
         home: Scaffold(
           appBar: AppBar(title: const Text('الرئيسية')),
           body: Builder(
@@ -726,6 +757,7 @@ Future<_Harness> _openShelf(
     source: source,
     unexpectedRequests: unexpectedRequests,
     videoAccount: videoAccount,
+    artworkReads: artworkReads,
   );
 }
 
@@ -737,6 +769,7 @@ void main() {
   late Directory artDirectory;
   late PathProviderPlatform originalPaths;
   late String bannerFile;
+  late String posterFile;
   setUpAll(() async {
     artDirectory = await Directory.systemTemp.createTemp('instant-details-art-');
     originalPaths = PathProviderPlatform.instance;
@@ -755,6 +788,7 @@ void main() {
     }
     final cached = await posterCacheManager.getFileFromCache(_banner);
     bannerFile = cached!.file.path.split(Platform.pathSeparator).last;
+    posterFile = (await posterCacheManager.getFileFromCache(_poster))!.file.path.split(Platform.pathSeparator).last;
     if ((capturePath != null && capturePath.isNotEmpty) || videoEnabled) {
       final fonts = FontLoader(AppTheme.appFontFamily);
       for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
@@ -773,6 +807,87 @@ void main() {
     PathProviderPlatform.instance = originalPaths;
     await artDirectory.delete(recursive: true);
   });
+
+  for (final (platform, hasBanner, fullSource) in const [
+    (TargetPlatform.iOS, true, false),
+    (TargetPlatform.windows, true, false),
+    (TargetPlatform.iOS, false, false),
+    (TargetPlatform.windows, false, false),
+    (TargetPlatform.iOS, true, true),
+  ]) {
+    testWidgets('Quick preview retains real ${hasBanner ? 'banner' : 'poster crop'} pixels and disk policy ($platform fullSource=$fullSource)', (tester) async {
+      final fixture = await _openShelf(tester, warm: hasBanner, bannerFile: bannerFile, pendingWarmup: !hasBanner, platform:platform, measureReads:true, fullSource:fullSource);
+      final url = hasBanner ? _banner : _poster;
+      final filename = hasBanner ? bannerFile : posterFile;
+      final reads = fixture.artworkReads;
+      final beforeReads = reads.dartReads[filename] ?? 0;
+      final beforeBytes = reads.dartBytes[filename] ?? 0;
+      final beforeOpens = reads.opened.where((name) => name == filename).length;
+      await tester.longPress(find.byKey(_cardKey));
+      await _frames(tester);
+      if (!hasBanner) {
+        expect(find.byKey(_previewBlankArtwork), findsOneWidget);
+        expect(find.byKey(const ValueKey('quick-preview-poster-crop')), findsNothing);
+        fixture.source.pending!.complete(_card().copyWith(description:_story));
+        await _frames(tester);
+      }
+      final slot = find.byKey(_previewArtwork);
+      await _waitForArtwork(tester, url, within:slot);
+      final leaf = find.descendant(of:slot, matching:_artwork(url));
+      final raw = find.descendant(of:slot, matching:_decodedArtwork(url));
+      final display = tester.widget<FallbackPosterImage>(leaf);
+      final octo = tester.widget<OctoImage>(find.descendant(of:leaf, matching:find.byType(OctoImage)));
+      final provider = octo.image is ResizeImage ? (octo.image as ResizeImage).imageProvider : octo.image;
+      final ordinary = CachedNetworkImageProvider(url, cacheManager:posterCacheManager);
+      expect(provider,ordinary);
+      expect(ordinary,provider);
+      expect(provider.hashCode,ordinary.hashCode);
+      final useNative = platform != TargetPlatform.windows && !fullSource;
+      expect(provider is QueuedPosterImageProvider,useNative);
+      if (provider is QueuedPosterImageProvider) expect(provider.reportProgress,isFalse);
+      expect(display.quietNativeDisk,isTrue);
+      expect(display.memCacheWidth == null,fullSource);
+      expect(octo.fit,BoxFit.cover);
+      expect(octo.alignment,hasBanner ? Alignment.center : const Alignment(0,-.2));
+      expect(octo.fadeInDuration,const Duration(milliseconds:120));
+      expect(octo.fadeOutDuration,Duration.zero);
+      expect(octo.gaplessPlayback,isTrue);
+      final frame = tester.widget<RawImage>(raw.first).image!;
+      final budget = display.memCacheWidth ?? 500;
+      final width = budget < 500 ? budget : 500;
+      expect((frame.width,frame.height),(width,width));
+      final decodedKey = await ResizeImage.resizeIfNeeded(display.memCacheWidth,null,ordinary).obtainKey(ImageConfiguration.empty);
+      expect(imageCache.statusForKey(decodedKey).keepAlive,isTrue);
+      final bounds = tester.getRect(slot);
+      expect(tester.getRect(raw.first).width,greaterThanOrEqualTo(bounds.width-1));
+      expect(tester.getRect(raw.first).height,greaterThanOrEqualTo(bounds.height-1));
+      final comparison = (await tester.runAsync(() async {
+        final encoded = await File('assets/images/anime4k_sample.jpg').readAsBytes();
+        final codec = await ui.instantiateImageCodec(encoded,targetWidth:width,allowUpscaling:false);
+        final reference = (await codec.getNextFrame()).image;
+        try {
+          final actual = Uint8List.sublistView((await frame.toByteData(format:ui.ImageByteFormat.rawRgba))!);
+          final expected = Uint8List.sublistView((await reference.toByteData(format:ui.ImageByteFormat.rawRgba))!);
+          return (actual:actual,expected:expected,encoded:encoded.length);
+        } finally {reference.dispose(); codec.dispose();}
+      }))!;
+      expect(comparison.actual,comparison.expected);
+      expect(reads.opened.where((name) => name == filename).length,greaterThan(beforeOpens));
+      expect((reads.dartReads[filename]??0)-beforeReads,useNative?0:1);
+      expect((reads.dartBytes[filename]??0)-beforeBytes,useNative?0:comparison.encoded);
+      debugPrint('QUICK_PREVIEW ${platform.name} banner=$hasBanner full=$fullSource ${frame.width}x${frame.height} dartReads=${(reads.dartReads[filename]??0)-beforeReads} dartBytes=${(reads.dartBytes[filename]??0)-beforeBytes}');
+      expect(fixture.unexpectedRequests,isEmpty);
+      final panel = tester.getRect(find.byKey(_preview));
+      await tester.tapAt(Offset(panel.left/2,panel.center.dy));
+      await _frames(tester);
+      expect(find.byKey(_preview),findsNothing);
+      expect(find.byKey(_cardKey).hitTestable(),findsOneWidget);
+      expect(find.byType(DetailsScreen),findsNothing);
+      expect(fixture.source.fullCalls,0);
+      expect(tester.takeException(),isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('cold native card opens its actual hero before the source responds', (
     tester,

@@ -1005,6 +1005,16 @@ class Library extends _$Library {
     String url,
   ) {
     final id = _mediaIdentity(url);
+    final repository = ref.read(libraryRepositoryProvider);
+    final projected = repository.runtimeType == LibraryRepository
+        ? repository.tryProjectMutationCard(
+            category: category,
+            manga: kind == LibraryMediaKind.manga,
+            identity: id,
+            identityFor: _mediaIdentity,
+          )
+        : null;
+    if (projected != null) return projected.item;
     for (final item in _localItems(kind, category)) {
       if (_mediaIdentity(item.url) == id) return item;
     }

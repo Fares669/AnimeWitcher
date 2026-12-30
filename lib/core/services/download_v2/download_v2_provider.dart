@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../account/animewitcher_comment_models.dart'
@@ -23,6 +22,7 @@ import '../gopeed/gopeed_location_keep_alive.dart';
 import '../gopeed/libgopeed_channel.dart';
 import '../gopeed/libgopeed_worker.dart';
 import 'download_artwork_store_v2.dart';
+import 'download_background_admission_lifecycle.dart';
 import 'download_integrity_verifier_v2.dart';
 import 'download_manager_v2.dart';
 import 'download_session_summary_v2.dart';
@@ -254,13 +254,8 @@ final downloadManagerV2Provider = Provider<DownloadManagerV2>((ref) {
   // Dart-only: run a final admission pass (within the configured
   // concurrency cap) while the process is still alive to do it.
   final lifecycleListener = supportsBackgroundDownloads && Platform.isIOS
-      ? AppLifecycleListener(
-          onStateChange: (state) {
-            if (state == AppLifecycleState.hidden ||
-                state == AppLifecycleState.paused) {
-              unawaited(manager.stageQueuedDownloadsForBackground());
-            }
-          },
+      ? createDownloadBackgroundAdmissionListener(
+          manager.stageQueuedDownloadsForBackground,
         )
       : null;
   ref.onDispose(() {

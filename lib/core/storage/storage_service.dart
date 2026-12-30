@@ -707,6 +707,53 @@ class StorageService {
     };
   }
 
+  /// A supported empty answer is distinct from falling back to the legacy
+  /// ordered/hydrated path. Native shelf mutations need only one card.
+  ({MultimediaItem? item})? tryProjectLibraryMutationCard({
+    required String category,
+    required bool manga,
+    required String identity,
+    required String Function(String url) identityFor,
+  }) {
+    final box = _openedLibraryBox;
+    // Preserve virtual list implementations, and avoid an extra path for
+    // small libraries or unavailable boxes.
+    if (runtimeType != StorageService || box == null || !box.isOpen || box.length < 240) return null;
+    try {
+      (_StoredLibraryCard, MultimediaContentType)? winner;
+      var tied = false;
+      for (final card in _orderedLibraryRows(category, sort: false)) {
+        final row = card.row;
+        final year = row['year'];
+        // The old path hydrated every sorted row before finding its match.
+        // Do not conceal any unrelated bad legacy field; defer to that path.
+        if ((row['type'] ?? row['contentType']) is! String? ||
+            row['posterUrl'] is! String? || row['bannerUrl'] is! String? ||
+            row['description'] is! String? || row['catalogType'] is! String? ||
+            row['provider'] is! String? || row['status'] is! String? ||
+            row['isDubbed'] is! bool? ||
+            (year != null && (year is! num || !year.isFinite))) return null;
+        final type = _storedLibraryContentType(row);
+        if ((type == MultimediaContentType.manga) != manga ||
+            identityFor(card.url) != identity) continue;
+        final rank = winner == null ? -1 : _compareLibraryRows(card, winner.$1);
+        if (rank < 0) {
+          winner = (card, type);
+          tied = false;
+        } else if (rank == 0) {
+          tied = true;
+        }
+      }
+      // Dart's unstable sort can choose either equal-rank matching alias.
+      if (tied) return null;
+      return (item: winner == null ? null : _hydrateLibraryCard(winner.$1, winner.$2));
+    } catch (_) {
+      // The original path controls errors and callback ordering for unusual
+      // legacy rows. No storage or state has been changed by this probe.
+      return null;
+    }
+  }
+
   /// Page of the local shelf in the same order as [getLibraryItems], plus
   /// the full unpaginated count for this media kind. Off-page rows remain raw
   /// Hive metadata, not transient [MultimediaItem]s.
@@ -965,6 +1012,9 @@ class StorageService {
   @visibleForTesting
   void Function(int)? debugLibrarySort;
 
+  @visibleForTesting
+  void Function()? debugLibraryHydrate;
+
   void _sortLibraryRows(List<_StoredLibraryCard> rows) {
     debugLibrarySort?.call(rows.length);
     rows.sort(_compareLibraryRows);
@@ -986,6 +1036,7 @@ class StorageService {
     _StoredLibraryCard card,
     MultimediaContentType type,
   ) {
+    debugLibraryHydrate?.call();
     final row = card.row;
     final status = (row['status'] ?? '').toString();
     return MultimediaItem(
