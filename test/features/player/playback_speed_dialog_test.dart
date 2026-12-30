@@ -92,137 +92,140 @@ void main() {
   testWidgets('rate scrubbing retains the unchanged dialog shell', (tester) async {
     const stock = bool.fromEnvironment('CYCLE24_SPEED_SHELL_BASELINE');
     final semantics = tester.ensureSemantics();
-    addTearDown(semantics.dispose);
-    final opener = FocusNode();
-    addTearDown(opener.dispose);
-    final capture = GlobalKey();
-    final changes = await _openSpeed(
-      tester,
-      size: const Size(1000, 700),
-      rate: .25,
-      maxRate: 2,
-      reduceMotion: true,
-      capture: capture,
-      opener: opener,
-    );
-    final slider = find.byType(Slider);
-    final dialog = find.byType(Dialog);
-    final heading = find.text('سرعة التشغيل');
-    final close = find.widgetWithIcon(IconButton, Icons.close);
-    Theme shellTheme(Dialog shell) {
-      final frame = shell.child! as ConstrainedBox;
-      final theme = frame.child! as Theme;
-      expect(theme.child, isA<Padding>());
-      expect(theme.data.colorScheme.surface, HotstarPlayerStyle.background);
-      expect(theme.data.chipTheme.labelStyle?.color, HotstarPlayerStyle.secondaryText);
-      expect(find.byWidget(theme), findsOneWidget);
-      return theme;
-    }
-    expect(Directionality.of(tester.element(slider)), TextDirection.ltr);
-    final track = tester.getRect(slider);
-    final left = Offset(track.left + 3, track.center.dy);
-    final pastLeft = Offset(track.left - 20, track.center.dy);
-    final pastRight = Offset(track.right + 20, track.center.dy);
-    final warm = await tester.startGesture(left);
-    await tester.pump();
-    await warm.moveTo(pastRight);
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(tester.widget<Slider>(slider).value, 2);
-    await warm.moveTo(pastLeft);
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(tester.widget<Slider>(slider).value, .25);
-    await warm.up();
-    await tester.pumpAndSettle();
-    changes.clear();
-    final headerRect = tester.getRect(heading);
-    final closeRect = tester.getRect(close);
-    expect(tester.getSemantics(heading).flagsCollection.isHeader, isTrue);
-    expect(tester.renderObject<RenderParagraph>(heading).textDirection, TextDirection.rtl);
-
-    Future<String?> pixels() async {
-      final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(capture));
-      return tester.runAsync(() async {
-        final image = await boundary.toImage(pixelRatio: 1);
-        try {
-          final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
-          return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
-        } finally {
-          image.dispose();
-        }
-      });
-    }
-    final before = await pixels();
-    expect(before, isNotNull);
-    final gesture = await tester.startGesture(left);
-    await tester.pump();
-    // Warm the actual drag recognizer before counting each accepted sample.
-    await gesture.moveTo(pastRight);
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(tester.widget<Slider>(slider).value, 2);
-    await gesture.moveTo(pastLeft);
-    await tester.pump(const Duration(milliseconds: 16));
-    expect(tester.widget<Slider>(slider).value, .25);
-    changes.clear();
-
-    var lastDialog = tester.widget<Dialog>(dialog);
-    var lastTheme = shellTheme(lastDialog);
-    var lastClose = tester.widget<IconButton>(close);
-    var dialogs = 0, themes = 0, headers = 0;
-    for (var i = 0; i < 12; i++) {
-      final high = i.isEven;
-      await gesture.moveTo(high ? pastRight : pastLeft);
+    try {
+      final opener = FocusNode();
+      addTearDown(opener.dispose);
+      final capture = GlobalKey();
+      final changes = await _openSpeed(
+        tester,
+        size: const Size(1000, 700),
+        rate: .25,
+        maxRate: 2,
+        reduceMotion: true,
+        capture: capture,
+        opener: opener,
+      );
+      final slider = find.byType(Slider);
+      final dialog = find.byType(Dialog);
+      final heading = find.text('سرعة التشغيل');
+      final close = find.widgetWithIcon(IconButton, Icons.close);
+      Theme shellTheme(Dialog shell) {
+        final frame = shell.child! as ConstrainedBox;
+        final theme = frame.child! as Theme;
+        expect(theme.child, isA<Padding>());
+        expect(theme.data.colorScheme.surface, HotstarPlayerStyle.background);
+        expect(theme.data.chipTheme.labelStyle?.color, HotstarPlayerStyle.secondaryText);
+        expect(find.byWidget(theme), findsOneWidget);
+        return theme;
+      }
+      expect(Directionality.of(tester.element(slider)), TextDirection.ltr);
+      final track = tester.getRect(slider);
+      final left = Offset(track.left + 3, track.center.dy);
+      final pastLeft = Offset(track.left - 20, track.center.dy);
+      final pastRight = Offset(track.right + 20, track.center.dy);
+      final warm = await tester.startGesture(left);
+      await tester.pump();
+      await warm.moveTo(pastRight);
       await tester.pump(const Duration(milliseconds: 16));
-      final rate = high ? 2.0 : .25;
-      expect(changes.length, i + 1);
-      expect(changes.last, rate);
-      expect(tester.widget<Slider>(slider).value, rate);
-      final nextDialog = tester.widget<Dialog>(dialog);
-      final nextTheme = shellTheme(nextDialog);
-      final nextClose = tester.widget<IconButton>(close);
-      if (!identical(lastDialog, nextDialog)) dialogs++;
-      if (!identical(lastTheme, nextTheme)) themes++;
-      if (!identical(lastClose, nextClose)) headers++;
-      lastDialog = nextDialog;
-      lastTheme = nextTheme;
-      lastClose = nextClose;
-      expect(tester.getRect(heading), headerRect);
-      expect(tester.getRect(close), closeRect);
-      final speech = tester.semantics.simulatedAccessibilityTraversal()
-          .map((node) => node.getSemanticsData())
-          .singleWhere((item) => item.flagsCollection.isSlider);
-      expect(speech.value, high ? '2x' : '0.25x');
-    }
-    await gesture.up();
-    await tester.pumpAndSettle();
-    expect(changes, [for (var i = 0; i < 12; i++) i.isEven ? 2.0 : .25]);
-    final after = await pixels();
-    expect(after, before);
-    debugPrint('CYCLE24_SPEED_SHELL dialog_configs=$dialogs theme_configs=$themes header_configs=$headers accepted=${changes.length} settled_sha256=$after');
-    expect((dialogs, themes, headers), stock ? (12, 12, 12) : (0, 0, 0));
+      expect(tester.widget<Slider>(slider).value, 2);
+      await warm.moveTo(pastLeft);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget<Slider>(slider).value, .25);
+      await warm.up();
+      await tester.pumpAndSettle();
+      changes.clear();
+      final headerRect = tester.getRect(heading);
+      final closeRect = tester.getRect(close);
+      expect(tester.getSemantics(heading).flagsCollection.isHeader, isTrue);
+      expect(tester.renderObject<RenderParagraph>(heading).textDirection, TextDirection.rtl);
 
-    // Inherited viewport changes must still reflow the shell and keep the
-    // selected rate and callback bound to this open dialog.
-    tester.view.physicalSize = const Size(640, 320);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(slider).value, .25);
-    expect(tester.getRect(heading), isNot(headerRect));
-    final plus = find.widgetWithIcon(IconButton, Icons.add);
-    await tester.ensureVisible(plus);
-    await tester.pumpAndSettle();
-    await tester.tap(plus);
-    await tester.pumpAndSettle();
-    expect(changes.last, .35);
-    expect(changes, hasLength(13));
-    expect(close.hitTestable(), findsOneWidget);
-    final staleChange = tester.widget<Slider>(slider).onChanged!;
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-    expect(dialog, findsNothing);
-    staleChange(1.25);
-    await tester.pump();
-    expect(changes, hasLength(13));
-    expect(opener.hasPrimaryFocus, isTrue);
-    expect(tester.takeException(), isNull);
+      Future<String?> pixels() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(capture));
+        return tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1);
+          try {
+            final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+            return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+          } finally {
+            image.dispose();
+          }
+        });
+      }
+      final before = await pixels();
+      expect(before, isNotNull);
+      final gesture = await tester.startGesture(left);
+      await tester.pump();
+      // Warm the actual drag recognizer before counting each accepted sample.
+      await gesture.moveTo(pastRight);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget<Slider>(slider).value, 2);
+      await gesture.moveTo(pastLeft);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.widget<Slider>(slider).value, .25);
+      changes.clear();
+
+      var lastDialog = tester.widget<Dialog>(dialog);
+      var lastTheme = shellTheme(lastDialog);
+      var lastClose = tester.widget<IconButton>(close);
+      var dialogs = 0, themes = 0, headers = 0;
+      for (var i = 0; i < 12; i++) {
+        final high = i.isEven;
+        await gesture.moveTo(high ? pastRight : pastLeft);
+        await tester.pump(const Duration(milliseconds: 16));
+        final rate = high ? 2.0 : .25;
+        expect(changes.length, i + 1);
+        expect(changes.last, rate);
+        expect(tester.widget<Slider>(slider).value, rate);
+        final nextDialog = tester.widget<Dialog>(dialog);
+        final nextTheme = shellTheme(nextDialog);
+        final nextClose = tester.widget<IconButton>(close);
+        if (!identical(lastDialog, nextDialog)) dialogs++;
+        if (!identical(lastTheme, nextTheme)) themes++;
+        if (!identical(lastClose, nextClose)) headers++;
+        lastDialog = nextDialog;
+        lastTheme = nextTheme;
+        lastClose = nextClose;
+        expect(tester.getRect(heading), headerRect);
+        expect(tester.getRect(close), closeRect);
+        final speech = tester.semantics.simulatedAccessibilityTraversal()
+            .map((node) => node.getSemanticsData())
+            .singleWhere((item) => item.flagsCollection.isSlider);
+        expect(speech.value, high ? '2x' : '0.25x');
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(changes, [for (var i = 0; i < 12; i++) i.isEven ? 2.0 : .25]);
+      final after = await pixels();
+      expect(after, before);
+      debugPrint('CYCLE24_SPEED_SHELL dialog_configs=$dialogs theme_configs=$themes header_configs=$headers accepted=${changes.length} settled_sha256=$after');
+      expect((dialogs, themes, headers), stock ? (12, 12, 12) : (0, 0, 0));
+
+      // Inherited viewport changes must still reflow the shell and keep the
+      // selected rate and callback bound to this open dialog.
+      tester.view.physicalSize = const Size(640, 320);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Slider>(slider).value, .25);
+      expect(tester.getRect(heading), isNot(headerRect));
+      final plus = find.widgetWithIcon(IconButton, Icons.add);
+      await tester.ensureVisible(plus);
+      await tester.pumpAndSettle();
+      await tester.tap(plus);
+      await tester.pumpAndSettle();
+      expect(changes.last, .35);
+      expect(changes, hasLength(13));
+      expect(close.hitTestable(), findsOneWidget);
+      final staleChange = tester.widget<Slider>(slider).onChanged!;
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      staleChange(1.25);
+      await tester.pump();
+      expect(changes, hasLength(13));
+      expect(opener.hasPrimaryFocus, isTrue);
+      expect(tester.takeException(), isNull);
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets('994 unsupported speed leaves the transport route usable', (

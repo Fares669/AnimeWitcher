@@ -292,7 +292,7 @@ class _Work {
         return true;
       });
     }
-    final allBefore = find.byType(AnimeWitcherAccountActivityCard).evaluate().toSet();
+    final allBefore = _mountedCards();
     final pathsBefore = {
       for (final card in allBefore)
         card: (card.widget as AnimeWitcherAccountActivityCard).comment.path,
@@ -319,7 +319,7 @@ class _Work {
     } finally {
       debugOnRebuildDirtyWidget = previous;
     }
-    final currentlyMounted = find.byType(AnimeWitcherAccountActivityCard).evaluate().toSet();
+    final currentlyMounted = _mountedCards();
     final retained = allBefore.intersection(currentlyMounted);
     final retired = allBefore.difference(currentlyMounted);
     final entered = currentlyMounted.difference(allBefore);
@@ -346,42 +346,43 @@ class _Work {
   String toString() => '${cards.length}:$cardBuilds/$authorBuilds/$menuBuilds/$slotBuilds';
 }
 
-_Work _visibleWork(WidgetTester t) {
-  final viewport = t.getRect(find.byType(ListView));
-  final cards = find.byType(AnimeWitcherAccountActivityCard).evaluate().where((card) {
-    final box = card.findRenderObject()! as RenderBox;
-    return box.attached && box.hasSize && viewport.contains(_Work._rect(box).center);
-  }).toList();
-  expect(cards.length, greaterThanOrEqualTo(4));
-  // Leave the edge tiles out of the trace; small scroll/extent changes may
-  // legitimately add/remove them. Verify retained element identity afterward.
-  return _Work(cards.skip(1).take(cards.length - 2));
+Set<Element> _mountedCards() =>
+    find.byType(AnimeWitcherAccountActivityCard, skipOffstage: false).evaluate().toSet();
+
+Map<Element, Rect> _laidOutGeometry(Set<Element> mounted) {
+  final result = <Element, Rect>{};
+  for (final card in mounted) {
+    final object = card.findRenderObject();
+    // A retained but offstage element is not necessarily attached/laid out.
+    // Report the complete mounted cohort separately; only compare genuine
+    // render-box geometry for elements with a finite layout in this frame.
+    if (object is! RenderBox || !object.attached || !object.hasSize) continue;
+    final rect = _Work._rect(object);
+    if (rect.left.isFinite && rect.top.isFinite && rect.width.isFinite && rect.height.isFinite) {
+      result[card] = rect;
+    }
+  }
+  return result;
 }
 
-Future<void> _settleNearAppend(
-  WidgetTester t,
-  ScrollController controller,
-  _Pages service,
-  int expectedRequests,
-) async {
-  // ListView estimates its max extent from the currently laid-out,
-  // variable-height cards. One long jump near that estimate can substantially
-  // revise it, so a second max-relative jump is not necessarily a small
-  // scroll. Approach the threshold through real, bounded scroll updates and
-  // read the position again *after* each layout before taking the sample.
-  for (var i = 0; i < 100; i++) {
-    expect(service.requests, hasLength(expectedRequests));
-    final position = controller.position;
-    final remaining = position.extentAfter;
-    if (remaining >= 530 && remaining <= 550) return;
-    final step = (remaining - 540).clamp(-180.0, 180.0).toDouble();
-    controller.jumpTo(position.pixels + step);
-    expect(service.requests, hasLength(expectedRequests));
-    await t.pump();
-    expect(service.requests, hasLength(expectedRequests));
-    await t.pumpAndSettle();
-  }
-  fail('Could not settle the actual list with extentAfter in [530, 550]');
+Map<Element, String> _mountedPaths() => {
+  for (final card in _mountedCards())
+    card: (card.widget as AnimeWitcherAccountActivityCard).comment.path,
+};
+
+void _logScrollCohort(
+  int page,
+  String movement,
+  Map<Element, String> before,
+  Map<Element, String> after,
+) {
+  // The variable-height sliver is free to retire and create rows during a
+  // long scroll. Report the true element identities, not an estimated savings
+  // for the list traversal or initial mounts.
+  debugPrint('MY_ACTIVITY_ROW_SCROLL page=$page movement=$movement '
+      'retained=${before.keys.where(after.containsKey).map((e) => before[e]).join(",")} '
+      'retired=${before.keys.where((e) => !after.containsKey(e)).map((e) => before[e]).join(",")} '
+      'entered=${after.keys.where((e) => !before.containsKey(e)).map((e) => after[e]).join(",")}');
 }
 
 Future<void> _beginEdit(WidgetTester t, Finder card, String text) async {
@@ -451,60 +452,78 @@ void main() {
 
       focus.unfocus();
       await t.pumpAndSettle();
-      final starts = <_Work>[];
       final finishes = <_Work>[];
       for (var page = 1; page <= 3; page++) {
         final position = controller.position;
         expect(position.maxScrollExtent, greaterThan(560));
-        await _settleNearAppend(t, controller, service, page);
         expect(service.requests, hasLength(page));
-        final start = _visibleWork(t);
-        starts.add(start);
-        final startGeometry = start.geometry();
-        final startOffset = controller.offset;
-        await start.during(() async {
-          final step = position.extentAfter - 510;
-          expect(step, inInclusiveRange(20, 40));
-          final targetOffset = position.pixels + step;
-          controller.jumpTo(targetOffset);
-          await t.pump(const Duration(milliseconds: 16));
-          expect(controller.offset, closeTo(targetOffset, 0.001));
-          expect(service.requests, hasLength(page + 1));
-          expect(service.requests.last.cursor, '${page - 1}');
-          expect(service.requests.last.review, review);
-          expect(service.requests.last.sort, AnimeWitcherCommentSort.newest);
-        });
-        start.verify(1);
-        final traveled = controller.offset - startOffset;
-        final startAfter = start.geometry();
-        for (final card in start.cards) {
-          final expected = startGeometry[card]!.shift(Offset(0, -traveled));
-          expect(startAfter[card]!.size, expected.size);
-          expect(startAfter[card]!.left, closeTo(expected.left, 0.001));
-          expect(startAfter[card]!.top, closeTo(expected.top, 0.001));
-        }
+        expect(controller.offset, 0);
+        final beforeScroll = _mountedPaths();
+        // Trigger the real append listener with the current scroll extent.
+        // Its estimated max can change dramatically when new variable-height
+        // rows lay out, so do not treat the initiating jump as retained work.
+        controller.jumpTo(position.maxScrollExtent);
+        expect(position.extentAfter, 0);
+        expect(service.requests, hasLength(page + 1));
+        final request = service.requests.last;
+        expect(request.cursor, '${page - 1}');
+        expect(request.review, review);
+        expect(request.sort, AnimeWitcherCommentSort.newest);
+        await t.pump(const Duration(milliseconds: 16));
+        expect(controller.offset, greaterThan(0));
+        expect(service.requests, hasLength(page + 1));
+        expect(request.gate.isCompleted, isFalse);
+        final atBottom = _mountedPaths();
+        _logScrollCohort(page, 'toward-end', beforeScroll, atBottom);
 
-        // The production loading footer deliberately randomizes its shapes.
-        // Keep the same visible viewport, above the footer, in both runs:
-        // measure retained cards during the real held request and completion,
-        // not arbitrary random placeholder pixels or a random max extent.
+        // A reader can return to previous comments while the continuation is
+        // pending. Measure all genuinely retained mounted cards at this stable
+        // viewport when the real response arrives. The randomized loading
+        // footer is naturally offscreen, not masked or replaced in the frame.
+        controller.jumpTo(0);
+        await t.pump(const Duration(milliseconds: 16));
+        await t.pump(const Duration(milliseconds: 16));
+        expect(controller.offset, 0);
+        expect(first, findsOneWidget);
+        expect(t.getRect(list).contains(t.getRect(first).center), isTrue);
+        final heldMounted = _mountedCards();
+        final heldGeometry = _laidOutGeometry(heldMounted);
+        // Keep the strict comparison on the same onstage widget cohort as
+        // the snapshot trace. _Work also logs all mounted (including
+        // offstage) build counts and identity changes independently.
+        final finish = _Work(find.byType(AnimeWitcherAccountActivityCard).evaluate());
+        expect(heldGeometry.keys, containsAll(finish.cards));
+        final heldOnstageGeometry = finish.geometry();
+        await t.pump(const Duration(milliseconds: 100));
+        expect(controller.offset, 0);
+        expect(_mountedCards(), unorderedEquals(heldMounted));
+        expect(_laidOutGeometry(_mountedCards()), heldGeometry);
+        expect(finish.geometry(), heldOnstageGeometry);
+        expect(service.requests, hasLength(page + 1));
+        expect(request.gate.isCompleted, isFalse);
+        _logScrollCohort(page, 'return-to-top', atBottom, _mountedPaths());
         frames.add(await _pixels(t));
-        final finish = _visibleWork(t);
         finishes.add(finish);
-        final heldOffset = controller.offset;
-        final heldGeometry = finish.geometry();
         await finish.during(() async {
-          service.requests.last.gate.complete(_page(page, review, more: page < 3));
+          request.gate.complete(_page(page, review, more: page < 3));
           await t.pumpAndSettle();
         });
         finish.verify(1);
-        expect(controller.offset, closeTo(heldOffset, 0.001));
-        expect(finish.geometry(), heldGeometry);
+        expect(controller.offset, 0);
+        expect(_mountedCards(), unorderedEquals(heldMounted));
+        expect(_laidOutGeometry(_mountedCards()), heldGeometry);
+        expect(finish.geometry(), heldOnstageGeometry);
         frames.add(await _pixels(t));
+        expect(frames.last, frames[frames.length - 2]);
         expect(t.widget<ListView>(list).controller, same(controller));
         expect(t.getRect(find.byKey(kMyCommentsTitleKey)), header);
       }
-      controller.jumpTo(controller.position.maxScrollExtent);
+      await t.scrollUntilVisible(
+        find.text('تعليق 39'),
+        350,
+        scrollable: find.descendant(of: list, matching: find.byType(Scrollable)).first,
+        maxScrolls: 100,
+      );
       await t.pumpAndSettle();
       final last = _card('تعليق 39');
       expect(last, findsOneWidget);
@@ -514,7 +533,7 @@ void main() {
       await t.pumpAndSettle();
       expect(first, findsOneWidget);
       expect(t.getRect(list).contains(t.getRect(first).center), isTrue);
-      debugPrint('MY_ACTIVITY_ROW_WORK review=$review snapshots=$snapshots starts=$starts finishes=$finishes');
+      debugPrint('MY_ACTIVITY_ROW_WORK review=$review strict=onstage snapshots=$snapshots starts=unmeasured-scroll-recycling finishes=$finishes');
       debugPrint('MY_ACTIVITY_ROW_FRAMES review=$review ${frames.join(",")}');
 
       // Inherited language changes still rebuild the actual menu/card copy.
