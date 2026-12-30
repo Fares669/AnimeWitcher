@@ -56,6 +56,7 @@ void main() {
         provider,
         contains('gopeedDownloadGatewayProvider'),
       );
+      expect(provider, contains('storageDirProvider: appGopeedStorageDirectory'));
       expect(
         provider,
         isNot(contains('packageBackgroundDownloaderGatewayV2Provider')),

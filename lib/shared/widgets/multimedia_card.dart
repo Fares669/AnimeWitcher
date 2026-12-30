@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'poster_plate.dart';
 
@@ -514,7 +515,18 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : '$year';
 
-    final normalizedImageUrl = imageUrl?.trim();
+    final art = (
+      width: cardWidth,
+      url: imageUrl?.trim() ?? '',
+      malId: malId,
+      lookup: lookupTitle.isNotEmpty ? lookupTitle : title,
+      manga: manga,
+      seed: title,
+      label: displayTitle,
+      shimmer: showImageLoadingShimmer,
+      lowRam: artworkUsesLowRamAndroid,
+      desktop: ResponsiveBreakpoints.isDesktopPlatform(),
+    );
     final imageWidget = Hero(
       tag: heroTag,
       child: ClipRRect(
@@ -523,14 +535,23 @@ class MultimediaCard extends StatelessWidget {
         // catalog artwork at all: it falls back to the same placeholder this
         // used to pick directly, and it is the piece that knows how to look
         // a missing poster up and repaint when that switch is flipped.
-        child: ArtworkDecode(
-          paintedWidth: cardWidth,
-          sizeHighQualityToDisplay: true,
-          builder: (BuildContext context, int? decodeWidth) => _buildPoster(
-            context,
-            normalizedImageUrl ?? '',
-            displayTitle: displayTitle,
-            decodeWidth: decodeWidth,
+        child: HookBuilder(
+          builder: (_) => useMemoized(
+            () => ArtworkDecode(
+              paintedWidth: art.width,
+              sizeHighQualityToDisplay: true,
+              builder: (_, decodeWidth) => _buildPoster(
+                art.url,
+                displayTitle: art.label,
+                decodeWidth: decodeWidth,
+                malId: art.malId,
+                lookup: art.lookup,
+                manga: art.manga,
+                seed: art.seed,
+                shimmer: art.shimmer,
+              ),
+            ),
+            [art],
           ),
         ),
       ),
@@ -727,16 +748,20 @@ class MultimediaCard extends StatelessWidget {
     await item.openCatalogDetails(navigator.context);
   }
 
-  Widget _buildPoster(
-    BuildContext context,
+  static Widget _buildPoster(
     String imageUrl, {
     required String displayTitle,
     required int? decodeWidth,
+    required int? malId,
+    required String lookup,
+    required bool manga,
+    required String seed,
+    required bool shimmer,
   }) {
     return FallbackPosterImage(
       imageUrl: imageUrl,
       malId: malId,
-      title: lookupTitle.isNotEmpty ? lookupTitle : title,
+      title: lookup,
       manga: manga,
       fit: BoxFit.cover,
       width: double.infinity,
@@ -751,14 +776,14 @@ class MultimediaCard extends StatelessWidget {
       filterQuality: FilterQuality.medium,
       // Harbor's plate: the card's own colour, from its title, until the
       // picture is in.
-      placeholder: (context) => showImageLoadingShimmer
-          ? PosterPlate(seed: title)
+      placeholder: (context) => shimmer
+          ? PosterPlate(seed: seed)
           : _buildImageLoadingCard(context),
       errorWidget: (context) => ThumbnailErrorPlaceholder(label: displayTitle),
     );
   }
 
-  Widget _buildImageLoadingCard(BuildContext context) {
+  static Widget _buildImageLoadingCard(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(

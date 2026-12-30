@@ -69,6 +69,78 @@ void main() {
     await fixture.unmount();
   });
 
+  testWidgets('clamped pointer scrubs keep the clock configuration stable', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    // Exercise both endpoints. The raw pointer moves on every sample, but
+    // the fixed seek target, painted time and tooltip remain the same.
+    for (final right in [true, false]) {
+      final rect = tester.getRect(fixture.track);
+      final outward = right ? 1.0 : -1.0;
+      final edge = right ? rect.right : rect.left;
+      final endpoint = right ? '2:00' : '0:00';
+      final drag = await tester.startGesture(rect.center);
+      await drag.moveBy(Offset(40 * outward, 0));
+      await tester.pump();
+      await drag.moveTo(Offset(edge + 30 * outward, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(find.text('$endpoint / 2:00'), findsOneWidget);
+      final tooltip = find.text(endpoint);
+      expect(tooltip, findsOneWidget);
+      final tooltipRect = tester.getRect(tooltip);
+      final previous = debugOnRebuildDirtyWidget;
+      var barBuilds = 0;
+      var rawUpdates = 0;
+      var track = tester.widget(fixture.track);
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (builtOnce && element.widget is PlayerProgressBar) barBuilds++;
+      };
+      final seeksBefore = fixture.controller.seeks.length;
+      final endsBefore = fixture.ends;
+      try {
+        for (var i = 0; i < 12; i++) {
+          await drag.moveTo(Offset(
+            edge + (34 + i * 3) * outward,
+            rect.center.dy,
+          ));
+          await tester.pump(const Duration(milliseconds: 16));
+          final next = tester.widget(fixture.track);
+          if (!identical(track, next)) rawUpdates++;
+          track = next;
+          expect(find.text('$endpoint / 2:00'), findsOneWidget);
+          expect(tester.getRect(tooltip), tooltipRect);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      // ignore: avoid_print
+      print('clamped ${right ? 'right' : 'left'} scrub: '
+          'parent_builds=$barBuilds raw_updates=$rawUpdates');
+      expect(barBuilds,
+          const bool.fromEnvironment('CYCLE15_CLAMPED_SCRUB_BASELINE') ? 12 : 0);
+      expect(rawUpdates, 12);
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+      expect(fixture.ends, endsBefore);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+
+      // Reversal updates the exact preview; final seek commits only that target.
+      await drag.moveTo(rect.center);
+      await tester.pump();
+      expect(find.text('1:00 / 2:00'), findsOneWidget);
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(fixture.controller.seeks, hasLength(seeksBefore + 1));
+      expect(fixture.controller.seeks.last, const Duration(minutes: 1));
+      expect(fixture.ends, endsBefore + 1);
+    }
+    expect(tester.takeException(), isNull);
+    await fixture.unmount();
+  });
+
   testWidgets('905 canceled pointer scrub restores live time without seeking', (
     tester,
   ) async {

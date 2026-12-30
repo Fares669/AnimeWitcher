@@ -45,7 +45,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
   bool get _inFront => mounted && ModalRoute.isCurrentOf(context) != false;
   bool get _installing => _picking || _downloading || _saving;
   bool _downloading = false;
-  double? _downloadProgress;
+  final _downloadProgress = ValueNotifier<double?>(null);
   String? _downloadError;
   int? _downloaded;
   int _checkGeneration = 0;
@@ -77,6 +77,12 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
       },
       fireImmediately: true,
     );
+  }
+
+  @override
+  void dispose() {
+    _downloadProgress.dispose();
+    super.dispose();
   }
 
   PlayerSettings get _settings =>
@@ -146,7 +152,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
     if (!_inFront || _installing) return;
     setState(() {
       _downloading = true;
-      _downloadProgress = null;
+      _downloadProgress.value = null;
       _downloadError = null;
       _downloaded = null;
     });
@@ -161,9 +167,7 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
               final progress = value == null || !value.isFinite
                   ? null
                   : (value.clamp(0, 1) * 100).round() / 100;
-              if (_downloadProgress != progress) {
-                setState(() => _downloadProgress = progress);
-              }
+              _downloadProgress.value = progress;
             },
           );
       received = true;
@@ -203,6 +207,8 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
               );
       });
     } finally {
+      // Retire this callback on failure too, before a later retry.
+      received = true;
       if (mounted) setState(() => _downloading = false);
     }
   }
@@ -328,38 +334,41 @@ class _Anime4kDialogState extends ConsumerState<Anime4kDialog> {
               ),
               const SizedBox(height: 10),
               if (_downloading)
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        value: _downloadProgress,
+                ValueListenableBuilder<double?>(
+                  valueListenable: _downloadProgress,
+                  builder: (context, progress, _) => Row(
+                    children: [
+                      SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          value: progress,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        _downloadProgress == null
-                            ? appText(
-                                context,
-                                english: 'Downloading...',
-                                arabic: 'جارٍ التنزيل…',
-                              )
-                            : appText(
-                                context,
-                                english:
-                                    'Downloading '
-                                    '${(_downloadProgress! * 100).round()}%',
-                                arabic:
-                                    'جارٍ التنزيل '
-                                    '${(_downloadProgress! * 100).round()}٪',
-                              ),
-                        style: theme.textTheme.bodySmall,
+                      const SizedBox(width: 10),
+                      Flexible(
+                        child: Text(
+                          progress == null
+                              ? appText(
+                                  context,
+                                  english: 'Downloading...',
+                                  arabic: 'جارٍ التنزيل…',
+                                )
+                              : appText(
+                                  context,
+                                  english:
+                                      'Downloading '
+                                      '${(progress * 100).round()}%',
+                                  arabic:
+                                      'جارٍ التنزيل '
+                                      '${(progress * 100).round()}٪',
+                                ),
+                          style: theme.textTheme.bodySmall,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 )
               else
                 Wrap(

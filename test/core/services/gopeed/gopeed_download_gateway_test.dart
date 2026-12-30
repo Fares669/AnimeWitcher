@@ -14,6 +14,25 @@ import 'package:clock/clock.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+final class _SupportPaths extends PathProviderPlatform {
+  _SupportPaths(this.path);
+  String path;
+  Object? failure;
+  int calls = 0;
+
+  @override
+  Future<String?> getApplicationSupportPath() async {
+    calls++;
+    final error = failure;
+    if (error != null) throw error;
+    return path;
+  }
+}
 
 final class _FakeTaskRecord {
   _FakeTaskRecord({
@@ -88,6 +107,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
   final StreamController<GopeedTaskEvent> _events =
       StreamController<GopeedTaskEvent>.broadcast();
   final List<String> deleteQueries = <String>[];
+  final startConfigs = <GopeedStartConfig>[];
   final List<Map<String, dynamic>> createPayloads = <Map<String, dynamic>>[];
   final List<Map<String, dynamic>> patchPayloads = <Map<String, dynamic>>[];
   bool emitEarlyStartBeforeCreateReturns = false;
@@ -101,6 +121,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
 
   @override
   Future<int> start(GopeedStartConfig config) async {
+    startConfigs.add(config);
     started = true;
     return 0;
   }
@@ -331,6 +352,7 @@ final class _PollFixture {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory tempDir;
   late _FakeGopeedTransport transport;
   late GopeedClient client;
@@ -363,6 +385,102 @@ void main() {
       await tempDir.delete(recursive: true);
     }
   });
+
+  test('app Gopeed launch reuses the initialized support path, not a fresh lookup', () async {
+    final previousPaths = PathProviderPlatform.instance;
+    final paths = _SupportPaths(p.join(tempDir.path, 'fallback'));
+    PathProviderPlatform.instance = paths;
+    Future<String> launch(Future<String> Function()? resolver, {Object? recoverFrom}) async {
+      final localTransport = _FakeGopeedTransport();
+      final localClient = GopeedClient(transport: localTransport);
+      final localGateway = GopeedDownloadGateway(
+        client: localClient,
+        storageDirProvider: resolver,
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false, operatingSystem: 'linux',
+        ),
+      );
+      try {
+        if (recoverFrom != null) {
+          await expectLater(localGateway.initialize(), throwsA(same(recoverFrom)));
+          expect(localTransport.startConfigs, isEmpty);
+          paths.failure = null;
+        }
+        await localGateway.initialize();
+        await localGateway.initialize();
+        final config = localTransport.startConfigs.single;
+        expect(config.storage, 'bolt');
+        expect(await Directory(config.storageDir).exists(), isTrue);
+        return config.storageDir;
+      } finally {
+        await localGateway.dispose();
+        await localClient.dispose();
+        await localTransport.close();
+      }
+    }
+    try {
+      final initialFailure = StateError('fixture support lookup failed');
+      paths.failure = initialFailure;
+      expect(await launch(appGopeedStorageDirectory, recoverFrom: initialFailure),
+        p.join(paths.path, 'gopeed'));
+      expect(paths.calls, 2);
+
+      final firstRoot = p.join(tempDir.path, 'app-one');
+      paths.path = firstRoot;
+      await Directory(firstRoot).create(recursive: true);
+      var before = paths.calls;
+      await StorageService().init();
+      expect(paths.calls, before + 1);
+      final firstGopeed = p.join(firstRoot, 'gopeed');
+      // Directory creation errors still reach the client.
+      final blocked = File(firstGopeed);
+      await blocked.writeAsString('not a directory');
+      await expectLater(launch(appGopeedStorageDirectory), throwsA(isA<FileSystemException>()));
+      expect(paths.calls, before + 1);
+      await blocked.delete();
+      expect(await launch(appGopeedStorageDirectory), firstGopeed);
+      expect(paths.calls, before + 1, reason: 'Actual app startup + engine needs one support lookup');
+      expect(await launch(null), firstGopeed);
+      expect(paths.calls, before + 2);
+      // ignore: avoid_print
+      print('GOPEED_APP_PATH_LOOKUPS baseline=2 candidate=1');
+      final standaloneFailure = StateError('fixture standalone lookup failed');
+      paths.failure = standaloneFailure;
+      await expectLater(launch(null), throwsA(same(standaloneFailure)));
+      expect(paths.calls, before + 3);
+      expect(await launch(appGopeedStorageDirectory), firstGopeed);
+      expect(paths.calls, before + 3);
+      var customReads = 0;
+      final custom = p.join(tempDir.path, 'custom-store');
+      expect(await launch(() async {
+        customReads++;
+        return custom;
+      }), custom);
+      expect(customReads, 1);
+      expect(paths.calls, before + 3);
+      paths.failure = null;
+      // Real storage reinitialization refreshes the application's container.
+      await Hive.close();
+      final nextRoot = p.join(tempDir.path, 'app-two');
+      paths.path = nextRoot;
+      await Directory(nextRoot).create(recursive: true);
+      before = paths.calls;
+      await StorageService().init();
+      expect(await launch(appGopeedStorageDirectory), p.join(nextRoot, 'gopeed'));
+      expect(paths.calls, before + 1);
+      paths.path = p.join(tempDir.path, 'standalone-now');
+      expect(await launch(null), p.join(paths.path, 'gopeed'));
+      expect(paths.calls, before + 2);
+      expect(await launch(appGopeedStorageDirectory), p.join(nextRoot, 'gopeed'));
+      expect(paths.calls, before + 2);
+    } finally {
+      try {
+        await Hive.close();
+      } finally {
+        PathProviderPlatform.instance = previousPaths;
+      }
+    }
+  }, timeout: const Timeout(Duration(seconds: 45)));
 
   test('start, progress polling, active count callback, and completion work end-to-end', () async {
     final dest = p.join(tempDir.path, 'videos', 'ep1.mp4');

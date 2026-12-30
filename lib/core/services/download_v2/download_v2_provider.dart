@@ -146,6 +146,7 @@ final gopeedDownloadGatewayProvider = Provider<GopeedDownloadGateway>((ref) {
   );
   final gateway = GopeedDownloadGateway(
     client: client,
+    storageDirProvider: appGopeedStorageDirectory,
     ownsClient: true,
     onActiveTaskCountChanged: applyActiveCount,
     capabilities: caps,

@@ -7,12 +7,21 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../platform/platform_capabilities.dart';
+import '../../storage/application_support.dart';
 import '../download_v2/download_transport_v2.dart';
 import '../download_v2/download_v2_models.dart';
 import '../download_v2/manga_chapter_manifest_v2.dart';
 import '../download_v2/manga_chapter_transport_v2.dart';
 import 'gopeed_client.dart';
 import 'gopeed_models.dart';
+
+/// The app's startup already resolved this container before building its
+/// download provider. Reuse that session path; standalone gateways retain
+/// their ordinary fresh path-provider lookup and custom resolver.
+Future<String> appGopeedStorageDirectory() async {
+  final support = await localApplicationSupport();
+  return p.join(support.path, 'gopeed');
+}
 
 typedef ActiveTaskCountCallback = void Function(int count, double bytesPerSec);
 

@@ -302,8 +302,12 @@ class Anime3rbProvider extends AnimeWitcherProvider {
   }
 
   @override
-  Future<Map<String, List<MultimediaItem>>> getHome() async {
-    final homeFuture = _document(_origin);
+  Future<Map<String, List<MultimediaItem>>> getHome() =>
+      _loadHome(_document(_origin));
+
+  Future<Map<String, List<MultimediaItem>>> _loadHome(
+    Future<Document> homeFuture,
+  ) async {
     final topRatedFuture = _safeCatalogFirstPage(
       _origin.replace(
         path: '/titles/list',
@@ -355,6 +359,26 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       if (topRated == null) _homeTopRatedSection,
       if (movies == null) _homeMoviesSection,
     });
+  }
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>?>
+  getLatestHomeEpisodes() async {
+    // Preserve virtual getHome implementations supplied by subclasses.
+    if (runtimeType != Anime3rbProvider) return super.getLatestHomeEpisodes();
+    final doc = await _document(_origin);
+    final latest = _parseVideoCards(doc.querySelector('#videos'), _origin);
+    if (latest.isNotEmpty) {
+      // The secondary Home shelf never uses Top Rated or Movies. Their
+      // separate catalogue requests must not delay this available rail.
+      return MapEntry(_homeLatestEpisodesSection, latest);
+    }
+    // A missing latest rail may be legitimate or a malformed home page.
+    // Validate using the original complete-feed contract, reusing this
+    // same document (no additional home request).
+    final home = await _loadHome(Future<Document>.value(doc));
+    final items = home[_homeLatestEpisodesSection];
+    return items == null ? null : MapEntry(_homeLatestEpisodesSection, items);
   }
 
   Future<List<MultimediaItem>?> _safeCatalogFirstPage(Uri uri) async {
