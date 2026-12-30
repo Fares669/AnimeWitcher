@@ -72,6 +72,24 @@ Future<void> _waitQueueArt(
   expect(ready, isTrue, reason: '$stage did not settle; ${ready ? '' : diagnostics?.call() ?? ''}');
 }
 
+Future<File?> _waitQueueOwnedLookup(WidgetTester t, Future<File?> future, String stage) async {
+  var done = false;
+  File? result;
+  Object? failure;
+  StackTrace? stack;
+  unawaited(future.then<void>((file) {
+    result = file;
+    done = true;
+  }, onError: (Object error, StackTrace trace) {
+    failure = error;
+    stack = trace;
+    done = true;
+  }));
+  await _waitQueueArt(t, () => done, stage: stage);
+  if (failure != null) Error.throwWithStackTrace(failure!, stack!);
+  return result;
+}
+
 void _assertQueueLeaf(WidgetTester t, String url, int? width, bool native) {
   final leaf = t.widget<OctoImage>(_queuePosterLeaf(url));
   final image = leaf.image;
@@ -181,6 +199,8 @@ void downloadsPosterNativeCopyCases() {
           }
           final local = await saveOwned(localId, ownedBytes);
           final corrupt = await saveOwned(corruptId, (await _episodeArtworkPng(const Color(0xffbf4f24))).sublist(0, 35));
+          expect((await existingDownloadedPosterArtwork(localId))?.path, local.path);
+          expect((await existingDownloadedPosterArtwork(corruptId))?.path, corrupt.path);
           return (local: local, corrupt: corrupt);
         }))!;
         final oldFiles = manager.store.fileSystem;
@@ -281,9 +301,39 @@ void downloadsPosterNativeCopyCases() {
           final completed = find.descendant(of: tabs, matching: find.text(l10n.downloadsTabCompleted));
           final queue = find.descendant(of: tabs, matching: find.text(l10n.downloads));
           expect(completed.hitTestable(), findsOneWidget);
+          final retainedName = names[ownedRemote]!;
+          expect(work.opened, isNot(contains(retainedName)), reason: 'Archive must not have started its retained remote poster on the queue');
           await t.tap(completed);
+          // Do not advance 100ms animation frames past the production 60ms
+          // local-art grace while its real disk worker is still pending.
+          // Wait each newly mounted actual group lookup before advancing
+          // the next transition frame; missing groups still use their URLs.
+          final settled = Map<Future<File?>, File?>.identity();
+          final lookupBuilders = find.descendant(
+            of: find.byWidgetPredicate(
+              (w) => w is ArtworkDecode && w.paintedWidth == 80,
+              skipOffstage: false,
+            ),
+            matching: find.byWidgetPredicate(
+              (w) => w is FutureBuilder<File?>,
+              skipOffstage: false,
+            ),
+            skipOffstage: false,
+          );
+          for (var step = 0; step < 60 && settled.length < archive.length; step++) {
+            await t.pump(step == 0 ? Duration.zero : const Duration(milliseconds: 8));
+            final builders = t.widgetList<FutureBuilder<File?>>(lookupBuilders).toList();
+            for (final builder in builders) {
+              final future = builder.future;
+              if (future == null || settled.containsKey(future)) continue;
+              settled[future] = await _waitQueueOwnedLookup(t, future, '$tag archive-owned-${settled.length}');
+            }
+          }
+          expect(settled, hasLength(archive.length));
+          expect(settled.values.whereType<File>().map((file) => file.path), unorderedEquals([files.local.path, files.corrupt.path]));
+          expect(settled.values.where((file) => file == null), hasLength(2));
+          expect(work.opened, isNot(contains(retainedName)), reason: 'Actual retained lookup completed before its grace');
           await t.pumpAndSettle();
-          await _awaitArtworkLookups(t);
           await _waitQueueArt(t, () => _queueRawImage(_queuePosterLeaf(shared)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(cold)).evaluate().length == 1 && _queueRawImage(_queuePosterLeaf(localError)).evaluate().length == 1, stage: '$tag archive-decodes', diagnostics: diag);
           await t.pump(const Duration(seconds: 2));
           await t.pump();
