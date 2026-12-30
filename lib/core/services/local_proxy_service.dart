@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart'
+    show debugPrint, kDebugMode, visibleForTesting;
 
 import '../utils/playback_log_redaction.dart';
 
@@ -945,7 +947,7 @@ class LocalProxyService {
     required bool stripIncomingCredentials,
   }) async {
     final contentBytes = await sourceResponse.toList();
-    final allBytes = contentBytes.expand((x) => x).toList();
+    final allBytes = _flattenPlaylistBody(contentBytes);
 
     if (!_isValidM3u8(allBytes)) {
       // _debugPrint("[PROXY] M3U8 Validation Failed for: $originalUrl");
@@ -1002,6 +1004,31 @@ class LocalProxyService {
     clientRequest.response.add(utf8.encode(rewritten));
     await clientRequest.response.close();
     // _debugPrint("[PROXY] M3U8 Rewrite Complete for: $originalUrl");
+  }
+
+  // The native HttpClient delivers Uint8List chunks, including decompressed
+  // data. Keep one independent, exact-sized byte buffer instead of allocating
+  // a growable generic List<int> slot for each byte. Collect the whole stream
+  // first as before: no assumption about a chunk's lifetime across events or
+  // about the response's (possibly compressed) Content-Length. An overridden
+  // client can deliver other List<int> implementations; preserve their original
+  // flattening semantics rather than coercing their values into bytes.
+  List<int> _flattenPlaylistBody(List<List<int>> chunks) {
+    var total = 0;
+    for (final chunk in chunks) {
+      if (chunk is! Uint8List) {
+        return chunks.expand((chunk) => chunk).toList();
+      }
+      total += chunk.length;
+    }
+    final bytes = Uint8List(total);
+    var offset = 0;
+    for (final chunk in chunks) {
+      final end = offset + chunk.length;
+      bytes.setRange(offset, end, chunk);
+      offset = end;
+    }
+    return bytes;
   }
 
   bool _isValidM3u8(List<int> bytes) {

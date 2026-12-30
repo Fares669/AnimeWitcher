@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:animewitcher/core/services/local_proxy_service.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Headers extends Fake implements HttpHeaders {
@@ -34,6 +36,7 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
     this.statusCode, {
     String? location,
     this.body = 'media',
+    this.bodyStream,
     String? type,
   }) {
     if (location != null) headers.set('location', location);
@@ -42,7 +45,9 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
   @override
   final int statusCode;
   final String body;
+  final Stream<List<int>>? bodyStream;
   bool consumed = false;
+  int bodySubscriptions = 0;
   @override
   final _Headers headers = _Headers();
   @override
@@ -53,7 +58,8 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
     bool? cancelOnError,
   }) {
     consumed = true;
-    return Stream.value(utf8.encode(body)).listen(
+    bodySubscriptions++;
+    return (bodyStream ?? Stream<List<int>>.value(utf8.encode(body))).listen(
       onData,
       onError: onError,
       onDone: onDone,
@@ -83,6 +89,7 @@ class _Client extends Fake implements HttpClient {
   final List<_Response> responses;
   final requests = <_Request>[];
   bool closed = false;
+  final closeCompleted = Completer<void>();
   @override
   Duration? connectionTimeout;
   @override
@@ -102,7 +109,10 @@ class _Client extends Fake implements HttpClient {
   }
 
   @override
-  void close({bool force = false}) => closed = true;
+  void close({bool force = false}) {
+    closed = true;
+    if (!closeCompleted.isCompleted) closeCompleted.complete();
+  }
 }
 
 class _Socket extends Fake implements Socket {}
@@ -140,6 +150,147 @@ void main() {
       );
     }, createHttpClient: (_) => upstream);
   }
+
+  Future<({
+    int status,
+    Uint8List body,
+    String? contentType,
+    int contentLength,
+    String? cors,
+  })> fetchPlaylistBytes(_Client upstream) async {
+    return HttpOverrides.runZoned(() async {
+      await service.startServer();
+      final request = await inbound.getUrl(
+        Uri.parse(service.getProxyUrl('https://8.8.8.8/master.m3u8')),
+      );
+      final response = await request.close();
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      // Wait for actual upstream closure, not a guessed event-loop delay.
+      await upstream.closeCompleted.future.timeout(const Duration(seconds: 5));
+      return (
+        status: response.statusCode,
+        body: builder.takeBytes(),
+        contentType: response.headers.contentType?.mimeType,
+        contentLength: response.contentLength,
+        cors: response.headers.value('access-control-allow-origin'),
+      );
+    }, createHttpClient: (_) => upstream);
+  }
+
+  test('typed binary playlist body preserves bytes', () async {
+    final payload = Uint8List(1024 * 1024);
+    for (var index = 0; index < payload.length; index++) {
+      payload[index] = (index * 37 + 11) & 0xff;
+    }
+    const chunkSize = 64 * 1024;
+    final chunks = <List<int>>[
+      for (var start = 0; start < payload.length; start += chunkSize)
+        Uint8List.sublistView(payload, start, start + chunkSize),
+      Uint8List(0),
+    ];
+    final source = _Response(
+      206,
+      type: 'application/vnd.apple.mpegurl',
+      bodyStream: Stream<List<int>>.fromIterable(chunks),
+    )..headers.set('content-length', payload.length);
+    final upstream = _Client([source]);
+    final result = await fetchPlaylistBytes(upstream);
+    // A body mislabeled as a playlist still bypasses text rewriting. Verify
+    // every byte through the real loopback response, not a helper simulation.
+    expect(result.status, 200);
+    expect(result.body.length, payload.length);
+    expect(
+      sha256.convert(result.body).toString(),
+      sha256.convert(payload).toString(),
+    );
+    expect(result.contentType, 'application/vnd.apple.mpegurl');
+    expect(result.cors, 'http://127.0.0.1:${service.port}');
+    expect(source.bodySubscriptions, 1);
+    expect(upstream.closed, isTrue);
+  });
+
+  test('typed split marker and malformed UTF8 have the same playlist rewrite', () async {
+    final payload = Uint8List.fromList([
+      ...utf8.encode('#EXTM3U\r\n#EXTINF:1,مرحبا\n#bad '),
+      0xff,
+      ...utf8.encode('\nsegment.ts\n#EXT-X-ENDLIST\n'),
+    ]);
+    // Split across #EXT and multibyte characters as a real HTTP parser may.
+    final chunks = <List<int>>[
+      for (var index = 0; index < payload.length; index++)
+        Uint8List.sublistView(payload, index, index + 1),
+    ];
+    final source = _Response(
+      206,
+      type: 'application/vnd.apple.mpegurl',
+      bodyStream: Stream<List<int>>.fromIterable(chunks),
+    )..headers.set('content-length', payload.length);
+    final upstream = _Client([source]);
+    final result = await fetchPlaylistBytes(upstream);
+    final segment =
+        '${service.getProxyUrl('https://8.8.8.8/segment.ts')}&_ext=.ts';
+    final expected = utf8.decode(payload, allowMalformed: true).replaceFirst(
+      'segment.ts',
+      segment,
+    );
+    expect(result.status, 200);
+    expect(utf8.decode(result.body), expected);
+    expect(result.contentType, 'application/vnd.apple.mpegurl');
+    expect(result.cors, 'http://127.0.0.1:${service.port}');
+    expect(result.contentLength, anyOf(-1, result.body.length));
+    expect(result.body.length, greaterThan(payload.length));
+    expect(source.bodySubscriptions, 1);
+    expect(upstream.closed, isTrue);
+  });
+
+  for (final kind in ['single', 'empty', 'generic']) {
+    test('playlist body collection preserves $kind chunks', () async {
+      final payload = kind == 'empty'
+          ? Uint8List(0)
+          : Uint8List.fromList([0, 0xff, 37, 0x80]);
+      final chunks = switch (kind) {
+        'single' => <List<int>>[payload],
+        'generic' => <List<int>>[
+          Uint8List.sublistView(payload, 0, 2),
+          List<int>.of(payload.skip(2)),
+        ],
+        _ => <List<int>>[],
+      };
+      final source = _Response(
+        200,
+        type: 'application/vnd.apple.mpegurl',
+        bodyStream: Stream<List<int>>.fromIterable(chunks),
+      );
+      final upstream = _Client([source]);
+      final result = await fetchPlaylistBytes(upstream);
+      expect(result.status, 200);
+      expect(result.body, orderedEquals(payload));
+      expect(source.bodySubscriptions, 1);
+      expect(upstream.closed, isTrue);
+    });
+  }
+
+  test('playlist body stream error publishes no partial body and closes client', () async {
+    Stream<List<int>> broken() async* {
+      yield Uint8List.fromList(utf8.encode('#EXTM3U\nsegment.ts\n'));
+      throw const SocketException('test body error');
+    }
+
+    final source = _Response(
+      200,
+      type: 'application/vnd.apple.mpegurl',
+      bodyStream: broken(),
+    );
+    final upstream = _Client([source]);
+    final result = await fetchPlaylistBytes(upstream);
+    expect(result.status, 502);
+    expect(result.body, isEmpty);
+    expect(source.bodySubscriptions, 1);
+    expect(upstream.closed, isTrue);
+  });
 
   for (final host in ['example.com', 'cdn.example.com', 'not-example.com']) {
     test('mirror cookie scope uses DNS boundaries for $host', () async {

@@ -63,7 +63,7 @@ class ContinueWatchingCard extends ConsumerStatefulWidget {
 }
 
 class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
-  bool _isHovered = false;
+  final _hovered = ValueNotifier<bool>(false);
   int _openingCount = 0;
   bool _showingActions = false;
   ({double width, String? episode, String? backdrop, String poster})?
@@ -85,6 +85,16 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
         prior.episodeServerNumber != history.episodeServerNumber) {
       _labels = null;
     }
+  }
+
+  @override
+  void dispose() {
+    _hovered.dispose();
+    super.dispose();
+  }
+
+  void _setHovered(bool value) {
+    if (mounted) _hovered.value = value;
   }
 
   EpisodeLabel _labelsFor(HistoryItem history) =>
@@ -379,8 +389,8 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
       onKeyboardContextAction: () => unawaited(_openActions(history)),
       borderRadius: BorderRadius.circular(LayoutConstants.radiusLg),
       child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
+        onEnter: (_) => _setHovered(true),
+        onExit: (_) => _setHovered(false),
         child: SizedBox(
           width: widget.width,
           child: ClipRRect(
@@ -398,9 +408,16 @@ class _ContinueWatchingCardState extends ConsumerState<ContinueWatchingCard> {
                 // Dark overlay (full card): 20% at rest, 40% on hover.
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: _HoverTint(
-                      color: Colors.black.withValues(
-                        alpha: _isHovered ? 0.40 : 0.20,
+                    // Only this paint transition follows pointer hover. The
+                    // outer CardsWrapper still owns its scale and focus, but
+                    // captions, progress, and action configuration need not
+                    // rebuild when the pointer enters or leaves.
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _hovered,
+                      builder: (_, hovered, _) => _HoverTint(
+                        color: Colors.black.withValues(
+                          alpha: hovered ? 0.40 : 0.20,
+                        ),
                       ),
                     ),
                   ),

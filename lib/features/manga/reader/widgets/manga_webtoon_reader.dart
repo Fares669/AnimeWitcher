@@ -189,16 +189,18 @@ class _MangaWebtoonReaderState extends State<MangaWebtoonReader>
     _deferredLoadBatchUpdate = null;
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
+    final packed = _settledPages.prefersPackedRestore;
     final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
+      settledHistory: packed ? _settledPages : null,
     );
 
     // A rebuild is already pending. Re-seed the scheduler before attaching
     // the listener, then check the updated tail once instead of once per batch.
-    final admittedBeforeReplay = batches.admittedPageCount;
-    _settledPages.visitAscending(batches.markSettled);
+    final admittedBeforeReplay = batches.initialAdmittedPageCount;
+    if (!packed) _settledPages.visitAscending(batches.markSettled);
     _loadBatches = batches..addListener(_onLoadBatchChanged);
     if (batches.admittedPageCount != admittedBeforeReplay) {
       checkTrailingProximitySoon();

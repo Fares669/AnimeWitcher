@@ -2301,10 +2301,19 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return cached;
   }
 
+  int _debugRecentPosterApplications = 0;
+
+  @visibleForTesting
+  int get debugRecentPosterApplications => _debugRecentPosterApplications;
+
   void _applyPosterFields(
     Map<String, dynamic> hit,
     Map<String, dynamic> fields,
   ) {
+    assert(() {
+      _debugRecentPosterApplications++;
+      return true;
+    }());
     final poster = _map(fields['poster']);
     if (poster.isNotEmpty) {
       hit['poster'] = <String, dynamic>{..._map(hit['poster']), ...poster};
@@ -2367,7 +2376,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   /// and cached per title, and skipped when the hits already carry
   /// `poster.large` — fills cards at full quality. Search/catalog indexes
   /// already include `poster.large`, so they must not call this.
-  Future<void> _fillLargePosters(List<Map<String, dynamic>> hits) async {
+  Future<void> _fillLargePosters(
+    List<Map<String, dynamic>> hits, {
+    required Set<Map<String, dynamic>> retainedRows,
+  }) async {
     final pending = <String, List<Map<String, dynamic>>>{};
     for (final hit in hits) {
       if (_hasLargePoster(hit)) continue;
@@ -2375,10 +2387,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       if (animeId.isEmpty) continue;
       final cached = _cachedPosterFields(animeId);
       if (cached != null) {
-        _applyPosterFields(hit, cached);
+        if (retainedRows.contains(hit)) _applyPosterFields(hit, cached);
         continue;
       }
-      pending.putIfAbsent(animeId, () => <Map<String, dynamic>>[]).add(hit);
+      // Preserve the exact read/cache population even for an ID that
+      // appears only in discarded duplicate episodes. Only its eventual
+      // card mutation can be omitted.
+      final group = pending.putIfAbsent(animeId, () => <Map<String, dynamic>>[]);
+      if (retainedRows.contains(hit)) group.add(hit);
     }
     if (pending.isEmpty) return;
 
@@ -2461,27 +2477,32 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     bool applyEcchiFilter = true,
     bool includeBroadcastAiring = false,
   }) async {
-    final Iterable<Map<String, dynamic>> maps;
+    Map<String, Map<String, dynamic>>? retained;
     if (recent && _useHighQualityPosters) {
       // Enrichment writes fresh poster fields. Don't mutate transport or
       // cached rows that may be reused under another artwork setting.
       final editable = hits.map(_map).where((hit) => hit.isNotEmpty).toList();
-      await _fillLargePosters(editable);
-      maps = editable;
-    } else {
-      maps = hits.map(_readHitMap);
+      final firstByUrl = <String, Map<String, dynamic>>{};
+      for (final hit in editable) {
+        // Hydration changes only poster/cover fields, never route identity
+        // or tags. Remember the exact first row before applying artwork.
+        firstByUrl.putIfAbsent(_makeAnimeUrl(hit), () => hit);
+      }
+      await _fillLargePosters(
+        editable,
+        retainedRows: Set<Map<String, dynamic>>.identity()
+          ..addAll(firstByUrl.values),
+      );
+      retained = firstByUrl;
     }
+    // Sample the live preference after hydration, exactly as before. A first
+    // row filtered by this preference still owns its URL; a later duplicate
+    // must not bypass it.
     final hideEcchi = applyEcchiFilter && hidesEcchiInDiscovery;
-    final seen = <String>{};
     final output = <MultimediaItem>[];
-    for (final hit in maps) {
-      if (hit.isEmpty) continue;
-      final url = _makeAnimeUrl(hit);
-      if (!seen.add(url)) continue;
-      // Keep the first row for each stable URL, even if it is filtered out.
-      // A later incomplete duplicate must not bypass the privacy preference.
+    void append(Map<String, dynamic> hit, String url) {
       final tags = _stringList(hit['tags']);
-      if (hideEcchi && _containsEcchiTag(tags)) continue;
+      if (hideEcchi && _containsEcchiTag(tags)) return;
       output.add(
         _mapHit(
           hit,
@@ -2491,6 +2512,20 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           tags: tags,
         ),
       );
+    }
+    if (retained != null) {
+      for (final entry in retained.entries) {
+        append(entry.value, entry.key);
+      }
+    } else {
+      final seen = <String>{};
+      for (final raw in hits) {
+        final hit = _readHitMap(raw);
+        if (hit.isEmpty) continue;
+        final url = _makeAnimeUrl(hit);
+        if (!seen.add(url)) continue;
+        append(hit, url);
+      }
     }
     return applyEcchiFilter ? output.toList(growable: false) : output;
   }

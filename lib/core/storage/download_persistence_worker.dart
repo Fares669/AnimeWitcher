@@ -182,11 +182,10 @@ List<LogicalDownloadRecordV2> _decodeLogicalRecords(
 }) {
   final records = <LogicalDownloadRecordV2>[];
   for (final raw in box.values) {
-    final record = LogicalDownloadRecordV2.fromJson(raw);
-    if (record != null &&
-        (!capacityOnly || record.completedAtMillis == null)) {
-      records.add(record);
-    }
+    final record = capacityOnly
+        ? LogicalDownloadRecordV2.fromJsonForCapacitySnapshot(raw)
+        : LogicalDownloadRecordV2.fromJson(raw);
+    if (record != null) records.add(record);
   }
   return records;
 }
@@ -227,9 +226,9 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
         // are not needed on the caller's isolate.
         return _decodeLogicalRecords(box);
       case 'hive.capacityRecords':
-        // Still decode every entry in box order, including archived rows:
+        // Still validate every entry in box order, including archived rows:
         // absence/corruption and legacy completion rules must match all().
-        // Drop completed rows before copying the snapshot across isolates.
+        // Omit completed models before allocating or transferring them.
         return _decodeLogicalRecords(box, capacityOnly: true);
       case 'hive.batchTitleVideos':
         // Avoid allocating/copying unrelated inventory on the launcher
@@ -252,16 +251,13 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
         }
         return (records: records, titleFiltered: true);
       case 'hive.admissionRecords':
-        // Preserve the full logical decoder (including legacy fields and
-        // errors), but keep rows that cannot enter the queue on this isolate.
+        // Preserve the logical decoder's validation (including legacy fields
+        // and errors), but do not allocate models that cannot enter the queue.
         final waiting = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
-          final record = LogicalDownloadRecordV2.fromJson(raw);
-          if (record != null &&
-              record.intent == DownloadUserIntent.active &&
-              record.awaitingAdmission) {
-            waiting.add(record);
-          }
+          final record = LogicalDownloadRecordV2
+              .fromJsonForAdmissionSnapshot(raw);
+          if (record != null) waiting.add(record);
         }
         return waiting;
       case 'hive.put':

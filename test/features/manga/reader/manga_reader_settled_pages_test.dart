@@ -126,4 +126,91 @@ void main() {
       }
     },
   );
+
+  test('packed reader bootstrap matches ascending replay and future notifications', () {
+    const stock = bool.fromEnvironment('CYCLE29_PACKED_REPLAY_BASELINE');
+    void check({required int count, required int initial, required int width,
+        required Iterable<int> positions, bool measure = false}) {
+      final history = MangaReaderSettledPages();
+      for (final page in positions) history.add(page);
+      final expected = MangaReaderLoadBatchController(pageCount: count, initialPage: initial, batchSize: width);
+      final initialCount = expected.admittedPageCount;
+      history.visitAscending(expected.markSettled);
+      final trace = <(int, int)>[];
+      late final MangaReaderLoadBatchController actual;
+      MangaReaderSettledPages.debugOnReplay = (callbacks, copiedBytes) => trace.add((callbacks, copiedBytes));
+      try {
+        if (stock) {
+          actual = MangaReaderLoadBatchController(pageCount: count, initialPage: initial, batchSize: width);
+          history.visitAscending(actual.markSettled);
+        } else {
+          actual = Function.apply(MangaReaderLoadBatchController.new, const [], {
+            #pageCount: count,
+            #initialPage: initial,
+            #batchSize: width,
+            #settledHistory: history,
+          }) as MangaReaderLoadBatchController;
+        }
+      } finally {
+        MangaReaderSettledPages.debugOnReplay = null;
+      }
+      try {
+        expect(actual.admittedPageCount, expected.admittedPageCount);
+        expect(actual.unlockedPages.toList(), expected.unlockedPages.toList());
+        if (!stock) expect((actual as dynamic).initialAdmittedPageCount, initialCount);
+        for (var i = -1; i <= count; i++) {
+          expect(actual.canLoad(i), expected.canLoad(i), reason: 'page $i of $count');
+        }
+        if (measure) {
+          expect(trace, stock ? [(4096, 0)] : [(0, 512)]);
+          // ignore: avoid_print
+          print('CYCLE29_SCHEDULER_REPLAY history=4096 replay=$trace admitted=${actual.admittedPageCount}');
+        }
+        var expectedUpdates = 0;
+        var actualUpdates = 0;
+        expected.addListener(() => expectedUpdates++);
+        actual.addListener(() => actualUpdates++);
+        for (var i = 0; i < count; i++) {
+          if (!history.contains(i)) {
+            history.add(i);
+            break;
+          }
+        }
+        final later = [
+          -1, count, count + 9,
+          for (var i = count - 1; i >= 0; i--) i,
+          if (count > 0) 0,
+        ];
+        for (final page in later) {
+          final before = expectedUpdates;
+          expected.markSettled(page);
+          actual.markSettled(page);
+          expect(actualUpdates, expectedUpdates);
+          expect(actual.admittedPageCount, expected.admittedPageCount);
+          if (expectedUpdates != before) {
+            expect(actual.unlockedPages.toList(), expected.unlockedPages.toList());
+          }
+        }
+        expect(actual.unlockedPages.toList(), expected.unlockedPages.toList());
+        expect(actual.admittedPageCount, count);
+      } finally {
+        expected.dispose();
+        actual.dispose();
+      }
+    }
+    final dense = [for (var i = 0; i < 4096; i++) i];
+    check(count: 4200, initial: 2048, width: 6, positions: dense, measure: true);
+    check(count: 53, initial: 999, width: 20, positions: dense);
+    check(count: 5000, initial: 0, width: 20, positions: dense);
+    final rng = Random(29);
+    final sparse = [-1, 0, 7, 8, 64, 391, 1200, 49, 49,
+      for (var i = 0; i < 180; i++) rng.nextInt(650)];
+    for (final count in [0, 1, 7, 65, 321, 600]) {
+      for (final initial in [-3, count ~/ 2, count + 9]) {
+        for (final width in [0, 6, 20, 25]) {
+          check(count: count, initial: initial, width: width, positions: sparse);
+        }
+      }
+    }
+  });
 }
