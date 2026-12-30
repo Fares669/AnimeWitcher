@@ -3366,6 +3366,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
+  @visibleForTesting
+  static int get debugMangaGenreNormalizations =>
+      _MangaCatalogFilter._debugGenreNormalizations;
+
   /// Whether one raw manga record passes [filters]: any chosen status, type
   /// and year, and every chosen genre, as the anime filters combine them.
   @visibleForTesting
@@ -7454,8 +7458,13 @@ class _MangaCatalog {
     if (previous != null && previous.filter.sameAs(filter)) {
       return previous.hits;
     }
+    // Scope the bounded memo to this one catalogue projection. The prepared
+    // view and raw catalog never retain the derived label lists.
+    final genreMemo = filter._genres.isEmpty ? null : <String, List<String>>{};
     final hits = AnimeWitcherNativeProvider.sortMangaHits(
-      _hits.where(filter.matches).toList(growable: false),
+      _hits
+          .where((hit) => filter.matches(hit, genreMemo: genreMemo))
+          .toList(growable: false),
       filter.sort,
     );
     // Keep just the last view with its raw catalog, never a cache per filter.
@@ -7489,19 +7498,47 @@ class _MangaCatalogFilter {
   static final _joinedGenres = RegExp(r'[,،|/]');
   static String _genreKey(String value) => _looseArabic(value).toLowerCase();
 
-  static Iterable<String> _genreKeys(Object? raw) sync* {
+  static const _maxGenreMemoEntries = 128;
+  static const _maxGenreMemoLabelLength = 256;
+  static int _debugGenreNormalizations = 0;
+
+  static Iterable<String> _normalizedGenreLabel(String label) sync* {
+    assert(() {
+      _debugGenreNormalizations++;
+      return true;
+    }());
+    if (_joinedGenres.hasMatch(label)) {
+      for (final part in mangaGenreLabels([label])) {
+        yield _genreKey(part);
+      }
+    } else {
+      yield _genreKey(label);
+    }
+  }
+
+  static Iterable<String> _genreKeys(
+    Object? raw,
+    Map<String, List<String>>? memo,
+  ) sync* {
     final labels = switch (raw) {
       List<Object?> list => list,
       _ => const <Object?>[],
     };
     for (final rawLabel in labels) {
+      // Preserve every source conversion, including malformed/non-string
+      // values. Only the pure normalization of its resulting text is reused.
       final label = '$rawLabel';
-      if (_joinedGenres.hasMatch(label)) {
-        for (final part in mangaGenreLabels([label])) {
-          yield _genreKey(part);
-        }
+      final cached = memo?[label];
+      if (cached != null) {
+        yield* cached;
+      } else if (memo != null &&
+          memo.length < _maxGenreMemoEntries &&
+          label.length <= _maxGenreMemoLabelLength) {
+        final keys = _normalizedGenreLabel(label).toList(growable: false);
+        memo[label] = keys;
+        yield* keys;
       } else {
-        yield _genreKey(label);
+        yield* _normalizedGenreLabel(label);
       }
     }
   }
@@ -7516,7 +7553,10 @@ class _MangaCatalogFilter {
   static bool _accepts(Set<String> wanted, Object? value) =>
       wanted.isEmpty || wanted.contains(_looseArabic('${value ?? ''}'));
 
-  bool matches(Map<String, Object?> hit) {
+  bool matches(
+    Map<String, Object?> hit, {
+    Map<String, List<String>>? genreMemo,
+  }) {
     final rawDetails = hit['details'];
     final details = switch (rawDetails) {
       Map<String, Object?> value => value,
@@ -7529,7 +7569,7 @@ class _MangaCatalogFilter {
       return false;
     }
     if (_genres.isEmpty) return true;
-    final genreKeys = _genreKeys(hit['tags']);
+    final genreKeys = _genreKeys(hit['tags'], genreMemo);
     final wanted = _singleGenre;
     if (wanted != null) {
       // The common one-genre case does not need a Set.

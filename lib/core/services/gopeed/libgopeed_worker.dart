@@ -210,9 +210,12 @@ final class LibgopeedWorker implements GopeedTransport {
         }
       case 'taskEvent':
         if (_taskEvents.isClosed) return;
-        final event = GopeedTaskEvent.tryFromJson(
-          (response[1] as Map<Object?, Object?>).cast<String, dynamic>(),
-        );
+        final payload = response[1];
+        final event = payload is GopeedTaskEvent
+            ? payload
+            : GopeedTaskEvent.tryFromJson(
+                (payload as Map<Object?, Object?>).cast<String, dynamic>(),
+              );
         if (event != null) {
           _taskEvents.add(event);
         }
@@ -287,10 +290,22 @@ final class LibgopeedWorker implements GopeedTransport {
       try {
         final decoded = jsonDecode(payload.cast<Utf8>().toDartString());
         if (decoded is Map) {
-          mainSendPort.send(<Object?>[
-            'taskEvent',
-            decoded.cast<String, dynamic>(),
-          ]);
+          final fields = decoded.cast<String, dynamic>();
+          // Isolate.spawn shares the code with the receiving isolate. Send
+          // the fixed scalar event instead of copying the whole JSON map
+          // and projecting it again on the UI isolate.
+          final GopeedTaskEvent? event;
+          try {
+            event = GopeedTaskEvent.tryFromJson(fields);
+          } catch (_) {
+            // Retain the original receiver-side exception behavior for a
+            // malformed map, without penalizing valid progress events.
+            mainSendPort.send(<Object?>['taskEvent', fields]);
+            return;
+          }
+          if (event != null) {
+            mainSendPort.send(<Object?>['taskEvent', event]);
+          }
         }
       } catch (_) {
         // Ignore malformed event payloads rather than crashing the isolate.

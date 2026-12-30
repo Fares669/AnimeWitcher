@@ -56,22 +56,14 @@ class PlayerBottomSheets {
             }),
           );
         }
-        return StatefulBuilder(
-          builder: (context, setState) {
+        // The shell depends on inherited theme and viewport, not the
+        // current rate. Rebuild only the controls that display or edit it.
+        return Builder(
+          builder: (context) {
             bool active() => context.mounted && rateRoute?.isCurrent == true;
 
-            void setSpeed(double value) {
-              if (!active() || !value.isFinite) return;
-              final bounded = value.clamp(minSpeed, sliderMax).toDouble();
-              // Canonicalize tenth-step drift, but don't round off a decoder's exact cap.
-              final clean = (bounded * 100).round() / 100;
-              final next = (bounded - clean).abs() < 1e-10 ? clean : bounded;
-              if ((next - selectedSpeed).abs() < 0.00001) return;
-              setState(() => selectedSpeed = next);
-              onSpeedSelected(next);
-            }
-
-            final displayedSpeed = _formatSpeed(selectedSpeed);
+            final outerTheme = Theme.of(context);
+            final primary = outerTheme.colorScheme.primary;
             final size = MediaQuery.sizeOf(context);
             final isCompact = size.shortestSide < 600;
             final compactWidth = (size.width - 32)
@@ -90,16 +82,16 @@ class PlayerBottomSheets {
               radius: isCompact ? 14 : 20,
               size: Size(maxWidth, availableHeight),
               body: Theme(
-                data: Theme.of(context).copyWith(
+                data: outerTheme.copyWith(
                   brightness: Brightness.dark,
                   colorScheme: ColorScheme.dark(
-                    primary: Theme.of(context).colorScheme.primary,
+                    primary: primary,
                     surface: HotstarPlayerStyle.background,
                     onSurface: HotstarPlayerStyle.primaryText,
                   ),
                   chipTheme: ChipThemeData(
                     backgroundColor: Colors.white.withValues(alpha: 0.06),
-                    selectedColor: Theme.of(context).colorScheme.primary
+                    selectedColor: primary
                         .withValues(alpha: 0.22),
                     disabledColor: Colors.white.withValues(alpha: 0.04),
                     labelStyle: const TextStyle(
@@ -181,96 +173,107 @@ class PlayerBottomSheets {
                       ),
                       Flexible(
                         child: SingleChildScrollView(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SizedBox(height: isCompact ? 10 : 20),
-                              ExcludeSemantics(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text(
-                                    displayedSpeed,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: TextStyle(
-                                      color: HotstarPlayerStyle.primaryText,
-                                      fontSize: isCompact ? 23 : 28,
-                                      fontWeight: FontWeight.w500,
+                          child: StatefulBuilder(
+                            builder: (rateContext, setState) {
+                              void setSpeed(double value) {
+                                if (!rateContext.mounted || !active() || !value.isFinite) {
+                                  return;
+                                }
+                                final bounded = value.clamp(minSpeed, sliderMax).toDouble();
+                                // Canonicalize tenth-step drift, but don't round off a decoder's exact cap.
+                                final clean = (bounded * 100).round() / 100;
+                                final next = (bounded - clean).abs() < 1e-10 ? clean : bounded;
+                                if ((next - selectedSpeed).abs() < 0.00001) return;
+                                setState(() => selectedSpeed = next);
+                                onSpeedSelected(next);
+                              }
+
+                              final displayedSpeed = _formatSpeed(selectedSpeed);
+
+                              return Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(height: isCompact ? 10 : 20),
+                                  ExcludeSemantics(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Text(
+                                        displayedSpeed,
+                                        maxLines: 1,
+                                        softWrap: false,
+                                        style: TextStyle(
+                                          color: HotstarPlayerStyle.primaryText,
+                                          fontSize: isCompact ? 23 : 28,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ),
-                              SizedBox(height: isCompact ? 14 : 24),
-                              _speedRail(
-                                compact: isCompact,
-                                decrease: selectedSpeed <= minSpeed + 0.00001
-                                    ? null
-                                    : () => setSpeed(selectedSpeed - 0.1),
-                                increase: selectedSpeed >= sliderMax - 0.00001
-                                    ? null
-                                    : () => setSpeed(selectedSpeed + 0.1),
-                                sliderLabel: l10n.playbackSpeed,
-                                sliderValue: displayedSpeed,
-                                slider: SliderTheme(
-                                  data: SliderThemeData(
-                                    trackHeight: isCompact ? 10 : 18,
-                                    activeTrackColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary,
-                                    inactiveTrackColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary
-                                        .withValues(alpha: 0.20),
-                                    thumbColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary,
-                                    overlayColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary
-                                        .withValues(alpha: 0.12),
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 4,
+                                  SizedBox(height: isCompact ? 14 : 24),
+                                  _speedRail(
+                                    compact: isCompact,
+                                    decrease: selectedSpeed <= minSpeed + 0.00001
+                                        ? null
+                                        : () => setSpeed(selectedSpeed - 0.1),
+                                    increase: selectedSpeed >= sliderMax - 0.00001
+                                        ? null
+                                        : () => setSpeed(selectedSpeed + 0.1),
+                                    sliderLabel: l10n.playbackSpeed,
+                                    sliderValue: displayedSpeed,
+                                    slider: SliderTheme(
+                                      data: SliderThemeData(
+                                        trackHeight: isCompact ? 10 : 18,
+                                        activeTrackColor: primary,
+                                        inactiveTrackColor: primary
+                                            .withValues(alpha: 0.20),
+                                        thumbColor: primary,
+                                        overlayColor: primary
+                                            .withValues(alpha: 0.12),
+                                        thumbShape: const RoundSliderThumbShape(
+                                          enabledThumbRadius: 4,
+                                        ),
+                                        trackShape:
+                                            const RoundedRectSliderTrackShape(),
+                                      ),
+                                      child: CustomSlider(
+                                        value: selectedSpeed,
+                                        min: minSpeed,
+                                        max: sliderMax,
+                                        step: 0.05,
+                                        divisions: sliderDivisions > 0
+                                            ? sliderDivisions
+                                            : null,
+                                        // Pure visual indicator on TV — the −/+
+                                        // buttons adjust it. Keeping it out of focus
+                                        // traversal means D-pad Up/Down isn't trapped
+                                        // and moves between the buttons and presets.
+                                        focusable: false,
+                                        semanticFormatterCallback:
+                                            playbackSpeedLabel,
+                                        onChanged: setSpeed,
+                                      ),
                                     ),
-                                    trackShape:
-                                        const RoundedRectSliderTrackShape(),
                                   ),
-                                  child: CustomSlider(
-                                    value: selectedSpeed,
-                                    min: minSpeed,
-                                    max: sliderMax,
-                                    step: 0.05,
-                                    divisions: sliderDivisions > 0
-                                        ? sliderDivisions
-                                        : null,
-                                    // Pure visual indicator on TV — the −/+
-                                    // buttons adjust it. Keeping it out of focus
-                                    // traversal means D-pad Up/Down isn't trapped
-                                    // and moves between the buttons and presets.
-                                    focusable: false,
-                                    semanticFormatterCallback:
-                                        playbackSpeedLabel,
-                                    onChanged: setSpeed,
+                                  SizedBox(height: isCompact ? 14 : 24),
+                                  Wrap(
+                                    alignment: WrapAlignment.center,
+                                    spacing: isCompact ? 7 : 10,
+                                    runSpacing: isCompact ? 7 : 10,
+                                    children: speeds.map((speed) {
+                                      final isSelected =
+                                          selectedSpeed.toStringAsFixed(2) ==
+                                          speed.toStringAsFixed(2);
+                                      return _SpeedPresetChip(
+                                        speed: speed,
+                                        isSelected: isSelected,
+                                        isCompact: isCompact,
+                                        onTap: () => setSpeed(speed),
+                                      );
+                                    }).toList(),
                                   ),
-                                ),
-                              ),
-                              SizedBox(height: isCompact ? 14 : 24),
-                              Wrap(
-                                alignment: WrapAlignment.center,
-                                spacing: isCompact ? 7 : 10,
-                                runSpacing: isCompact ? 7 : 10,
-                                children: speeds.map((speed) {
-                                  final isSelected =
-                                      selectedSpeed.toStringAsFixed(2) ==
-                                      speed.toStringAsFixed(2);
-                                  return _SpeedPresetChip(
-                                    speed: speed,
-                                    isSelected: isSelected,
-                                    isCompact: isCompact,
-                                    onTap: () => setSpeed(speed),
-                                  );
-                                }).toList(),
-                              ),
-                            ],
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ),

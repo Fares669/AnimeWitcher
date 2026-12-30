@@ -5924,13 +5924,23 @@ class AnimeWitcherAccountService {
             ? null
             : AnimeWitcherSyncIds.episodeUrl(animeId, episodeId));
     Map<String, dynamic>? previousLocal;
-    for (final raw in _storage.getContinueWatching()) {
-      final localAnimeId = AnimeWitcherSyncIds.animeIdFromUrl(
-        (raw['url'] ?? '').toString(),
-      );
-      if (localAnimeId == animeId) {
-        previousLocal = raw;
-        break;
+    final projected = _storage.runtimeType == StorageService
+        ? _storage.tryReadContinueWatchingImportRow(
+            animeId,
+            animeIdFromUrl: AnimeWitcherSyncIds.animeIdFromUrl,
+          )
+        : null;
+    if (projected != null) {
+      previousLocal = projected.row;
+    } else {
+      for (final raw in _storage.getContinueWatching()) {
+        final localAnimeId = AnimeWitcherSyncIds.animeIdFromUrl(
+          (raw['url'] ?? '').toString(),
+        );
+        if (localAnimeId == animeId) {
+          previousLocal = raw;
+          break;
+        }
       }
     }
     final sameEpisode =

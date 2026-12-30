@@ -331,6 +331,44 @@ jobs:
           }
           run_probe candidate 0,30,4,4,4
           run_probe fallback 30,30,4,0,0 --dart-define=AW_CARD_VERIFY_FAIL_WORKER=true
+      - name: Verify bounded Cycle 24 performance fixtures
+        id: cycle24_gate
+        if: contains(github.event.head_commit.message, '[cycle24-gate]')
+        timeout-minutes: 18
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/animewitcher_resume_import_point_test.dart test/core/account/animewitcher_resume_unchanged_import_test.dart test/core/services/download_v2/episode_history_cloud_roundtrip_review_test.dart test/core/account/animewitcher_recent_history_import_test.dart test/core/storage/history_snapshot_retention_test.dart test/core/storage/history_item_lookup_test.dart test/core/storage/history_alias_write_scan_test.dart test/core/storage/history_sequential_projection_test.dart test/core/storage/watch_history_hive_key_traversal_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_manga_genre_projection_test.dart test/core/extensions/providers/animewitcher_manga_catalog_request_test.dart test/core/extensions/providers/animewitcher_manga_catalog_cold_dedupe_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/comments/presentation/my_activity_row_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/comments/presentation/animewitcher_reviews_screen_test.dart test/features/comments/presentation/animewitcher_discussion_report_flow_test.dart test/features/comments/presentation/animewitcher_profile_navigation_test.dart test/features/comments/presentation/animewitcher_replies_screen_test.dart test/core/utils/localized_relative_time_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/search/presentation/discovery/phone_suggestion_native_copy_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/search/presentation/discovery/search_phone_footer_readability_test.dart test/features/search/presentation/discovery/search_phone_title_readability_test.dart test/features/search/presentation/discovery/media_suggestion_recovery_test.dart test/features/search/presentation/search_suggestion_cancellation_test.dart test/features/search/presentation/search_suggestion_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player/playback_speed_dialog_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/gopeed/libgopeed_worker_event_projection_test.dart test/core/services/gopeed/gopeed_client_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Verify actual Cycle 24 Gopeed receiver message types
+        id: cycle24_worker_witness
+        if: contains(github.event.head_commit.message, '[cycle24-gate]')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          source_file=lib/core/services/gopeed/libgopeed_worker.dart
+          cp "$source_file" "$RUNNER_TEMP/c24-worker-original.dart"
+          trap 'cp "$RUNNER_TEMP/c24-worker-original.dart" "$source_file"' EXIT
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/gopeed/libgopeed_worker.dart')
+          s=p.read_text()
+          a="        final payload = response[1];\n"
+          assert s.count(a)==1
+          s=s.replace(a,a+"        print(payload is GopeedTaskEvent ? 'CARD24_TYPED' : 'CARD24_MAP');\n")
+          p.write_text(s)
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/gopeed/libgopeed_worker_event_projection_test.dart --reporter expanded | tee "$RUNNER_TEMP/card24-candidate.log"
+          maps=$(grep -c '^CARD24_MAP$' "$RUNNER_TEMP/card24-candidate.log" || true)
+          typed=$(grep -c '^CARD24_TYPED$' "$RUNNER_TEMP/card24-candidate.log" || true)
+          echo "CARD24_EVENT_COUNTS candidate $maps,$typed"
+          test "$maps,$typed" = "1,128"
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -342,7 +380,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -363,14 +401,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' && steps.cycle24_gate.outcome != 'failure' && steps.cycle24_gate.outcome != 'cancelled' && steps.cycle24_worker_witness.outcome != 'failure' && steps.cycle24_worker_witness.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -1876,3 +1914,134 @@ jobs:
           actual=$(IFS=,; echo "${counts[*]}")
           echo "CARD23_COUNTS stock $actual"
           test "$actual" = "30,30,0,0,0"
+
+  cycle24-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle24-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 23c000e5f6adef7e5bdefef09038aeecdf07334e
+          persist-credentials: false
+      - name: Copy paired Cycle 24 fixtures and instrument original code
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/account/animewitcher_resume_import_point_test.dart test/core/extensions/providers/animewitcher_manga_genre_projection_test.dart test/features/comments/presentation/my_activity_row_work_test.dart test/features/search/presentation/discovery/phone_suggestion_native_copy_test.dart test/features/player/playback_speed_dialog_test.dart test/core/services/gopeed/libgopeed_worker_event_projection_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p=Path('lib/core/storage/storage_service.dart')
+          s=p.read_text()
+          a="  List<Map<String, dynamic>> getContinueWatching() {"
+          assert s.count(a)==1
+          s=s.replace(a,'''  @visibleForTesting
+            void Function()? debugContinueWatchingRowCopy;
+
+            @visibleForTesting
+            void Function()? debugContinueWatchingScan;
+
+            @visibleForTesting
+            void Function(int)? debugContinueWatchingSort;
+
+            Map<String, dynamic> _copyContinueWatchingRow(Map<dynamic, dynamic> raw) {
+              final copy = Map<String, dynamic>.unmodifiable(raw);
+              assert(() {
+                debugContinueWatchingRowCopy?.call();
+                return true;
+              }());
+              return copy;
+            }
+
+            ({Map<String, dynamic>? row})? tryReadContinueWatchingImportRow(
+              String animeId, {
+              required String? Function(String) animeIdFromUrl,
+            }) => null;
+
+          '''+a)
+          start=s.index(a)
+          end=s.index('    final snapshot = ContinueWatchingStorageSnapshot._(items);',start)
+          part=s[start:end]
+          pairs=[
+              ("if (raw is Map) items.add(Map<String, dynamic>.unmodifiable(raw));",
+               "if (raw is Map) items.add(_copyContinueWatchingRow(raw));"),
+              ("for (final row in _historyRows(_continueWatchingBox)) {",
+               "for (final row in _historyRows(_continueWatchingBox)) {\n      assert(() { debugContinueWatchingScan?.call(); return true; }());"),
+              ("    items.sort(", "    assert(() { debugContinueWatchingSort?.call(items.length); return true; }());\n    items.sort("),
+          ]
+          for a,b in pairs:
+              assert part.count(a)==1,a
+              part=part.replace(a,b)
+          p.write_text(s[:start]+part+s[end:])
+          p=Path('lib/core/extensions/providers/animewitcher_native_provider.dart')
+          s=p.read_text()
+          a="  /// Whether one raw manga record passes [filters]:"
+          assert s.count(a)==1
+          s=s.replace(a,'''  @visibleForTesting
+            static int get debugMangaGenreNormalizations =>
+                _MangaCatalogFilter._debugGenreNormalizations;
+
+          '''+a)
+          a="  static Iterable<String> _genreKeys(Object? raw) sync* {"
+          assert s.count(a)==1
+          s=s.replace(a,"  static int _debugGenreNormalizations = 0;\n\n"+a)
+          start=s.index(a)
+          end=s.index("  bool sameAs(_MangaCatalogFilter other)",start)
+          part=s[start:end]
+          a="      final label = '$rawLabel';"
+          assert part.count(a)==1
+          part=part.replace(a,a+"\n      assert(() { _debugGenreNormalizations++; return true; }());")
+          p.write_text(s[:start]+part+s[end:])
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original resume import row copies and sorts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=RESUME_IMPORT_POINT_STOCK=true test/core/account/animewitcher_resume_import_point_test.dart --reporter expanded
+      - name: Measure original manga genre normalization
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_MANGA_GENRE_PROJECTION_STOCK=true test/core/extensions/providers/animewitcher_manga_genre_projection_test.dart --reporter expanded
+      - name: Measure original mounted own activity card work
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=MY_ACTIVITY_ROW_BASELINE=true test/features/comments/presentation/my_activity_row_work_test.dart --reporter expanded
+      - name: Measure original phone suggestion artwork copies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_SUGGESTION_DISK_COPY=true test/features/search/presentation/discovery/phone_suggestion_native_copy_test.dart --reporter expanded
+      - name: Measure original speed dialog shell configurations
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CYCLE24_SPEED_SHELL_BASELINE=true test/features/player/playback_speed_dialog_test.dart --reporter expanded
+      - name: Measure original Gopeed receiver map messages
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/gopeed/libgopeed_worker.dart')
+          s=p.read_text()
+          a="      case 'taskEvent':\n        if (_taskEvents.isClosed) return;\n"
+          assert s.count(a)==1
+          s=s.replace(a,a+"        print('CARD24_MAP');\n")
+          p.write_text(s)
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/gopeed/libgopeed_worker_event_projection_test.dart --reporter expanded | tee "$RUNNER_TEMP/card24-stock.log"
+          maps=$(grep -c '^CARD24_MAP$' "$RUNNER_TEMP/card24-stock.log" || true)
+          typed=$(grep -c '^CARD24_TYPED$' "$RUNNER_TEMP/card24-stock.log" || true)
+          echo "CARD24_EVENT_COUNTS stock $maps,$typed"
+          test "$maps,$typed" = "149,0"

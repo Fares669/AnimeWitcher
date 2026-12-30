@@ -315,6 +315,7 @@ class _PhoneSuggestionRow extends StatelessWidget {
                   malId: item.artworkLookupMalId,
                   title: item.artworkLookupTitle,
                   memCacheWidth: 108,
+                  quietNativeDisk: true,
                   placeholder: (_) => PosterPlate(seed: item.title),
                   errorWidget: (_) => PosterPlate(seed: item.title),
                 ),

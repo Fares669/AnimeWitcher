@@ -14,6 +14,7 @@ import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_models.dart';
 import '../../../core/account/animewitcher_comment_models.dart';
 import '../../../core/account/firestore_rest_client.dart';
+import '../../../core/utils/relative_time.dart';
 import 'widgets/animewitcher_account_activity_card.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/animewitcher_own_comment_menu.dart';
@@ -451,27 +452,18 @@ class _AnimeWitcherMyCommentsScreenState
             return const CommentListSkeleton.footer(mine: true);
           }
           final comment = _pager.items[index];
-          return _buildCommentCard(
-            comment,
+          return _OwnActivityRow(
+            key: ValueKey(comment.path),
+            comment: comment,
+            isReviews: _isReviews,
             busy: _busyComments.contains(comment.path),
+            pager: _pager,
+            onAction: _handleAction,
           );
         },
       ),
     );
   }
-
-  Widget _buildCommentCard(AnimeWitcherComment comment, {required bool busy}) =>
-      AnimeWitcherAccountActivityCard(
-        key: ValueKey(comment.path),
-        comment: comment,
-        isReviews: _isReviews,
-        busy: busy,
-        menu: buildAnimeWitcherOwnCommentMenu(
-          context,
-          repliesClosed: comment.repliesClosed,
-          onSelected: (action) => _handleAction(comment, action),
-        ),
-      );
 
   String _errorText(Object error) {
     if (error is AnimeWitcherAccountException) {
@@ -522,6 +514,88 @@ class _AnimeWitcherMyCommentsScreenState
       english: 'Something went wrong. Try again.',
       arabic: 'حدث خطأ. حاول مرة أخرى.',
     );
+  }
+}
+
+/// A sliver update still reconciles its viewport when the footer or another
+/// row changes. Retain just this mounted row's unchanged card configuration
+/// rather than rebuilding its whole interactive activity subtree. No cache of
+/// offscreen/account data is kept outside the existing list elements.
+class _OwnActivityRow extends StatefulWidget {
+  const _OwnActivityRow({
+    super.key,
+    required this.comment,
+    required this.isReviews,
+    required this.busy,
+    required this.pager,
+    required this.onAction,
+  });
+
+  final AnimeWitcherComment comment;
+  final bool isReviews;
+  final bool busy;
+  final CommentPager pager;
+  final Future<void> Function(
+    AnimeWitcherComment,
+    AnimeWitcherOwnCommentMenuAction,
+  ) onAction;
+
+  @override
+  State<_OwnActivityRow> createState() => _OwnActivityRowState();
+}
+
+class _OwnActivityRowState extends State<_OwnActivityRow> {
+  AnimeWitcherAccountActivityCard? _card;
+  Object? _timeBucket;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The menu is configured with localized copy here; the actual card
+    // continues to react to all of its own inherited dependencies too.
+    _card = null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _OwnActivityRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.pager, widget.pager) ||
+        oldWidget.onAction != widget.onAction) {
+      _card = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final comment = widget.comment;
+    // Only stock, final-field models are safe to reuse by identity. Keep
+    // virtual/custom comment reads and builds on their existing eager path.
+    final immutable = comment.runtimeType == AnimeWitcherComment;
+    final timeBucket = immutable ? relativeTimeBucket(comment.date) : null;
+    final cached = _card;
+    if (immutable &&
+        cached != null &&
+        identical(cached.comment, comment) &&
+        cached.busy == widget.busy &&
+        cached.isReviews == widget.isReviews &&
+        _timeBucket == timeBucket) {
+      return cached;
+    }
+
+    final onAction = widget.onAction;
+    final card = AnimeWitcherAccountActivityCard(
+      comment: comment,
+      isReviews: widget.isReviews,
+      busy: widget.busy,
+      menu: buildAnimeWitcherOwnCommentMenu(
+        context,
+        repliesClosed: comment.repliesClosed,
+        onSelected: (action) => onAction(comment, action),
+      ),
+    );
+    _card = immutable ? card : null;
+    _timeBucket = timeBucket;
+    return card;
   }
 }
 

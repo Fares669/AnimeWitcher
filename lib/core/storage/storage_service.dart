@@ -352,7 +352,7 @@ class StorageService {
   // The raw Hive row is read synchronously and is never edited in place.
   // Restrict the fast probe to ordinary Dart map literals (eager Hive/app
   // rows). Other map implementations or legacy shapes keep copy-first.
-  static final _plainLibraryMutationRowTypes = <Type>{
+  static final _plainStorageMapTypes = <Type>{
     <dynamic, dynamic>{}.runtimeType,
     <String, dynamic>{}.runtimeType,
     <String, Object?>{}.runtimeType,
@@ -361,7 +361,7 @@ class StorageService {
   };
 
   String? _probePlainLibraryMutationUrl(Map<dynamic, dynamic> raw) {
-    if (!_plainLibraryMutationRowTypes.contains(raw.runtimeType)) return null;
+    if (!_plainStorageMapTypes.contains(raw.runtimeType)) return null;
     // Inspect all keys before skipping a copy. Unusual keys or absent/wrong
     // URL fall through to the exact original decoder/error ordering.
     Object? source;
@@ -1587,6 +1587,7 @@ class StorageService {
       'continue_watching_storage_v1_migrated';
   ContinueWatchingStorageSnapshot? _cachedContinueWatching;
   bool _continueWatchingCacheDirty = true;
+  bool _continueWatchingImportProbed = false;
   int _continueWatchingWritesInFlight = 0;
 
   void _invalidateHistorySnapshot() {
@@ -1597,6 +1598,7 @@ class StorageService {
   void _invalidateContinueWatchingSnapshot() {
     _continueWatchingCacheDirty = true;
     _cachedContinueWatching = null;
+    _continueWatchingImportProbed = false;
   }
 
   /// Detached raw maps still owned by storage (not external callers or
@@ -1978,15 +1980,103 @@ class StorageService {
     }
   }
 
+  @visibleForTesting
+  void Function()? debugContinueWatchingRowCopy;
+
+  @visibleForTesting
+  void Function()? debugContinueWatchingScan;
+
+  @visibleForTesting
+  void Function(int)? debugContinueWatchingSort;
+
+  Map<String, dynamic> _copyContinueWatchingRow(Map<dynamic, dynamic> raw) {
+    final copy = Map<String, dynamic>.unmodifiable(raw);
+    assert(() {
+      debugContinueWatchingRowCopy?.call();
+      return true;
+    }());
+    return copy;
+  }
+
+  /// When a remote import needs one prior episode, a dirty large resume
+  /// list need not be copied and sorted in full. The first matching row in
+  /// the full descending timestamp sort is its unique highest timestamp
+  /// match. Return null (fallback, not absence) for ambiguous ties or data
+  /// requiring the original snapshot's validation/error ordering.
+  /// [animeIdFromUrl] is the caller's pure, synchronous native ID decoder.
+  ({Map<String, dynamic>? row})? tryReadContinueWatchingImportRow(
+    String animeId, {
+    required String? Function(String) animeIdFromUrl,
+  }) {
+    if (runtimeType != StorageService ||
+        !_continueWatchingCacheDirty ||
+        _continueWatchingImportProbed ||
+        _continueWatchingWritesInFlight != 0 ||
+        _continueWatchingBox.length < 240) {
+      return null;
+    }
+    try {
+      Map<dynamic, dynamic>? winner;
+      var winnerTimestamp = 0;
+      var tied = false;
+      for (final entry in _historyRows(_continueWatchingBox)) {
+        assert(() {
+          debugContinueWatchingScan?.call();
+          return true;
+        }());
+        final raw = entry.value;
+        if (raw is! Map) continue;
+        if (!_plainStorageMapTypes.contains(raw.runtimeType) ||
+            (raw is! Map<String, dynamic> &&
+                raw.keys.any((key) => key is! String))) {
+          return null;
+        }
+        final timestamp = raw['timestamp'];
+        final url = raw['url'];
+        if (timestamp is! int? || url is! String?) return null;
+        final rank = timestamp ?? 0;
+        // A strictly older row cannot precede the already found match.
+        // Still check every row's map keys and timestamp as the old sort did.
+        if (winner != null && rank < winnerTimestamp) continue;
+        if (animeIdFromUrl(url ?? '') != animeId) continue;
+        if (winner == null || rank > winnerTimestamp) {
+          winner = raw;
+          winnerTimestamp = rank;
+          tied = false;
+        } else {
+          tied = true;
+        }
+      }
+      if (tied) return null;
+      final row = winner == null ? null : _copyContinueWatchingRow(winner);
+      // If this import proves unchanged, the next read should publish the
+      // regular list, rather than rescan a still-dirty box indefinitely.
+      // Real mutations reset this one-probe budget on invalidation.
+      _continueWatchingImportProbed = true;
+      return (row: row);
+    } catch (_) {
+      // The complete snapshot controls legacy decoder and URL failures.
+      return null;
+    }
+  }
+
   List<Map<String, dynamic>> getContinueWatching() {
     if (!_continueWatchingCacheDirty && _cachedContinueWatching != null) {
       return _cachedContinueWatching!;
     }
     final items = <Map<String, dynamic>>[];
     for (final row in _historyRows(_continueWatchingBox)) {
+      assert(() {
+        debugContinueWatchingScan?.call();
+        return true;
+      }());
       final raw = row.value;
-      if (raw is Map) items.add(Map<String, dynamic>.unmodifiable(raw));
+      if (raw is Map) items.add(_copyContinueWatchingRow(raw));
     }
+    assert(() {
+      debugContinueWatchingSort?.call(items.length);
+      return true;
+    }());
     items.sort(
       (a, b) => ((b['timestamp'] as int?) ?? 0).compareTo(
         (a['timestamp'] as int?) ?? 0,
