@@ -65,7 +65,7 @@ final nativeDetailsWarmupCoordinatorProvider =
         },
         isReady: (item) => native == null ||
             (item.contentType == MultimediaContentType.manga
-                ? native.cachedMangaPreview(item) != null
+                ? native.hasCachedMangaPreview(item)
                 : native.cachedDetailsSeed(item) != null),
       );
       // Account revisions are an existing in-memory invalidation signal.

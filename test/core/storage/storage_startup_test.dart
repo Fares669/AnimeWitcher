@@ -20,7 +20,6 @@ final class _Paths extends PathProviderPlatform {
 const _boxNames = <String>[
   StorageService.kLibraryBox,
   StorageService.kSettingsBox,
-  StorageService.kExtensionsBox,
   StorageService.kHistoryBox,
   StorageService.kContinueWatchingBox,
 ];
@@ -80,16 +79,12 @@ void main() {
         episodeKey: episodeResume,
         'legacy_scalar': 42,
       });
-      final extensions = await Hive.openBox<dynamic>(
-        StorageService.kExtensionsBox,
-      );
-      await extensions.put('legacy_extension', 'keep');
-      final extensionFile = File(extensions.path!);
+      final historyFile = File(history.path!);
       await Hive.close();
-      // A partial trailing frame should be recovered by Hive without touching
-      // the simultaneously opening history box or losing the preceding value.
-      final intactLength = await extensionFile.length();
-      await extensionFile.writeAsBytes([0x07, 0x00], mode: FileMode.append);
+      // A partial trailing frame in the active history box should still be
+      // recovered before the resume migration reads its preceding values.
+      final intactLength = await historyFile.length();
+      await historyFile.writeAsBytes([0x07, 0x00], mode: FileMode.append);
 
       final requested = <String>[];
       final started = {
@@ -128,15 +123,14 @@ void main() {
         release[StorageService.kLibraryBox]!.complete();
         release[StorageService.kSettingsBox]!.complete();
 
-        await waitForOpen(StorageService.kExtensionsBox);
-        expect(requested, _boxNames.take(4));
+        await waitForOpen(StorageService.kHistoryBox);
+        expect(requested, _boxNames.take(3));
         expect(
           Hive.box<dynamic>(StorageService.kSettingsBox).get(
             kDownloadPartsSettingKey,
           ),
           2,
         );
-        release[StorageService.kExtensionsBox]!.complete();
         release[StorageService.kHistoryBox]!.complete();
 
         await waitForOpen(StorageService.kContinueWatchingBox);
@@ -147,12 +141,11 @@ void main() {
           isNull,
         );
         expect(
-          Hive.box<dynamic>(StorageService.kExtensionsBox).get(
-            'legacy_extension',
-          ),
-          'keep',
+          Hive.box<dynamic>(StorageService.kHistoryBox).get(url),
+          resume,
         );
-        expect(await extensionFile.length(), intactLength);
+        expect(Hive.box<dynamic>(StorageService.kHistoryBox).get(episodeKey), episodeResume);
+        expect(await historyFile.length(), intactLength);
       } finally {
         // Let real opens drain before tearing down temporary files even if a
         // regression makes one of the assertions fail.

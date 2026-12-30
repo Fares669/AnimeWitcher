@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:

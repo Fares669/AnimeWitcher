@@ -264,6 +264,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   MultimediaItem? cachedMangaPreview(MultimediaItem item) =>
       _mangaPreviewSeeds.cached(this, item);
 
+  /// Readiness does not need a materialized preview. Preserve virtual
+  /// cachedMangaPreview behavior for alternate/test provider subclasses.
+  bool hasCachedMangaPreview(MultimediaItem item) =>
+      runtimeType != AnimeWitcherNativeProvider
+          ? cachedMangaPreview(item) != null
+          : _mangaPreviewSeeds.isReady(this, item);
+
+  @visibleForTesting
+  int get debugMangaPreviewProjections => _mangaPreviewSeeds._debugProjections;
+
   Future<MultimediaItem?> loadMangaPreview(MultimediaItem item) =>
       _mangaPreviewSeeds.load(this, item);
 

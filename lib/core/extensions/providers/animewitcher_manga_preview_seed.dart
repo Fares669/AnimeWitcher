@@ -27,8 +27,14 @@ class _MangaPreviewSeeds {
       item.tags?.isNotEmpty == true &&
       item.posterUrl.trim().isNotEmpty;
 
-  MultimediaItem _project(MultimediaItem base, MultimediaItem source) =>
-      base.copyWith(
+  int _debugProjections = 0;
+
+  MultimediaItem _project(MultimediaItem base, MultimediaItem source) {
+    assert(() {
+      _debugProjections++;
+      return true;
+    }());
+    return base.copyWith(
         title: source.title.trim().isEmpty ? base.title : source.title,
         description: source.description?.trim().isNotEmpty == true
             ? source.description
@@ -44,6 +50,36 @@ class _MangaPreviewSeeds {
             if (source.syncData?[key] case final value?) key: value,
         },
       );
+  }
+
+  MultimediaItem? _cachedSource(
+    AnimeWitcherNativeProvider provider,
+    String id,
+  ) {
+    final now = DateTime.now();
+    final known = provider._mangaDetailsCache[id];
+    if (known != null &&
+        provider._mangaDetailsExpiresAt[id]?.isAfter(now) == true) {
+      return known;
+    }
+    final entry = _entries[id];
+    if (entry != null) {
+      if (entry.$1.isAfter(now)) return entry.$2;
+      _entries.remove(id);
+    }
+    return null;
+  }
+
+  bool _isReady(
+    AnimeWitcherNativeProvider provider,
+    MultimediaItem item,
+    String id,
+  ) => _cachedSource(provider, id) != null || _hasSummary(item);
+
+  bool isReady(AnimeWitcherNativeProvider provider, MultimediaItem item) {
+    final id = AnimeWitcherSyncIds.nativePreviewMangaId(item);
+    return id != null && _isReady(provider, item, id);
+  }
 
   MultimediaItem? cached(
     AnimeWitcherNativeProvider provider,
@@ -51,17 +87,8 @@ class _MangaPreviewSeeds {
   ) {
     final id = AnimeWitcherSyncIds.nativePreviewMangaId(item);
     if (id == null) return null;
-    final now = DateTime.now();
-    final known = provider._mangaDetailsCache[id];
-    if (known != null &&
-        provider._mangaDetailsExpiresAt[id]?.isAfter(now) == true) {
-      return _project(item, known);
-    }
-    final entry = _entries[id];
-    if (entry != null) {
-      if (entry.$1.isAfter(now)) return _project(item, entry.$2);
-      _entries.remove(id);
-    }
+    final source = _cachedSource(provider, id);
+    if (source != null) return _project(item, source);
     return _hasSummary(item) ? item : null;
   }
 
@@ -105,7 +132,7 @@ class _MangaPreviewSeeds {
       if (id == null ||
           _pending.containsKey(id) ||
           provider._mangaDetailsRequests.containsKey(id) ||
-          cached(provider, item) != null) {
+          _isReady(provider, item, id)) {
         continue;
       }
       ids.add(id);

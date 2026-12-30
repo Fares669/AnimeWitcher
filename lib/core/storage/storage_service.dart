@@ -108,12 +108,13 @@ class StorageService {
   Box<dynamic>? _openedLibraryBox;
   Box<dynamic> get _libraryBox => _openedLibraryBox!;
   late Box<dynamic> _settingsBox;
-  late Box<dynamic> _extensionsBox;
   late Box<dynamic> _historyBox;
   late Box<dynamic> _continueWatchingBox;
 
   static const String kLibraryBox = 'library_box';
   static const String kSettingsBox = 'settings_box';
+  // Older plugin-based installs may still have this file. The built-in
+  // catalogue registry no longer reads it; keep it only for factory reset.
   static const String kExtensionsBox = 'extension_data_box';
   static const String kDownloadMetadataBox = 'download_metadata_box';
   static const String kContinueWatchingBox = 'continue_watching_box';
@@ -123,7 +124,7 @@ class StorageService {
     Hive.init(supportDir.path);
 
     // Hive locks individual box names, so overlap independent disk opens in
-    // pairs. Keep the two potentially large history stores in separate waves
+    // one pair. Keep the two potentially large history stores in separate waves
     // to avoid loading both sets of frames at once on low-memory devices.
     // Future.wait drains both operations even if one fails, and migrations
     // still run only once their input boxes have opened (and recovered).
@@ -134,12 +135,9 @@ class StorageService {
     _openedLibraryBox = initialBoxes[0];
     _settingsBox = initialBoxes[1];
     await _migrateDownloadParallelPartsPreference();
-    await Future.wait<void>([
-      _safeOpenBox(kExtensionsBox).then<void>((box) {
-        _extensionsBox = box;
-      }),
-      initHistory(),
-    ]);
+    // Do not open/recover an obsolete extension box at every launch. Old
+    // data can stay untouched on disk without taking startup I/O or memory.
+    await initHistory();
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
     await _migrateContinueWatchingStorage();
   }
@@ -2467,7 +2465,8 @@ class StorageService {
         if (kDebugMode) debugPrint('Error deleting continue watching box: $e');
       }
       try {
-        if (_extensionsBox.isOpen) await _extensionsBox.close();
+        // Hive deletes closed boxes directly and also closes a box if it
+        // was independently opened. Reset must still remove legacy data.
         await Hive.deleteBoxFromDisk(kExtensionsBox);
       } catch (e) {
         if (kDebugMode) debugPrint('Error deleting extensions box: $e');

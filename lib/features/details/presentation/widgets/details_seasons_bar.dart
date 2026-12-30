@@ -1122,6 +1122,7 @@ class _SeasonCard extends StatelessWidget {
                           ? Alignment.center
                           : const Alignment(0, -0.5),
                       memCacheWidth: 400,
+                      quietNativeDisk: true,
                       placeholder: (_) => const SizedBox.shrink(),
                       // Nothing found anywhere: the page's own art, so the
                       // card is still a picture of this show.
