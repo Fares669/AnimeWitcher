@@ -55,6 +55,10 @@ class _NotificationsState
   _InboxFailure? _error;
   Future<void>? _refresh;
   Set<String>? _selected;
+  // Individual changes within selection mode only affect row checkmarks
+  // and the dock. Mode boundaries and account changes still rebuild the
+  // screen, immediately retiring its previous selection and rows.
+  final _selectionChanges = ValueNotifier<int>(0);
   bool _confirmingDelete = false;
   bool _applyingSelection = false;
   _BulkInboxAction? _retrySelection;
@@ -97,6 +101,7 @@ class _NotificationsState
   void dispose() {
     _cancelPageRead();
     _scroll.dispose();
+    _selectionChanges.dispose();
     super.dispose();
   }
 
@@ -375,23 +380,21 @@ class _NotificationsState
         !_items.contains(item)) {
       return;
     }
-    setState(() {
-      if (!selected.add(item.path)) selected.remove(item.path);
-      _retrySelection = null;
-    });
+    if (!selected.add(item.path)) selected.remove(item.path);
+    _retrySelection = null;
+    _selectionChanges.value++;
   }
 
   void _toggleAllLoaded() {
     final selected = _selected;
     if (selected == null || !_inFront || _applyingSelection) return;
-    setState(() {
-      if (selected.length == _items.length) {
-        selected.clear();
-      } else {
-        selected.addAll(_items.map((item) => item.path));
-      }
-      _retrySelection = null;
-    });
+    if (selected.length == _items.length) {
+      selected.clear();
+    } else {
+      selected.addAll(_items.map((item) => item.path));
+    }
+    _retrySelection = null;
+    _selectionChanges.value++;
   }
 
   Future<void> _actOnSelection(_BulkInboxAction action) async {
@@ -591,14 +594,17 @@ class _NotificationsState
         ],
       ),
       bottomNavigationBar: selected != null
-          ? _InboxSelectionBar(
-              count: selected.length,
-              allLoaded: selected.length == _items.length,
-              busy: _applyingSelection,
-              retry: _retrySelection,
-              retryNoticeKey: _selectionFailure,
-              onSelectAll: _toggleAllLoaded,
-              onAction: _actOnSelection,
+          ? ValueListenableBuilder<int>(
+              valueListenable: _selectionChanges,
+              builder: (_, _, _) => _InboxSelectionBar(
+                count: selected.length,
+                allLoaded: selected.length == _items.length,
+                busy: _applyingSelection,
+                retry: _retrySelection,
+                retryNoticeKey: _selectionFailure,
+                onSelectAll: _toggleAllLoaded,
+                onAction: _actOnSelection,
+              ),
             )
           : stale
           ? SafeArea(
@@ -748,7 +754,8 @@ class _NotificationsState
       key: ValueKey(item.path),
       item: item,
       busy: _pending.contains(item.path),
-      selected: selected?.contains(item.path),
+      selectedPaths: selected,
+      selectionChanges: selected == null ? null : _selectionChanges,
       onStartSelection: _loading || selected != null
           ? null
           : () => _beginSelection(item),
@@ -903,7 +910,8 @@ class _NotificationRow extends StatefulWidget {
     required super.key,
     required this.item,
     required this.busy,
-    required this.selected,
+    required this.selectedPaths,
+    required this.selectionChanges,
     required this.onStartSelection,
     required this.onToggleSelection,
     required this.onAction,
@@ -911,7 +919,8 @@ class _NotificationRow extends StatefulWidget {
 
   final AnimeWitcherNotification item;
   final bool busy;
-  final bool? selected;
+  final Set<String>? selectedPaths;
+  final Listenable? selectionChanges;
   final bool Function()? onStartSelection;
   final VoidCallback? onToggleSelection;
   final void Function(AnimeWitcherNotification item, String action)? onAction;
@@ -924,6 +933,27 @@ class _NotificationRowState extends State<_NotificationRow> {
   late Widget _message;
   bool? _largeType;
   bool _english = false;
+  bool? _selected;
+
+  bool? get _currentSelection => widget.selectedPaths?.contains(widget.item.path);
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = _currentSelection;
+    widget.selectionChanges?.addListener(_updateSelection);
+  }
+
+  void _updateSelection() {
+    final selected = _currentSelection;
+    if (selected != _selected) setState(() => _selected = selected);
+  }
+
+  @override
+  void dispose() {
+    widget.selectionChanges?.removeListener(_updateSelection);
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -944,6 +974,13 @@ class _NotificationRowState extends State<_NotificationRow> {
   @override
   void didUpdateWidget(covariant _NotificationRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.selectionChanges, widget.selectionChanges)) {
+      oldWidget.selectionChanges?.removeListener(_updateSelection);
+      widget.selectionChanges?.addListener(_updateSelection);
+    }
+    // Account replacement, mode boundaries and acknowledged bulk mutations
+    // arrive as new row configurations, not as an in-mode selection tick.
+    _selected = _currentSelection;
     final old = oldWidget.item;
     final item = widget.item;
     if (identical(old, item)) return;
@@ -993,7 +1030,7 @@ class _NotificationRowState extends State<_NotificationRow> {
     final item = widget.item;
     final busy = widget.busy;
     final onAction = widget.onAction;
-    final selected = widget.selected;
+    final selected = _selected;
     final colors = Theme.of(context).colorScheme;
     final selectionInk = selected == true ? colors.onSecondaryContainer : null;
     final card = Card(

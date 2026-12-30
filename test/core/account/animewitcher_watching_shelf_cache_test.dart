@@ -154,6 +154,118 @@ class _Fixture {
 }
 
 void main() {
+  test('unchanged active shelf reuses detached projections, never another owner', () async {
+    final fixture = _Fixture();
+    addTearDown(fixture.cache.dispose);
+    await fixture.signIn('a');
+    fixture.firestore.rows['profile-a'] = [
+      for (var i = 1; i <= 45; i++) 'title-$i',
+    ];
+    fixture.firestore.rows['profile-b'] = ['private-b'];
+    await fixture.cache.ensureSnapshot();
+    final ownerA = fixture.account.animeLibrarySessionIdentity!;
+    final now = DateTime.now();
+    final original = _record(now.subtract(const Duration(seconds: 2)));
+    fixture.cache.rememberAiring(ownerA, {
+      for (var i = 1; i <= 45; i++) 'title-$i': original,
+    });
+    final cards = fixture.cache.cards;
+    final airing = fixture.cache.airingRecords;
+    expect(cards, hasLength(45));
+    expect(airing, hasLength(45));
+    final cardReads = Set<List<MultimediaItem>>.identity()..add(cards);
+    final timingReads = Set<Map<String, NativeUpcomingAiringRecord>>.identity()..add(airing);
+    for (var i = 0; i < 30; i++) {
+      cardReads.add(fixture.cache.cards);
+      timingReads.add(fixture.cache.airingRecords);
+    }
+    expect(cardReads, hasLength(1));
+    expect(timingReads, hasLength(1));
+    expect(() => cards.clear(), throwsUnsupportedError);
+    expect(() => airing.clear(), throwsUnsupportedError);
+
+    fixture.cache.rememberAiring(ownerA, {'title-1': original});
+    expect(fixture.cache.cards, same(cards));
+    expect(fixture.cache.airingRecords, same(airing));
+    fixture.cache.applyCategory(
+      owner: ownerA,
+      url: 'https://animewitcher.com/watch/not-member',
+      category: null,
+    );
+    expect(fixture.cache.cards, same(cards));
+    expect(fixture.cache.airingRecords, same(airing));
+    final revised = _record(now);
+    late List<MultimediaItem> observedCards;
+    late Map<String, NativeUpcomingAiringRecord> observedAiring;
+    void observe() {
+      observedCards = fixture.cache.cards;
+      observedAiring = fixture.cache.airingRecords;
+    }
+    fixture.cache.addListener(observe);
+    fixture.cache.rememberAiring(ownerA, {'title-1': revised});
+    final revisedAiring = fixture.cache.airingRecords;
+    fixture.cache.removeListener(observe);
+    expect(observedCards, same(cards));
+    expect(observedAiring, same(revisedAiring));
+    expect(fixture.cache.cards, same(cards));
+    expect(revisedAiring, isNot(same(airing)));
+    expect(revisedAiring['title-1'], revised);
+    expect(airing['title-1'], original);
+    fixture.cache.addListener(observe);
+    fixture.cache.applyCategory(
+      owner: ownerA,
+      url: 'https://animewitcher.com/watch/title-1',
+      category: LibraryCategory.completed,
+    );
+    final removedCards = fixture.cache.cards;
+    final removedAiring = fixture.cache.airingRecords;
+    fixture.cache.removeListener(observe);
+    expect(observedCards, same(removedCards));
+    expect(observedAiring, same(removedAiring));
+    expect(removedCards, hasLength(44));
+    expect(removedAiring, hasLength(44));
+    expect(removedCards, isNot(same(cards)));
+    expect(removedAiring.containsKey('title-1'), isFalse);
+    expect(cards, hasLength(45));
+    expect(revisedAiring['title-1'], revised);
+
+    await fixture.signIn('b');
+    // Owner guard runs even before a consumer calls restore/activate.
+    expect(fixture.cache.cards, isEmpty);
+    expect(fixture.cache.airingRecords, isEmpty);
+    fixture.cache.restoreLocalSnapshot();
+    await fixture.cache.ensureSnapshot();
+    final ownerB = fixture.account.animeLibrarySessionIdentity!;
+    fixture.cache.rememberAiring(ownerB, {'private-b': original});
+    final bCards = fixture.cache.cards;
+    final bAiring = fixture.cache.airingRecords;
+    expect(bCards.single.title, 'private-b');
+    expect(bAiring, {'private-b': original});
+    fixture.cache.rememberAiring(ownerA, {'private-b': revised});
+    fixture.cache.applyCategory(
+      owner: ownerA,
+      url: 'https://animewitcher.com/watch/private-b',
+      category: null,
+    );
+    expect(fixture.cache.cards, same(bCards));
+    expect(fixture.cache.airingRecords, same(bAiring));
+    fixture.firestore.denyMembership = true;
+    await expectLater(fixture.cache.readPage(), throwsA(isA<AnimeWitcherAccountException>()));
+    expect(fixture.cache.cards, isEmpty);
+    expect(fixture.cache.airingRecords, isEmpty);
+    expect(bCards.single.title, 'private-b');
+    expect(bAiring, {'private-b': original});
+
+    await fixture.signIn('a');
+    fixture.cache.restoreLocalSnapshot();
+    expect(fixture.cache.cards, hasLength(44));
+    expect(fixture.cache.airingRecords, hasLength(44));
+    expect(fixture.cache.airingRecords.containsKey('private-b'), isFalse);
+    expect(fixture.cache.airingRecords.containsKey('title-1'), isFalse);
+    expect(fixture.cache.cards.map((item) => item.url),
+        removedCards.map((item) => item.url));
+  });
+
   test('fills beyond 30 even when aggregate is unavailable, then reuses disk', () async {
     final fixture = _Fixture();
     addTearDown(fixture.cache.dispose);
@@ -414,9 +526,13 @@ void main() {
     fixture.firestore.hold = null;
     await fixture.cache.ensureSnapshot();
     expect(fixture.cache.cards.single.title, 'new-private');
+    final currentCards = fixture.cache.cards;
+    final currentAiring = fixture.cache.airingRecords;
     oldHeld.complete();
     await old;
     expect(fixture.cache.cards.single.title, 'new-private');
+    expect(fixture.cache.cards, same(currentCards));
+    expect(fixture.cache.airingRecords, same(currentAiring));
   });
 }
 

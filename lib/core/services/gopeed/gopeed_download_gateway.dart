@@ -683,6 +683,8 @@ final class _GopeedDownloadTransportHandle
   bool _renewalInterrupted = false;
   bool _awaitingContinueAfterPatch = false;
   bool _pollInFlight = false;
+  // Null means no trailing demand; true preserves a forced lifecycle poll.
+  bool? _pendingPollForce;
   int _eventGeneration = 0;
   DateTime? _lastPollAt;
   Timer? _trailingPollTimer;
@@ -881,7 +883,14 @@ final class _GopeedDownloadTransportHandle
 
   void _scheduleStatusPoll({bool force = false}) {
     if (_disposed || _canceling) return;
-    final now = DateTime.now();
+    if (_pollInFlight) {
+      // A native status read can take longer than the throttle. Merge the
+      // demand until it completes instead of repeatedly arming timers that
+      // cannot issue another read while it is in flight.
+      _pendingPollForce = force || (_pendingPollForce ?? false);
+      return;
+    }
+    final now = clock.now();
     if (!force && _lastPollAt != null) {
       final elapsed = now.difference(_lastPollAt!);
       if (elapsed < statusPollThrottle) {
@@ -892,13 +901,9 @@ final class _GopeedDownloadTransportHandle
         return;
       }
     }
-    if (_pollInFlight) {
-      _trailingPollTimer ??= Timer(statusPollThrottle, () {
-        _trailingPollTimer = null;
-        _scheduleStatusPoll(force: true);
-      });
-      return;
-    }
+    // This fresh read also satisfies a poll already waiting for its throttle.
+    _trailingPollTimer?.cancel();
+    _trailingPollTimer = null;
     _pollInFlight = true;
     _lastPollAt = now;
     unawaited(_pollStatus(_eventGeneration));
@@ -960,6 +965,9 @@ final class _GopeedDownloadTransportHandle
       // Transient status polling errors must never kill the download handle.
     } finally {
       _pollInFlight = false;
+      final pendingForce = _pendingPollForce;
+      _pendingPollForce = null;
+      if (pendingForce != null) _scheduleStatusPoll(force: pendingForce);
     }
   }
 
@@ -1106,6 +1114,7 @@ final class _GopeedDownloadTransportHandle
   void disposeTimers() {
     _trailingPollTimer?.cancel();
     _trailingPollTimer = null;
+    _pendingPollForce = null;
   }
 
   Future<void> dispose() async {

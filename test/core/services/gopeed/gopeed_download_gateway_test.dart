@@ -11,6 +11,7 @@ import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
 import 'package:clock/clock.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -94,6 +95,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
   bool started = false;
   int stopCalls = 0;
   int statusPolls = 0;
+  Completer<void>? nextStatusGate;
 
   void emit(GopeedTaskEvent event) => _events.add(event);
 
@@ -172,7 +174,13 @@ final class _FakeGopeedTransport implements GopeedTransport {
     if (method == 'GET' && statusMatch != null) {
       statusPolls++;
       final task = tasks[Uri.decodeComponent(statusMatch.group(1)!)];
-      return jsonEncode(task == null ? notFound() : ok(task.toStatusJson()));
+      final response = jsonEncode(
+        task == null ? notFound() : ok(task.toStatusJson()),
+      );
+      final gate = nextStatusGate;
+      nextStatusGate = null;
+      if (gate != null) await gate.future;
+      return response;
     }
     final pauseMatch = RegExp(r'^/api/v1/tasks/([^/]+)/pause$').firstMatch(path);
     if (method == 'PUT' && pauseMatch != null) {
@@ -249,6 +257,76 @@ final class _FakeGopeedTransport implements GopeedTransport {
       const GopeedApiServerOperationResult();
 
   Future<void> close() => _events.close();
+}
+
+// Rehydrate an existing fake native task without filesystem or plugin work so
+// status requests, event delivery, and timer callbacks use the same fake time.
+final class _PollFixture {
+  _PollFixture(this.time) {
+    task = _FakeTaskRecord(
+      id: 'gp_poll',
+      url: 'https://cdn.example/poll.mp4',
+      savePath: 'fixtures',
+      fileName: 'poll.mp4',
+      headers: const {},
+      labels: const {kGopeedAwTaskIdLabel: 'aw_poll'},
+      connections: 2,
+      total: 2048,
+    );
+    transport.tasks[task.id] = task;
+    client = GopeedClient(transport: transport);
+    gateway = GopeedDownloadGateway(
+      client: client,
+      autoStartEngine: false,
+      statusPollThrottle: throttle,
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'linux',
+      ),
+    );
+    unawaited(
+      gateway.rehydrate().then<void>((handles) {
+        handle = handles.single;
+      }),
+    );
+    time.flushMicrotasks();
+    expect(handle.current.status, DownloadTransportStatus.running);
+    expect(transport.statusPolls, 1);
+  }
+
+  static const throttle = Duration(milliseconds: 50);
+
+  final FakeAsync time;
+  final transport = _FakeGopeedTransport();
+  late final _FakeTaskRecord task;
+  late final GopeedClient client;
+  late final GopeedDownloadGateway gateway;
+  late final DownloadTransportHandle handle;
+
+  void emit(GopeedTaskEventType type) {
+    transport.emit(GopeedTaskEvent(type: type, taskId: task.id));
+    time.flushMicrotasks();
+  }
+
+  Completer<void> hold(GopeedTaskEventType type) {
+    final gate = Completer<void>();
+    transport.nextStatusGate = gate;
+    emit(type);
+    return gate;
+  }
+
+  void dispose() {
+    var closed = false;
+    unawaited(() async {
+      await gateway.dispose();
+      await client.dispose();
+      await transport.close();
+      closed = true;
+    }());
+    time.flushMicrotasks();
+    expect(closed, isTrue);
+    expect(time.nonPeriodicTimerCount, 0);
+  }
 }
 
 void main() {
@@ -461,6 +539,200 @@ void main() {
       });
     },
   );
+
+  test('slow native status merges trailing progress without waiting timers', () {
+    fakeAsync((time) {
+      final fixture = _PollFixture(time);
+      fixture.task.downloaded = 256;
+      final gate = fixture.hold(GopeedTaskEventType.progress);
+      expect(fixture.transport.statusPolls, 2);
+
+      // The native call is still pending during five throttle windows.
+      for (var i = 1; i <= 5; i++) {
+        fixture.task.downloaded = 256 + i * 128;
+        fixture.emit(GopeedTaskEventType.progress);
+        expect(time.nonPeriodicTimerCount, 0);
+        time.elapse(_PollFixture.throttle);
+        expect(fixture.transport.statusPolls, 2);
+        expect(time.nonPeriodicTimerCount, 0);
+      }
+
+      gate.complete();
+      time.flushMicrotasks();
+      expect(fixture.transport.statusPolls, 3);
+      expect(fixture.handle.current.transferredBytes, 896);
+      expect(time.nonPeriodicTimerCount, 0);
+      time.elapse(_PollFixture.throttle * 2);
+      expect(fixture.transport.statusPolls, 3);
+      fixture.dispose();
+    });
+  });
+
+  test('quick native status preserves throttle and a forced read absorbs its timer', () {
+    fakeAsync((time) {
+      final fixture = _PollFixture(time);
+      final gate = fixture.hold(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.progress);
+      time.elapse(const Duration(milliseconds: 20));
+      gate.complete();
+      time.flushMicrotasks();
+      expect(fixture.transport.statusPolls, 2);
+      expect(time.nonPeriodicTimerCount, 1);
+
+      time.elapse(const Duration(milliseconds: 29));
+      expect(fixture.transport.statusPolls, 2);
+      time.elapse(const Duration(milliseconds: 1));
+      expect(fixture.transport.statusPolls, 3);
+      expect(time.nonPeriodicTimerCount, 0);
+
+      fixture.emit(GopeedTaskEventType.progress);
+      expect(time.nonPeriodicTimerCount, 1);
+      fixture.emit(GopeedTaskEventType.start);
+      expect(fixture.transport.statusPolls, 4);
+      expect(time.nonPeriodicTimerCount, 0);
+      time.elapse(_PollFixture.throttle);
+      expect(fixture.transport.statusPolls, 4);
+      fixture.dispose();
+    });
+  });
+
+  test('forced lifecycle status survives a pending read but completion clears it', () {
+    fakeAsync((time) {
+      final fixture = _PollFixture(time);
+      final first = fixture.hold(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.progress);
+      time.elapse(const Duration(milliseconds: 10));
+      fixture.task.status = GopeedTaskStatus.pause;
+      fixture.emit(GopeedTaskEventType.pause);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+      expect(fixture.transport.statusPolls, 2);
+
+      // The forced pause poll is not held until the ordinary throttle expires.
+      first.complete();
+      time.flushMicrotasks();
+      expect(fixture.transport.statusPolls, 3);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+      expect(time.nonPeriodicTimerCount, 0);
+
+      fixture.task.status = GopeedTaskStatus.running;
+      final second = fixture.hold(GopeedTaskEventType.start);
+      fixture.emit(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.start);
+      expect(fixture.transport.statusPolls, 4);
+      fixture.task
+        ..status = GopeedTaskStatus.done
+        ..downloaded = 2048;
+      var completed = false;
+      unawaited(
+        (fixture.handle as CompletingDownloadTransportHandleV2)
+            .completion
+            .then<void>((_) {
+              completed = true;
+            }),
+      );
+      fixture.emit(GopeedTaskEventType.done);
+      expect(completed, isTrue);
+      expect(fixture.handle.current.status, DownloadTransportStatus.complete);
+      expect(fixture.handle.current.transferredBytes, 2048);
+      // Completion retains its independent authoritative native status query.
+      expect(fixture.transport.statusPolls, 5);
+
+      second.complete();
+      time.flushMicrotasks();
+      time.elapse(_PollFixture.throttle * 2);
+      expect(fixture.transport.statusPolls, 5);
+      expect(fixture.handle.current.status, DownloadTransportStatus.complete);
+      expect(time.nonPeriodicTimerCount, 0);
+      fixture.dispose();
+    });
+  });
+
+  test('source replacement drops old forced demand until explicit resume', () {
+    fakeAsync((time) {
+      final fixture = _PollFixture(time);
+      final oldStatus = fixture.hold(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.start);
+      expect(fixture.transport.statusPolls, 2);
+
+      var replaced = false;
+      unawaited(
+        (fixture.handle as SourceRenewingDownloadTransportHandleV2)
+            .replaceSource(
+              url: 'https://cdn.example/renewed.mp4',
+              headers: const {},
+            )
+            .then<void>((value) {
+              replaced = value;
+            }),
+      );
+      time.flushMicrotasks();
+      expect(replaced, isTrue);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+      fixture.emit(GopeedTaskEventType.progress);
+      oldStatus.complete();
+      time.flushMicrotasks();
+      time.elapse(_PollFixture.throttle * 2);
+      expect(fixture.transport.statusPolls, 2);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+      expect(time.nonPeriodicTimerCount, 0);
+
+      var resumed = false;
+      unawaited(
+        fixture.handle.resume().then<void>((value) {
+          resumed = value;
+        }),
+      );
+      time.flushMicrotasks();
+      expect(resumed, isTrue);
+      expect(fixture.transport.statusPolls, 3);
+      expect(fixture.handle.current.status, DownloadTransportStatus.running);
+      fixture.dispose();
+    });
+  });
+
+  test('failed status drains newer demand and pause/dispose clear pending work', () {
+    fakeAsync((time) {
+      final fixture = _PollFixture(time);
+      final failed = fixture.hold(GopeedTaskEventType.progress);
+      fixture.task.downloaded = 512;
+      fixture.emit(GopeedTaskEventType.progress);
+      time.elapse(_PollFixture.throttle);
+      failed.completeError(StateError('native status failed'));
+      time.flushMicrotasks();
+      expect(fixture.transport.statusPolls, 3);
+      expect(fixture.handle.current.transferredBytes, 512);
+
+      time.elapse(_PollFixture.throttle);
+      final beforePause = fixture.hold(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.progress);
+      var paused = false;
+      unawaited(
+        fixture.handle.pause().then<void>((value) {
+          paused = value;
+        }),
+      );
+      time.flushMicrotasks();
+      expect(paused, isTrue);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+      beforePause.complete();
+      time.flushMicrotasks();
+      time.elapse(_PollFixture.throttle);
+      expect(fixture.transport.statusPolls, 4);
+      expect(fixture.handle.current.status, DownloadTransportStatus.paused);
+
+      fixture.task.status = GopeedTaskStatus.running;
+      final beforeDispose = fixture.hold(GopeedTaskEventType.start);
+      fixture.emit(GopeedTaskEventType.progress);
+      fixture.emit(GopeedTaskEventType.start);
+      expect(fixture.transport.statusPolls, 5);
+      fixture.dispose();
+      beforeDispose.complete();
+      time.flushMicrotasks();
+      time.elapse(_PollFixture.throttle * 2);
+      expect(fixture.transport.statusPolls, 5);
+      expect(time.nonPeriodicTimerCount, 0);
+    });
+  });
 
   test('pause, resume, and cancel (force=true) control Gopeed tasks cleanly', () async {
     final handle = await gateway.start(

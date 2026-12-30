@@ -1,5 +1,8 @@
 // Shared by readers adapted from Mangayomi (Apache-2.0).
 // See docs/third_party/MANGAYOMI_READER_NOTICE.md.
+import 'dart:async';
+
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'manga_chapter_transition_page.dart';
@@ -16,6 +19,8 @@ mixin MangaReaderTrailingAdvance<T extends StatefulWidget> on State<T> {
   VoidCallback? get trailingAdvanceCallback;
 
   bool _trailingAdvanceRequested = false;
+  int _queuedTrailingChecks = 0;
+  bool _postFrameCheckRequested = false;
 
   void _requestTrailingAdvance() {
     final callback = trailingAdvanceCallback;
@@ -73,11 +78,28 @@ mixin MangaReaderTrailingAdvance<T extends StatefulWidget> on State<T> {
 
   @protected
   void checkTrailingProximitySoon() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    // Several page batches may settle before the next layout. They all
+    // need the same final scroll metrics, not a separate tail callback.
+    if (!mounted) return;
+    final binding = WidgetsBinding.instance;
+    if (binding.schedulerPhase == SchedulerPhase.postFrameCallbacks) {
+      // Post-frame callbacks added now belong to the *next* frame. A
+      // check already in this frame's dispatch cannot see an image batch
+      // that just settled and still needs layout. Batch only the requests
+      // made during the same synchronous post-frame dispatch.
+      if (_postFrameCheckRequested) return;
+      _postFrameCheckRequested = true;
+      scheduleMicrotask(() => _postFrameCheckRequested = false);
+    } else if (_queuedTrailingChecks > 0) {
+      return;
+    }
+    _queuedTrailingChecks++;
+    binding.addPostFrameCallback((_) {
+      _queuedTrailingChecks--;
       if (!mounted) return;
       final controller = trailingScrollController;
       if (!controller.hasClients) return;
       checkTrailingProximity(controller.position);
-    });
+    }, debugLabel: 'mangaTrailingProximity');
   }
 }

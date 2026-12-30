@@ -25,6 +25,8 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   final StorageService _storage;
   final _cards = <String, MultimediaItem>{};
   final _airing = <String, NativeUpcomingAiringRecord>{};
+  List<MultimediaItem>? _cardProjection;
+  Map<String, NativeUpcomingAiringRecord>? _airingProjection;
   final _edits = <String, ({int version, MultimediaItem? item})>{};
   final _pageReads = <AnimeWitcherLibraryCursor?, Future<AnimeWitcherLibraryPage>>{};
   Object? _owner;
@@ -55,15 +57,23 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   List<MultimediaItem> get cards {
     final owner = _owner;
     return owner != null && _isCurrent(owner)
-        ? List.unmodifiable(_cards.values)
+        ? (_cardProjection ??= List<MultimediaItem>.unmodifiable(_cards.values))
         : const [];
   }
 
   Map<String, NativeUpcomingAiringRecord> get airingRecords {
     final owner = _owner;
     return owner != null && _isCurrent(owner)
-        ? Map.unmodifiable(_airing)
+        ? (_airingProjection ??=
+            Map<String, NativeUpcomingAiringRecord>.unmodifiable(_airing))
         : const {};
+  }
+
+  // Detached immutable projections survive unrelated reads, not mutations or
+  // another account generation. Never expose a live view of the backing maps.
+  void _invalidateProjections() {
+    _cardProjection = null;
+    _airingProjection = null;
   }
 
   /// Home calls this during its first build, before any background work. The
@@ -89,11 +99,12 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
         continue;
       }
       if (previous != value) {
+        _airingProjection = null;
         _airing[id] = value;
         changed = true;
       }
     }
-    if (changed) _publish(owner);
+    if (changed) _publish(owner, membershipChanged: false);
   }
 
   bool get hasCompleteSnapshot {
@@ -107,6 +118,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
     if (owner == _owner) return owner;
     _owner = owner;
     _storageKey = null;
+    _invalidateProjections();
     _cards.clear();
     _airing.clear();
     _edits.clear();
@@ -158,8 +170,10 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
       final schema = data['schema'];
       _complete = (schema == 2 || schema == 3) &&
           _hasSnapshot && !_truncated && !damaged && data['complete'] == true;
+      _invalidateProjections();
       if (notify && _cards.isNotEmpty) notifyListeners();
     } catch (_) {
+      _invalidateProjections();
       _cards.clear();
       _airing.clear();
       _hasSnapshot = false;
@@ -197,6 +211,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
       if (_isCurrent(owner) &&
           generation == _firstGeneration &&
           (cursor == null || identical(cursor, _cursor))) {
+        _invalidateProjections();
         if (cursor == null) {
           _cards.clear();
           _truncated = false;
@@ -248,6 +263,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
           }.contains(error.code)) {
         // The membership itself was denied. A previous local snapshot is
         // not permission to keep showing an account's private Watching list.
+        _invalidateProjections();
         _cards.clear();
         _airing.clear();
         _edits.clear();
@@ -326,6 +342,10 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
         ? _card(item, id)
         : null;
     _edits[id] = (version: ++_changeVersion, item: card);
+    if (card == null && !_cards.containsKey(id) && !_airing.containsKey(id)) {
+      return;
+    }
+    _invalidateProjections();
     if (card == null) {
       _airing.remove(id);
       if (_cards.remove(id) == null) return;
@@ -366,8 +386,10 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
     }
   }
 
-  void _publish(Object owner) {
+  void _publish(Object owner, {bool membershipChanged = true}) {
     if (!_isCurrent(owner)) return;
+    if (membershipChanged) _cardProjection = null;
+    _airingProjection = null;
     final key = _storageKey;
     if (key != null) {
       final encoded = jsonEncode({
@@ -389,6 +411,7 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _invalidateProjections();
     super.dispose();
   }
 }
