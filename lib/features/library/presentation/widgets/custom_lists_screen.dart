@@ -587,7 +587,7 @@ class _CustomListContentsScreenState
                 itemCount: list.items.length,
                 itemBuilder: (context, index) {
                   final item = list.items[index];
-                  return MultimediaCard.fromItem(
+                  Widget buildCard(bool? selection) => MultimediaCard.fromItem(
                     key: ValueKey(item.url),
                     item: item,
                     heroTag: heroTagWithId(
@@ -596,7 +596,7 @@ class _CustomListContentsScreenState
                       index,
                       dashed: true,
                     ),
-                    selection: controls?.stateFor(item),
+                    selection: selection,
                     enableKeyboardSelection: controls != null,
                     onTap: () {
                       if (!_ownsScope(
@@ -613,6 +613,9 @@ class _CustomListContentsScreenState
                     },
                     onSelectionLongPress: () => controls?.toggle(item) ?? false,
                   );
+                  return controls == null
+                      ? buildCard(null)
+                      : controls.project(item, key: item.url, builder: buildCard);
                 },
               ),
             ),

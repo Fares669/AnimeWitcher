@@ -229,51 +229,55 @@ class LibraryItemsGrid extends StatelessWidget {
             final item = items[index];
             final key = ValueKey(item.url);
             final label = labels?[index];
-            final selection = controls?.stateFor(item);
-            final card = MultimediaCard.fromItem(
-              key: label == null ? key : null,
-              item: item,
-              heroTag: heroTagWithUrl(heroPrefix, item, index),
-              selection: selection,
-              enableKeyboardSelection: controls != null,
-              onTap: selection == null
-                  ? () => openLibraryItem(context, item)
-                  : () => controls!.toggle(item),
-              onSelectionLongPress:
-                  controls == null ? null : () => controls.toggle(item),
-              onLongPress: controls != null || onLongPress == null
-                  ? null
-                  : () => onLongPress!(item),
-            );
-            if (label == null) return card;
-            return Stack(
-              key: key,
-              children: [
-                Positioned.fill(child: card),
-                PositionedDirectional(
-                  top: 6,
-                  start: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.surface.withValues(alpha: 0.86),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: colors.primary,
+            Widget buildSlot(bool? selection) {
+              final card = MultimediaCard.fromItem(
+                key: label == null ? key : null,
+                item: item,
+                heroTag: heroTagWithUrl(heroPrefix, item, index),
+                selection: selection,
+                enableKeyboardSelection: controls != null,
+                onTap: selection == null
+                    ? () => openLibraryItem(context, item)
+                    : () => controls!.toggle(item),
+                onSelectionLongPress:
+                    controls == null ? null : () => controls.toggle(item),
+                onLongPress: controls != null || onLongPress == null
+                    ? null
+                    : () => onLongPress!(item),
+              );
+              if (label == null) return card;
+              return Stack(
+                key: key,
+                children: [
+                  Positioned.fill(child: card),
+                  PositionedDirectional(
+                    top: 6,
+                    start: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surface.withValues(alpha: 0.86),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            );
+                ],
+              );
+            }
+            return controls == null
+                ? buildSlot(null)
+                : controls.project(item, key: item.url, builder: buildSlot);
           },
           childCount:
               items.length +

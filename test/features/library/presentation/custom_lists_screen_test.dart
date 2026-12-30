@@ -586,6 +586,80 @@ void main() {
     );
   }
 
+  testWidgets('library selection toggles rebuild only changed cards (custom list)', (
+    t,
+  ) async {
+    final fx = await _open(t);
+    await _tap(t, _action('open-custom-lists'));
+    await _newList(t, _listName);
+    final scope = fx.container.read(_ownerProvider);
+    final list = fx.container.read(customListsProvider).requireValue.single;
+    final notifier = fx.container.read(customListsProvider.notifier);
+    // Seed through the same authoritative custom-list persistence path.
+    expect(await notifier.addTitle(scope, list.id,
+        _fakeTitle(_animeName, 'watch/fictional-mountain')), isTrue);
+    expect(await notifier.addTitle(scope, list.id,
+        _fakeTitle(_secondAnimeName, 'watch/fictional-sea')), isTrue);
+    await t.pumpAndSettle();
+    await _tap(t, find.text(_listName));
+    final first = _posterCard(_animeName).hitTestable();
+    final second = _posterCard(_secondAnimeName).hitTestable();
+    await t.longPress(first);
+    await t.pumpAndSettle();
+    expect(find.text('1 محدد'), findsOneWidget);
+    final firstElement = t.element(first);
+    final secondElement = t.element(second);
+    final firstRect = t.getRect(first);
+    final secondRect = t.getRect(second);
+    final writes = fx.memory.writes;
+    var firstBuilds = 0;
+    var secondBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      previous?.call(element, builtOnce);
+      if (identical(element, firstElement)) firstBuilds++;
+      if (identical(element, secondElement)) secondBuilds++;
+    };
+    const toggles = 6;
+    const baseline = bool.fromEnvironment('LIBRARY_SELECTION_ROW_BASELINE');
+    try {
+      for (var i = 0; i < toggles; i++) {
+        await _tap(t, second);
+        expect(find.text('${i.isEven ? 2 : 1} محدد'), findsOneWidget);
+        expect(t.widget<MultimediaCard>(first).selection, isTrue);
+        expect(t.widget<MultimediaCard>(second).selection, i.isEven);
+        expect(t.element(first), same(firstElement));
+        expect(t.element(second), same(secondElement));
+        expect(t.getRect(first), firstRect);
+        expect(t.getRect(second), secondRect);
+        expect(_action('custom-list-add-title'), findsNothing);
+        expect(_action('custom-list-actions'), findsNothing);
+      }
+      debugPrint('LIBRARY_SELECTION_ROWS scope=custom toggles=$toggles '
+          'card_builds=${firstBuilds + secondBuilds} changed=$secondBuilds');
+      expect(firstBuilds, baseline ? toggles : 0);
+      expect(secondBuilds, toggles);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    await _tap(t, _action('library-select-all'));
+    expect(find.text('2 محدد'), findsOneWidget);
+    await _tap(t, _action('library-select-all'));
+    expect(_action('library-selection-bar'), findsNothing);
+    expect(_action('custom-list-add-title'), findsOneWidget);
+    expect(_action('custom-list-actions'), findsOneWidget);
+    await t.longPress(first);
+    await t.pumpAndSettle();
+    await _tap(t, second);
+    fx.container.read(_ownerProvider.notifier).switchForTest();
+    await t.pumpAndSettle();
+    expect(_action('library-selection-bar'), findsNothing);
+    expect(_posterCard(_animeName), findsNothing);
+    expect(_posterCard(_secondAnimeName), findsNothing);
+    expect(fx.memory.writes, writes);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets(
     'Custom lists Library flow creates, opens, adds, edits and safely removes',
     (t) async {

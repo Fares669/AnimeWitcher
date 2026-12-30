@@ -256,7 +256,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       }
       setState(() {
         _artworkGeneration++;
-        _fallbackUrl = null;
+        _useFallback(null);
         _primaryFailed = false;
         _lookedUp = false;
         _lookupFinished = false;
@@ -324,6 +324,18 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _failedUrl = null;
   }
 
+  void _useFallback(String? fallback) {
+    // A pending retry belongs to the URL that actually failed. Adopting a
+    // different source must not evict the retired URL or re-key healthy art.
+    // Keep the existing retry count/backoff budget; only retire stale work.
+    if (_failedUrl != null && _failedUrl != (fallback ?? widget.imageUrl)) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _failedUrl = null;
+    }
+    _fallbackUrl = fallback;
+  }
+
   /// [url] failed: try it again a little later, longer each time, and after
   /// the last try let it rest.
   void _scheduleRetry(String url) {
@@ -341,6 +353,10 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!mounted || _failedUrl != url) return;
+    if (url != (_fallbackUrl ?? widget.imageUrl)) {
+      _failedUrl = null;
+      return;
+    }
     unawaited(evictPosterForRetry(url).catchError((Object _) => false));
     setState(() {
       _failedUrl = null;
@@ -375,7 +391,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       _lookupFinished = true;
       cached = widget.preferBanner ? art.banner : art.cover;
       if (cached == null || cached.isEmpty) return;
-      _fallbackUrl = cached;
+      _useFallback(cached);
       return;
     }
     if (malId != null && malId > 0) {
@@ -390,7 +406,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     if (cached == null) return;
     _lookedUp = true;
     _lookupFinished = true;
-    if (cached.isNotEmpty) _fallbackUrl = cached;
+    if (cached.isNotEmpty) _useFallback(cached);
   }
 
   /// Starts the lookup without waiting for a load to fail, when there is
@@ -462,7 +478,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     }
     setState(() {
       _lookupFinished = true;
-      _fallbackUrl = url;
+      _useFallback(url);
     });
   }
 

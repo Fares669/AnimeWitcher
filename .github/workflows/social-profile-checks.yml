@@ -549,3 +549,39 @@ jobs:
             --dart-define=REPLY_TAG_METADATA_BASELINE=true \
             --plain-name 'reply tag metadata does not rebuild the thread' \
             test/features/comments/presentation/animewitcher_replies_screen_test.dart
+
+  library-selection-row-baseline:
+    # Compare real intermediate selection gestures on the exact prior code.
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[library-selection-row-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 5eabcedc3dfee4c1ddf93055a42adf030560b008
+          persist-credentials: false
+      - name: Copy identical Library and custom list fixtures from candidate
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/features/library/presentation/library_batch_selection_test.dart test/features/library/presentation/custom_lists_screen_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Count pre-optimization Library selection row rebuilds
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key \
+            --dart-define=LIBRARY_SELECTION_ROW_BASELINE=true \
+            --plain-name 'library selection toggles rebuild only changed cards' \
+            test/features/library/presentation/library_batch_selection_test.dart \
+            test/features/library/presentation/custom_lists_screen_test.dart

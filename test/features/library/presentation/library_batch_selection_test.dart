@@ -323,6 +323,91 @@ Future<FocusNode> _tabTo(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  for (final (label, size, recent) in [
+    ('phone shelf', const Size(390, 844), false),
+    ('wide shelf', const Size(1280, 900), false),
+    ('wide Recent', const Size(1280, 900), true),
+  ]) {
+    testWidgets('library selection toggles rebuild only changed cards ($label)', (
+      tester,
+    ) async {
+      final fx = await _open(tester, viewport: size);
+      if (recent) {
+        await _tap(tester, find.byKey(const ValueKey('library-side-recent')));
+      }
+      final items = recent ? [_a, _c] : [_a, _b, _c];
+      final second = items[1];
+      await _hold(tester, _a);
+      expect(find.text('1 محدد'), findsOneWidget);
+      for (final item in items) {
+        expect(_card(item), findsOneWidget);
+      }
+      final rows = {for (final item in items) item.url: tester.element(_card(item))};
+      final bounds = {for (final item in items) item.url: tester.getRect(_card(item))};
+      final directions = {
+        for (final item in items) item.url: Directionality.of(rows[item.url]!),
+      };
+      var allBuilds = 0;
+      var changedBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (rows.containsValue(element)) allBuilds++;
+        if (identical(element, rows[second.url])) changedBuilds++;
+      };
+      const toggles = 6;
+      const baseline = bool.fromEnvironment('LIBRARY_SELECTION_ROW_BASELINE');
+      final semantics = tester.ensureSemantics();
+      try {
+        for (var i = 0; i < toggles; i++) {
+          await _tap(tester, _card(second));
+          final selected = i.isEven;
+          expect(find.text('${selected ? 2 : 1} محدد'), findsOneWidget);
+          for (final item in items) {
+            final card = _card(item);
+            final expected = item == _a || (item == second && selected);
+            expect(tester.widget<MultimediaCard>(card).selection, expected);
+            expect(tester.getSemantics(card).flagsCollection.isSelected,
+                expected ? Tristate.isTrue : Tristate.isFalse);
+            expect(tester.element(card), same(rows[item.url]));
+            expect(tester.getRect(card), bounds[item.url]);
+            expect(Directionality.of(tester.element(card)), directions[item.url]);
+          }
+        }
+        debugPrint('LIBRARY_SELECTION_ROWS scope=$label toggles=$toggles '
+            'mounted=${rows.length} card_builds=$allBuilds changed=$changedBuilds');
+        expect(allBuilds, baseline ? toggles * rows.length : toggles);
+        expect(changedBuilds, toggles);
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+        semantics.dispose();
+      }
+      await _tap(tester, _control(_all));
+      expect(find.text('${items.length} محدد'), findsOneWidget);
+      for (final item in items) {
+        expect(tester.widget<MultimediaCard>(_card(item)).selection, isTrue);
+      }
+      await _tap(tester, _control(_all));
+      expect(_control(_bar), findsNothing);
+      for (final item in items) {
+        expect(tester.widget<MultimediaCard>(_card(item)).selection, isNull);
+      }
+      // A new account must retire an active selection even if URLs match.
+      await _hold(tester, _a);
+      await _tap(tester, _card(second));
+      fx.account.accountUid = 'fixture-b';
+      fx.container.read(accountDataRevisionProvider.notifier).bump();
+      await tester.pumpAndSettle();
+      expect(_control(_bar), findsNothing);
+      for (final card in tester.widgetList<MultimediaCard>(find.byType(MultimediaCard))) {
+        expect(card.selection, isNull);
+      }
+      expect(fx.shelves.removed, isEmpty);
+      expect(fx.recent.removed, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('each successful Library selection hold emits one medium impact', (
     tester,
   ) async {

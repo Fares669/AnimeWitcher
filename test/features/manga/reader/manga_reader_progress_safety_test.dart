@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -6,7 +7,9 @@ import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/storage/manga_reading_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_controller.dart';
+import 'package:animewitcher/features/manga/reader/manga_reader_duplicate_chapters.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 
 const _book = 'reader-progress-book';
@@ -54,17 +57,43 @@ class _MemoryStore extends StorageService {
 }
 
 class _Progress extends MangaReadingRepository {
-  _Progress() : super(_MemoryStore());
+  _Progress({MangaCloudReadLookup? isCloudRead})
+      : super(_MemoryStore(), isCloudRead: isCloudRead);
 
   Completer<void>? nextSave;
+  String? nextFailureChapter;
 
   @override
   Future<void> save(MangaReadingProgress progress) async {
     final gate = nextSave;
     nextSave = null;
     if (gate != null) await gate.future;
+    if (nextFailureChapter == progress.chapterId) {
+      nextFailureChapter = null;
+      throw StateError('fixture edition write rejected');
+    }
     await super.save(progress);
   }
+}
+
+class _CountingCatalogue extends ListBase<MangaChapter> {
+  _CountingCatalogue(List<MangaChapter> rows)
+      : _rows = List<MangaChapter>.unmodifiable(rows);
+
+  final List<MangaChapter> _rows;
+  int reads = 0;
+  @override
+  int get length => _rows.length;
+  @override
+  set length(int value) => throw UnsupportedError('Frozen catalogue');
+  @override
+  MangaChapter operator [](int index) {
+    reads++;
+    return _rows[index];
+  }
+  @override
+  void operator []=(int index, MangaChapter value) =>
+      throw UnsupportedError('Frozen catalogue');
 }
 
 class _Source extends Fake implements AnimeWitcherProvider {
@@ -138,6 +167,98 @@ Future<MangaReaderController> _reader(
 }
 
 void main() {
+  test('duplicate edition lookup reuses only the exact frozen catalogue', () {
+    final complete = _labelChapter('main-7', 'Volume 2 Chapter 7');
+    final alternate = _labelChapter('other-7', 'الفصل ٧');
+    final catalogue = _CountingCatalogue([
+      complete,
+      alternate,
+      for (var i = 8; i < 608; i++) _labelChapter('row-$i', 'Chapter $i'),
+    ]);
+    final lookup = MangaReaderDuplicateChapters();
+    final first = lookup.matchingSiblings(catalogue, complete);
+    expect(first, [alternate]);
+    expect(catalogue.reads, catalogue.length);
+    expect(() => first.clear(), throwsUnsupportedError);
+
+    catalogue.reads = 0;
+    for (var i = 0; i < 12; i++) {
+      expect(MangaReaderDuplicateChapters().matchingSiblings(catalogue, complete), [alternate]);
+    }
+    final coldReads = catalogue.reads;
+    expect(coldReads, 12 * catalogue.length);
+    catalogue.reads = 0;
+    for (var i = 0; i < 12; i++) {
+      expect(lookup.matchingSiblings(catalogue, complete), same(first));
+    }
+    final warmReads = catalogue.reads;
+    debugPrint('CYCLE9_DUPLICATE_CATALOGUE cold_row_reads=$coldReads warm_row_reads=$warmReads rows=${catalogue.length} repeats=12');
+    expect(warmReads, 0);
+    // This is actual production metadata enumeration, not device FPS.
+    // The previous controller rescanned the same catalogue on each flush.
+    expect(coldReads - warmReads, 7224);
+
+    // Same ID and URL do not imply the same edition label after a refresh.
+    final relabelled = _labelChapter(complete.id, 'Chapter 8');
+    final chapter8 = catalogue[2];
+    expect(lookup.matchingSiblings(catalogue, relabelled), [chapter8]);
+    final newer = _labelChapter('replacement-7', 'Chapter 7');
+    final refreshed = _CountingCatalogue([complete, newer]);
+    expect(lookup.matchingSiblings(refreshed, complete), [newer]);
+    expect(refreshed.reads, refreshed.length);
+  });
+
+  test('duplicate metadata cache never caches progress, failure or an old catalogue', () async {
+    var editionCloudRead = true;
+    final progress = _Progress(
+      isCloudRead: (mangaId, chapterId) =>
+          mangaId == _book && chapterId == _aAlt.id && editionCloudRead,
+    );
+    final controller = await _reader(
+      progress,
+      _Source(),
+      chapters: const [_a, _aAlt, _b, _bAlt],
+    );
+    controller.setPageIndex(2, autoReadDuplicateChapters: true);
+    await controller.flushProgress();
+    expect(progress.get(_book, _aAlt.id)?.isRead, isTrue);
+
+    // An account can stop reporting the edition read. The cached metadata
+    // cannot authorize skipping the current account/repository lookup.
+    editionCloudRead = false;
+    expect(progress.get(_book, _aAlt.id), isNull);
+    progress.nextFailureChapter = _aAlt.id;
+    await expectLater(controller.flushProgress(), throwsStateError);
+    expect(progress.get(_book, _aAlt.id), isNull);
+    await controller.flushProgress();
+    final before = progress.get(_book, _aAlt.id)!;
+    expect(before.isRead, isTrue);
+
+    await progress.save(before.copyWith(
+      pageIndex: 1,
+      pageCount: 7,
+      isRead: false,
+      isBookmarked: true,
+    ));
+    await controller.flushProgress();
+    final updated = progress.get(_book, _aAlt.id)!;
+    expect((updated.pageIndex, updated.pageCount, updated.isRead, updated.isBookmarked), (6, 7, true, true));
+
+    // Even when the actual chapter progress save is parked, completion uses
+    // the exact chapter from that flush and the newly published catalogue.
+    await progress.setReadStates(_book, [_aAlt.id], read: false);
+    final gate = progress.nextSave = Completer<void>();
+    final delayed = controller.flushProgress();
+    expect(progress.nextSave, isNull);
+    final newer = _labelChapter('replacement-a', 'Chapter 1');
+    controller.updateChapterCatalogue([_a, newer, _b, _bAlt]);
+    gate.complete();
+    await delayed;
+    expect(progress.isChapterRead(_book, newer.id), isTrue);
+    expect(progress.isChapterRead(_book, _aAlt.id), isFalse);
+    expect(progress.isChapterRead(_book, _bAlt.id), isFalse);
+  });
+
   group('opt-in duplicate read label safety', () {
     test('a volume prefix is not the completed chapter number', () async {
       final progress = _Progress();

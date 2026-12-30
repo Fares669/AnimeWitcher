@@ -3134,6 +3134,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       hitsPerPage: safeLimit,
       filters: expression,
       attributes: _searchAttributes,
+      highlight: false, // Cards render raw catalog fields, not match markup.
       cancelToken: cancelToken,
       throwOnFailure: true,
     );
@@ -4450,6 +4451,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       maxHitsPerPage: _homeViewMoreHitsPerPage,
       attributes: attributes,
       filters: isRankedAnime ? 'NOT tags:"$_animationTag"' : '',
+      highlight: false, // Home rail cards do not consume highlighted copies.
       throwOnFailure: throwOnFailure,
     );
     final rawHits = _list(payload['hits']);

@@ -335,11 +335,11 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
         itemBuilder: (context, index) {
           final historyItem = history[index];
           final item = historyItem.item;
-          return MultimediaCard.fromItem(
+          Widget buildCard(bool? selection) => MultimediaCard.fromItem(
             key: ValueKey('recent-${item.url}'),
             item: item,
             heroTag: heroTagWithId('recent', item, index, dashed: true),
-            selection: controls.stateFor(item),
+            selection: selection,
             enableKeyboardSelection: true,
             onTap: () {
               if (!ownsRow() || !context.mounted) return;
@@ -351,6 +351,11 @@ class _RecentWatchedBodyState extends ConsumerState<RecentWatchedBody> {
             },
             onSelectionLongPress: () =>
                 ownsRow() && context.mounted && controls.toggle(item),
+          );
+          return controls.project(
+            item,
+            key: 'recent-${item.url}',
+            builder: buildCard,
           );
         },
       ),

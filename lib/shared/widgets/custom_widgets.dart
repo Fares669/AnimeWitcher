@@ -445,19 +445,33 @@ class _CustomButtonState extends State<CustomButton> {
   // touch tap, so the focus ring only appears for directional navigation.
   FocusHighlightMode _highlightMode = FocusManager.instance.highlightMode;
 
+  bool get _showsHighlight =>
+      widget.showFocusHighlight &&
+      _isFocused &&
+      _highlightMode != FocusHighlightMode.touch;
+
   @override
   void initState() {
     super.initState();
     _focusNode = widget.focusNode ?? FocusNode();
     _focusListener = () {
-      if (mounted) setState(() => _isFocused = _focusNode.hasFocus);
+      if (!mounted) return;
+      final focused = _focusNode.hasFocus;
+      // FocusNode also notifies for traversal/request-focus property changes.
+      // Do not rebuild the button unless its focus presentation changed.
+      if (focused != _isFocused) setState(() => _isFocused = focused);
     };
     _focusNode.addListener(_focusListener);
     FocusManager.instance.addHighlightModeListener(_onHighlightModeChange);
   }
 
   void _onHighlightModeChange(FocusHighlightMode mode) {
-    if (mounted) setState(() => _highlightMode = mode);
+    if (!mounted || mode == _highlightMode) return;
+    final wasHighlighted = _showsHighlight;
+    // Remember the current input mode even for unfocused buttons, but only
+    // rebuild chrome whose visible ring/fill actually changes.
+    _highlightMode = mode;
+    if (wasHighlighted != _showsHighlight) setState(() {});
   }
 
   @override
@@ -478,10 +492,7 @@ class _CustomButtonState extends State<CustomButton> {
     final primaryColor = Theme.of(context).colorScheme.primary;
     // Show the focus ring only when navigating by keyboard/remote — never for a
     // touch tap that incidentally moves focus to the button.
-    final showHighlight =
-        widget.showFocusHighlight &&
-        _isFocused &&
-        _highlightMode != FocusHighlightMode.touch;
+    final showHighlight = _showsHighlight;
 
     Widget core;
     if (widget.isPrimary) {

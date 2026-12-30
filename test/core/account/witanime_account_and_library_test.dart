@@ -19,6 +19,14 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/memory_storage_service.dart';
 
 class _LibraryMemoryStorage extends MemoryStorageService {
+  int libraryReads = 0;
+
+  @override
+  String? getString(String key) {
+    if (key.startsWith('witanime_lib_v1:')) libraryReads++;
+    return super.getString(key);
+  }
+
   final Map<String, String> _categories = {};
   final Set<String> _favorites = {};
   String _selectedCategory = 'watching';
@@ -164,6 +172,130 @@ class _FakeLibraryBackend implements WitanimeLibraryBackend {
 }
 
 void main() {
+  test('Witanime read summary reuses validated scalars within one live session', () async {
+    final storage = _LibraryMemoryStorage();
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _FakeLibraryBackend();
+    var decodes = 0;
+    final library = WitanimeLibraryService(storage: storage, accountService: account,
+      backend: backend,
+      entriesDecoder: JsonDecoder((key, value) {
+        if (key == null) decodes++;
+        return value;
+      }),
+    );
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    String storageKey(String owner) => 'witanime_lib_v1:${base64Url.encode(utf8.encode(owner))}';
+    MultimediaItem item(int i) => MultimediaItem(title: 'Fixture $i',
+      url: 'https://witanime.site/anime/fixture-$i', posterUrl: '', provider: WitanimeProvider.id);
+    const categories = [LibraryCategory.watching, LibraryCategory.planToWatch, LibraryCategory.completed];
+    final rows = <String, Object?>{
+      for (var i = 0; i < 240; i++) item(i).url: WitanimeStoredLibraryEntry(
+        item: item(i), category: categories[i % 3], confirmedCategory: categories[i % 3],
+        favorite: i % 4 == 0, confirmedFavorite: i % 4 == 0, updatedAtMillis: i,
+      ).toJson(),
+      'ignored': const {'item': 7},
+    };
+    final aKey = storageKey('acc-a');
+    final bKey = storageKey('acc-b');
+    final url = item(0).url;
+    await storage.setString(aKey, jsonEncode(rows));
+    await storage.setString(bKey, jsonEncode({
+      url: WitanimeStoredLibraryEntry(item: item(0), category: LibraryCategory.planToWatch, favorite: true).toJson(),
+    }));
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    storage.libraryReads = 0;
+    const initial = {LibraryCategory.favorite: 60, LibraryCategory.watching: 80,
+      LibraryCategory.planToWatch: 80, LibraryCategory.completed: 80};
+    final oldCounts = library.badgeCounts();
+    expect(oldCounts, initial);
+    for (var i = 0; i < 20; i++) {
+      expect(library.badgeCounts(), initial);
+      expect(library.cachedMembership(url), (category: LibraryCategory.watching, favorite: true));
+    }
+    expect(storage.libraryReads, 41, reason: 'Every call checks the live stored JSON');
+    expect(decodes, 1, reason: '41 unchanged reads require one validated decode');
+    oldCounts[LibraryCategory.watching] = -1;
+    expect(library.badgeCounts(), initial);
+    expect(decodes, 1);
+
+    // Fresh direct raw edits, including exact membership and confirmed fields.
+    final changed = Map<String, Object?>.of(rows);
+    changed[url] = (Map<String, Object?>.of(changed[url] as Map<String, Object?>)
+      ..['category'] = LibraryCategory.completed.storageKey
+      ..['confirmedCategory'] = LibraryCategory.completed.storageKey
+      ..['favorite'] = false
+      ..['confirmedFavorite'] = false);
+    final changedRaw = jsonEncode(changed);
+    await storage.setString(aKey, changedRaw);
+    const changedCounts = {LibraryCategory.favorite: 59, LibraryCategory.watching: 79,
+      LibraryCategory.planToWatch: 80, LibraryCategory.completed: 81};
+    expect(library.badgeCounts(), changedCounts);
+    expect(library.cachedMembership(url), (category: LibraryCategory.completed, favorite: false));
+    expect(decodes, 2);
+    final corrupt = Map<String, Object?>.of(changed)..['bad-row'] = {
+      'item': item(999).toJson(), 'updatedAtMillis': 'bad number', 'category': 'watching',
+    };
+    await storage.setString(aKey, jsonEncode(corrupt));
+    expect(library.badgeCounts(), {for (final category in LibraryCategory.witanimeValues) category: 0});
+    expect(library.cachedMembership(url), isNull);
+    expect(decodes, 3, reason: 'A thrown legacy row still invalidates the entire decode');
+    await storage.setString(aKey, changedRaw);
+    expect(library.badgeCounts(), changedCounts);
+    expect(decodes, 4);
+
+    // Same URL belongs to a different account, then a fully signed-out read.
+    await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+    expect(library.cachedMembership(url), (category: LibraryCategory.planToWatch, favorite: true));
+    expect(library.badgeCounts()[LibraryCategory.planToWatch], 1);
+    expect(library.badgeCounts()[LibraryCategory.completed], 0);
+    expect(decodes, 5);
+    await account.signOut(notifyRemote: false);
+    expect(library.badgeCounts(), isEmpty);
+    expect(library.cachedMembership(url), isNull);
+    expect(decodes, 5);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    expect(library.badgeCounts(), changedCounts);
+    expect(library.cachedMembership(url), (category: LibraryCategory.completed, favorite: false));
+    expect(decodes, 6, reason: 'New A session must validate its own current raw data');
+
+    // Write/rollback still use the ordinary fresh mutable decoded entries.
+    backend.permanentErrorCode = 422;
+    final observed = <LibraryCategory?>[];
+    await expectLater(library.setCategory(item(0), LibraryCategory.watching,
+      onLocalChanged: () => observed.add(library.cachedMembership(url)?.category),
+    ), throwsA(isA<WitanimePermanentRejectionException>()));
+    expect(observed, [LibraryCategory.watching, LibraryCategory.completed]);
+    expect(library.cachedMembership(url), (category: LibraryCategory.completed, favorite: false));
+    expect(library.badgeCounts(), changedCounts);
+
+    // Large row count and raw document limits preserve the unretained path.
+    await storage.setString(aKey, jsonEncode({
+      for (var i = 0; i < 1025; i++) item(i).url: WitanimeStoredLibraryEntry(
+        item: item(i), category: LibraryCategory.watching,
+      ).toJson(),
+    }));
+    var before = decodes;
+    expect(library.badgeCounts()[LibraryCategory.watching], 1025);
+    expect(library.cachedMembership(item(1024).url), (category: LibraryCategory.watching, favorite: false));
+    expect(decodes, before + 2);
+    await storage.setString(aKey, jsonEncode({
+      url: WitanimeStoredLibraryEntry(item: item(0), category: LibraryCategory.watching).toJson(),
+      'ignored-padding': 'x'.padRight(1024 * 1024 + 1, 'x'),
+    }));
+    before = decodes;
+    expect(library.badgeCounts()[LibraryCategory.watching], 1);
+    expect(library.cachedMembership(url), (category: LibraryCategory.watching, favorite: false));
+    expect(decodes, before + 2);
+  });
+
+
   test('Witanime profile HTML parser extracts counters and falls back to memory when storage fails', () async {
     const profileHtml = '''
     <main data-user-id="u-42">
