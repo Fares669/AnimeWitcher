@@ -661,6 +661,7 @@ class _TitleRowState extends State<_TitleRow> {
                       placeholder: (_) => placeholder,
                       errorWidget: (_) => placeholder,
                       memCacheWidth: 120,
+                      quietNativeDisk: true,
                     ),
             ),
           ),

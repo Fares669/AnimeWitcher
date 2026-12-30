@@ -83,21 +83,10 @@ class DownloadManagementDialog extends HookConsumerWidget {
         ? currentItem.title
         : '${currentItem.title} - $episodeLabel';
 
-    final downloads = ref.watch(downloadsProvider).value ?? [];
-    final tracking = episode?.url.trim().isNotEmpty == true
-        ? episode!.url.trim()
-        : item.url.trim();
-    final matchingItems = downloads
-        .where(
-          (d) =>
-              tracking.isNotEmpty &&
-              d.status == TaskStatus.complete &&
-              d.mediaKind == DownloadMediaKind.videoEpisode &&
-              sameDownloadProvider(d.item, item) &&
-              (d.trackingUrl.trim() == tracking ||
-                  (d.episode?.url.trim() ?? '') == tracking),
-        )
-        .toList();
+    // Keep the existing archive initialization/subscription, including a cold
+    // dialog open. Download progress is not displayed here, though, and does
+    // not need to rebuild these controls or repeatedly filter the archive.
+    ref.listen(downloadsProvider, (_, _) {});
 
     return AlertDialog(
       scrollable: true,
@@ -124,6 +113,10 @@ class DownloadManagementDialog extends HookConsumerWidget {
                   if (busy.value) return;
                   busy.value = true;
                   try {
+                    // Capture the exact completed-target selection at this
+                    // admitted tap, before opening the confirmation. Later
+                    // archive publications cannot retarget that confirmation.
+                    final matchingItems = _matchingDownloads(ref);
                     await _showDeleteConfirmation(
                       context,
                       ref,
@@ -174,6 +167,24 @@ class DownloadManagementDialog extends HookConsumerWidget {
         ),
       ],
     );
+  }
+
+  List<DownloadItem> _matchingDownloads(WidgetRef ref) {
+    final downloads = ref.read(downloadsProvider).value ?? const <DownloadItem>[];
+    final tracking = episode?.url.trim().isNotEmpty == true
+        ? episode!.url.trim()
+        : item.url.trim();
+    return downloads
+        .where(
+          (d) =>
+              tracking.isNotEmpty &&
+              d.status == TaskStatus.complete &&
+              d.mediaKind == DownloadMediaKind.videoEpisode &&
+              sameDownloadProvider(d.item, item) &&
+              (d.trackingUrl.trim() == tracking ||
+                  (d.episode?.url.trim() ?? '') == tracking),
+        )
+        .toList();
   }
 
   Future<void> _showDeleteConfirmation(

@@ -292,7 +292,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   final Map<int, DateTime> _animeByMalIdExpiresAt = <int, DateTime>{};
   final Map<int, Future<void>> _malIdResolutionRequests = <int, Future<void>>{};
   final _nativeFranchiseRequests = <String, Future<List<dynamic>>>{};
-  final _animeListMalIdRequests = <String, Future<List<dynamic>>>{};
+  final _animeListMalIdRequests = <String, Future<_AnimeListMalIdBatch>>{};
+  int _debugMalIdBatchDocumentDecodes = 0;
+
+  @visibleForTesting
+  int get debugMalIdBatchDocumentDecodes => _debugMalIdBatchDocumentDecodes;
   final _aniZipEpisodeMappingRequests = <int, Future<Map<String, dynamic>?>>{};
   final _characterDocumentRequests = <String, Future<Map<String, dynamic>>>{};
   final _trailerVideoIdRequests = <String, Future<String>>{};
@@ -1451,27 +1455,41 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           start + batchSize > ids.length ? ids.length : start + batchSize,
         ),
     ];
-    final results = await Future.wait(<Future<List<dynamic>>>[
+    final results = await Future.wait(<Future<_AnimeListMalIdBatch>>[
       for (final batch in batches) _readAnimeListMalIdBatch(batch),
     ]);
-    for (final raw in results) {
-      for (final row in raw) {
-        final hit = _firestoreDocumentHit(_map(row)['document']);
-        if (hit.isEmpty) continue;
-        final malId = _text(hit['mal_id'] ?? hit['malId']);
-        final numeric = _malId(hit);
-        if (malId.isNotEmpty) {
-          hitsByMalId.putIfAbsent(malId, () => hit);
-        }
-        if (numeric > 0) {
-          hitsByMalId.putIfAbsent('$numeric', () => hit);
-        }
+    for (final result in results) {
+      for (final entry in result.hits(this).entries) {
+        hitsByMalId.putIfAbsent(entry.key, () => entry.value);
       }
     }
     return hitsByMalId;
   }
 
-  Future<List<dynamic>> _readAnimeListMalIdBatch(List<String> batch) async {
+  Map<String, Map<String, dynamic>> _projectAnimeListMalIdBatch(
+    List<dynamic> rows,
+  ) {
+    final hitsByMalId = <String, Map<String, dynamic>>{};
+    for (final row in rows) {
+      assert(() {
+        _debugMalIdBatchDocumentDecodes++;
+        return true;
+      }());
+      final hit = _firestoreDocumentHit(_map(row)['document']);
+      if (hit.isEmpty) continue;
+      final malId = _text(hit['mal_id'] ?? hit['malId']);
+      final numeric = _malId(hit);
+      if (malId.isNotEmpty) {
+        hitsByMalId.putIfAbsent(malId, () => hit);
+      }
+      if (numeric > 0) {
+        hitsByMalId.putIfAbsent('$numeric', () => hit);
+      }
+    }
+    return hitsByMalId;
+  }
+
+  Future<_AnimeListMalIdBatch> _readAnimeListMalIdBatch(List<String> batch) async {
     // IN is set-based. Preserve the first caller's wire order, but join an
     // identical set regardless of another character/ranking's display order.
     // Keep completed results uncached, as before.
@@ -1495,7 +1513,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           },
         },
       },
-    });
+    }).then(_AnimeListMalIdBatch.new);
     _animeListMalIdRequests[key] = request;
     try {
       return await request;
@@ -7401,6 +7419,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       }
     }
     return output;
+  }
+}
+
+/// A joined raw public batch can serve multiple callers. Decode lazily only
+/// after a caller's other batches succeed, retaining exact original error
+/// ordering. The decoded hits are private, read-only inputs to each caller's
+/// independent model/seed/filter projection, never a completed cache.
+class _AnimeListMalIdBatch {
+  _AnimeListMalIdBatch(List<dynamic> rows) : _rows = rows;
+
+  List<dynamic>? _rows;
+  Map<String, Map<String, dynamic>>? _hits;
+
+  Map<String, Map<String, dynamic>> hits(AnimeWitcherNativeProvider provider) {
+    final cached = _hits;
+    if (cached != null) return cached;
+    final decoded = provider._projectAnimeListMalIdBatch(_rows!);
+    _hits = decoded;
+    _rows = null;
+    return decoded;
   }
 }
 

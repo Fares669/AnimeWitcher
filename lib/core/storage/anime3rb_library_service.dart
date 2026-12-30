@@ -122,12 +122,38 @@ class Anime3rbStoredLibraryEntry {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static Anime3rbStoredLibraryEntry? fromJson(Object? raw) {
+  static Anime3rbStoredLibraryEntry? fromJson(Object? raw) => _fromJson(raw);
+
+  static Map<String, dynamic> _typedMap(
+    Map<dynamic, dynamic> raw, {
+    required bool ownsDecodedMaps,
+    void Function(int, bool)? observe,
+  }) {
+    // A normal JsonDecoder produces fresh string-keyed maps. Only that
+    // private read path may keep these maps; public/reviver inputs still
+    // validate and copy every entry, including unused legacy fields.
+    final map = ownsDecodedMaps && raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
+    assert(() {
+      observe?.call(map.length, identical(raw, map));
+      return true;
+    }());
+    return map;
+  }
+
+  static Anime3rbStoredLibraryEntry? _fromJson(
+    Object? raw, {
+    bool ownsDecodedMaps = false,
+    void Function(int, bool)? observe,
+  }) {
     if (raw is! Map) return null;
-    final map = Map<String, dynamic>.from(raw);
+    final map = _typedMap(raw, ownsDecodedMaps: ownsDecodedMaps, observe: observe);
     final rawItem = map['item'];
     if (rawItem is! Map) return null;
-    final item = MultimediaItem.fromJson(Map<String, dynamic>.from(rawItem));
+    final item = MultimediaItem.fromJson(
+      _typedMap(rawItem, ownsDecodedMaps: ownsDecodedMaps, observe: observe),
+    );
     LibraryCategory? decodeCat(Object? value) {
       final rawStr = value?.toString().trim() ?? '';
       if (rawStr.isEmpty) return null;
@@ -544,6 +570,9 @@ class Anime3rbLibraryService extends ChangeNotifier {
   @visibleForTesting
   VoidCallback? debugEntryHydrated;
 
+  @visibleForTesting
+  void Function(int fieldCount, bool reused)? debugEntryMapProjection;
+
   void _dropPointProjection() {
     if (!_hasPointProjection) return;
     _pointProjections = Expando();
@@ -578,9 +607,14 @@ class Anime3rbLibraryService extends ChangeNotifier {
     try {
       final decoded = _entriesDecoder.convert(raw);
       if (decoded is! Map) return <String, Anime3rbStoredLibraryEntry>{};
+      final ownsDecodedMaps = identical(_entriesDecoder, const JsonDecoder());
       final result = <String, Anime3rbStoredLibraryEntry>{};
       for (final entry in decoded.entries) {
-        final parsed = Anime3rbStoredLibraryEntry.fromJson(entry.value);
+        final parsed = Anime3rbStoredLibraryEntry._fromJson(
+          entry.value,
+          ownsDecodedMaps: ownsDecodedMaps,
+          observe: debugEntryMapProjection,
+        );
         if (parsed == null) continue;
         assert(() {
           debugEntryHydrated?.call();
@@ -589,8 +623,10 @@ class Anime3rbLibraryService extends ChangeNotifier {
         final key = entry.key.toString();
         result[key] = parsed;
         if (itemJson != null) {
-          itemJson[key] = Map<String, dynamic>.from(
+          itemJson[key] = Anime3rbStoredLibraryEntry._typedMap(
             (entry.value as Map)['item'] as Map,
+            ownsDecodedMaps: ownsDecodedMaps,
+            observe: debugEntryMapProjection,
           );
         }
       }

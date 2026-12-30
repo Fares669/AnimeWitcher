@@ -13,6 +13,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/details/presentation/details_ratings.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_ratings_row.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/anime3rb_account_section.dart';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -300,6 +301,7 @@ final class _PointStorage extends StorageService {
 }
 
 const _pointStock = bool.fromEnvironment('ANIME3RB_POINT_STOCK');
+const _ownedRowsStock = bool.fromEnvironment('ANIME3RB_OWNED_ROWS_STOCK');
 
 void main() {
   final onePiece = MultimediaItem(
@@ -309,6 +311,167 @@ void main() {
     provider: Anime3rbProvider.id,
     score: 8.9,
   );
+
+  test('Anime3rb reopened shelves and mutations reuse only owned decoded maps', () async {
+    final root = await Directory.systemTemp.createTemp('aw-anime3rb-owned-rows-');
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    Hive.init(root.path);
+    const boxName = 'anime3rb-owned-rows-fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    String key(String id) => 'anime3rb_lib_v1:${base64Url.encode(utf8.encode(id))}';
+    const watching = LibraryCategory.watching;
+    const favorite = LibraryCategory.favorite;
+    const count = 600;
+    final at = DateTime.utc(2025, 1, 1);
+    MultimediaItem item(int i) => (i == 0 ? onePiece : MultimediaItem(
+      title: 'Fixture $i', url: 'https://anime3rb.com/titles/fixture-$i',
+      posterUrl: 'https://example.invalid/poster-$i', provider: Anime3rbProvider.id,
+    )).copyWith(
+      headers: {'x-fixture': 'unchanged'},
+      tags: ['fixture'],
+      syncData: {'fixture': 'unchanged'},
+      episodes: [Episode(name: 'Episode', url: 'https://example.invalid/episode-$i',
+        headers: {'x-fixture': 'nested'}, streams: [StreamResult(
+          url: 'https://example.invalid/stream-$i', source: 'fixture',
+          headers: {'x-fixture': 'stream'},
+          subtitles: [SubtitleFile(url: 'https://example.invalid/subtitle', label: 'fixture')],
+        )],
+      )],
+      related: [MultimediaItem(title: 'Related', url: 'https://example.invalid/related',
+        posterUrl: '', headers: {'x-fixture': 'related'})],
+    );
+    Map<String, Object?> row(int i, {bool updated = false}) => Anime3rbStoredLibraryEntry(
+      item: item(i), category: watching, confirmedCategory: watching,
+      favorite: i.isEven,
+      userRating: updated && i == 0 ? 9 : 5,
+      confirmedUserRating: updated && i == 0 ? 9 : 5,
+      updatedAtMillis: updated && i == 0 ? at.millisecondsSinceEpoch : i,
+    ).toJson();
+    String wire({bool updated = false}) => jsonEncode({
+      for (var i = 0; i < count; i++) item(i).url: row(i, updated: updated),
+    });
+    final initial = wire();
+    await box.put(key('99'), initial);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _PointStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend();
+    final account = Anime3rbAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final transport = _LivewireStubTransport();
+    var hydrated = 0, projectedMaps = 0, projectedFields = 0;
+    var copiedMaps = 0, copiedFields = 0;
+    final service = Anime3rbLibraryService(
+      storage: storage, accountService: account,
+      backend: HttpAnime3rbLibraryBackend(transport), now: () => at,
+    )
+      ..debugEntryHydrated = () => hydrated++
+      ..debugEntryMapProjection = (fields, reused) {
+        projectedMaps++;
+        projectedFields += fields;
+        if (!reused) { copiedMaps++; copiedFields += fields; }
+      };
+    addTearDown(account.dispose);
+    addTearDown(service.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'fixture=owned');
+    storage.libraryReads = 0;
+
+    final all = service.itemsForCategory(watching);
+    expect(all.map((item) => item.url), [for (var i = count - 1; i >= 0; i--) item(i).url]);
+    final favorites = service.itemsForCategory(favorite);
+    final card = favorites.first;
+    expect(card.url, item(count - 2).url);
+    card.headers!['x-fixture'] = 'changed';
+    card.tags!.clear();
+    card.syncData!['fixture'] = 'changed';
+    card.episodes!.single.headers!['x-fixture'] = 'changed';
+    card.episodes!.single.streams!.single.headers!['x-fixture'] = 'changed';
+    card.episodes!.single.streams!.single.subtitles!.clear();
+    card.related!.single.headers!['x-fixture'] = 'changed';
+    favorites.clear();
+    final untouched = service.itemsForCategory(favorite).first;
+    expect(untouched.toJson(), item(count - 2).toJson());
+    expect(service.countForCategory(watching), count);
+    expect(box.get(key('99')), initial);
+
+    for (final rating in [6, 7, 8, 9]) {
+      expect(await service.setUserRating(item(0), rating), rating);
+    }
+    transport.failNextPostPermanent = true;
+    await expectLater(service.setUserRating(item(0), 3), throwsA(isA<Anime3rbPermanentRejectionException>()));
+    expect(transport.livewirePosts, hasLength(4));
+    expect(transport.currentRate, 9);
+    expect(service.isItemPending(item(0).url), isFalse);
+    final after = service.itemsForCategory(watching);
+    expect(after.first.url, item(0).url);
+    expect(after, hasLength(count));
+    final expected = wire(updated: true);
+    final persisted = box.get(key('99')) as String;
+    final persistedDigest = sha256.convert(utf8.encode(persisted)).toString();
+    expect(persisted == expected, isTrue,
+      reason: 'Persisted wire: $persistedDigest; expected ${sha256.convert(utf8.encode(expected))}');
+    // Two fresh shelf hydrations (each projects the entry, item and private
+    // source row), four successful mutations (three full reads each), and
+    // one rejected mutation (four full reads, including rollback/counts).
+    expect(storage.libraryReads, 21);
+    expect(hydrated, count * 18);
+    const expectedMaps = count * (2 * 3 + 16 * 2);
+    final rowFields = row(0).length;
+    final itemFields = item(0).toJson().length;
+    final expectedFields = count * (2 * (rowFields + 2 * itemFields) + 16 * (rowFields + itemFields));
+    expect(projectedMaps, expectedMaps);
+    expect(projectedFields, expectedFields);
+    expect(copiedMaps, _ownedRowsStock ? expectedMaps : 0);
+    expect(copiedFields, _ownedRowsStock ? expectedFields : 0);
+    debugPrint('ANIME3RB_OWNED_ROWS stock=$_ownedRowsStock reads=${storage.libraryReads} '
+      'hydrated=$hydrated maps=$projectedMaps fields=$projectedFields '
+      'copiedMaps=$copiedMaps copiedFields=$copiedFields wire=$persistedDigest');
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(key('99')), expected);
+    expect(service.cachedUserRating(item(0).url), 9);
+
+    await account.signOut(notifyRemote: false);
+    expect(service.itemsForCategory(watching), isEmpty);
+    accountBackend.profile = const Anime3rbProfile(accountId: '100', userSlug: 'other', displayName: 'Other');
+    await box.put(key('100'), jsonEncode({item(1).url: row(1)}));
+    await account.completeBrowserAuth(sessionCookie: 'fixture=other');
+    expect(service.itemsForCategory(watching).single.url, item(1).url);
+    expect(box.get(key('99')), expected);
+    expect(service.cachedUserRating(item(0).url), isNull);
+
+    // An injected reviver may return an externally owned typed map; the
+    // private shelf projection must still copy it, including the item map.
+    final held = row(2);
+    final heldItem = held['item'] as Map<String, dynamic>;
+    final observed = <bool>[];
+    final custom = Anime3rbLibraryService(
+      storage: storage, accountService: account,
+      backend: HttpAnime3rbLibraryBackend(transport),
+      entriesDecoder: JsonDecoder((key, value) {
+        if (key == 'custom') return held;
+        if (key == 'bad') return {1: 'invalid key', 'item': heldItem};
+        return value;
+      }),
+    )..debugEntryMapProjection = (_, reused) => observed.add(reused);
+    addTearDown(custom.dispose);
+    await box.put(key('100'), '{"custom":{}}');
+    expect(custom.itemsForCategory(watching).single.title, item(2).title);
+    expect(observed, [false, false, false]);
+    heldItem['title'] = 'external edit';
+    expect(custom.itemsForCategory(watching).single.title, item(2).title);
+    await box.put(key('100'), '{"custom":{},"bad":{}}');
+    expect(custom.itemsForCategory(watching), isEmpty);
+    expect(() => Anime3rbStoredLibraryEntry.fromJson({1: 'invalid key', 'item': heldItem}),
+      throwsA(isA<TypeError>()));
+    await box.put(key('100'), jsonEncode({'valid': row(1), 'bad': {'item': {'title': 7}}}));
+    expect(service.itemsForCategory(watching), isEmpty);
+  });
 
   test('Anime3rb details point reads reuse only validated current library scalars', () async {
     final root = await Directory.systemTemp.createTemp('aw-anime3rb-points-');

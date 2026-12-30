@@ -9,7 +9,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_controller.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_duplicate_chapters.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_page_cache.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart' show debugPrint, debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 
 const _book = 'reader-progress-book';
@@ -73,6 +74,16 @@ class _Progress extends MangaReadingRepository {
       throw StateError('fixture edition write rejected');
     }
     await super.save(progress);
+  }
+}
+
+class _TimingProgress extends _Progress {
+  final writes = <MangaReadingProgress>[];
+
+  @override
+  Future<void> save(MangaReadingProgress progress) async {
+    await super.save(progress);
+    writes.add(progress);
   }
 }
 
@@ -167,6 +178,142 @@ Future<MangaReaderController> _reader(
 }
 
 void main() {
+  test('reader page turns retain one exact trailing checkpoint deadline', () {
+    const stock = bool.fromEnvironment('CYCLE25_READER_PROGRESS_BASELINE');
+    fakeAsync((fake) {
+      final progress = _TimingProgress();
+      void finish(Future<void> future) {
+        var done = false;
+        future.then((_) => done = true);
+        fake.flushMicrotasks();
+        expect(done, isTrue);
+      }
+      List<(String, int, int, bool, bool)> writes() => progress.writes
+          .map((p) => (p.chapterId, p.pageIndex, p.pageCount, p.isRead, p.isBookmarked))
+          .toList();
+      finish(progress.save(MangaReadingProgress(
+        mangaId: _book,
+        chapterId: _a.id,
+        pageIndex: 0,
+        pageCount: 3,
+        updatedAt: 1,
+        isBookmarked: true,
+      )));
+      progress.writes.clear();
+      final controller = MangaReaderController(
+        provider: _Source(),
+        progressRepository: progress,
+        manga: MultimediaItem(title: 'Reader deadline', url: 'fixture:book', posterUrl: ''),
+        chapter: _a,
+        chapters: const [_a, _b],
+        pageCache: _Cache(),
+      );
+      try {
+        finish(controller.load());
+        expect(controller.pages, hasLength(3));
+        expect(controller.pageIndex, 0);
+        var accepted = 0;
+        controller.addListener(() => accepted++);
+        final timers = <Duration>[];
+        runZoned(() {
+          for (var i = 0; i < 30; i++) {
+            controller.setPageIndex(i.isEven ? 1 : 2);
+            if (i < 29) fake.elapse(const Duration(milliseconds: 10));
+          }
+          // Same page must neither publish nor move the last real deadline.
+          fake.elapse(const Duration(milliseconds: 500));
+          controller.setPageIndex(2);
+          expect(accepted, 30);
+          fake.elapse(const Duration(milliseconds: 499));
+          expect(writes(), isEmpty);
+          expect(progress.get(_book, _a.id)?.pageIndex, 0);
+          fake.elapse(const Duration(milliseconds: 1));
+          fake.flushMicrotasks();
+          expect(writes(), [(_a.id, 2, 3, true, true)]);
+          expect(fake.nonPeriodicTimerCount, 0);
+        }, zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            timers.add(delay);
+            return parent.createTimer(zone, delay, callback);
+          },
+        ));
+        debugPrintSynchronously('CYCLE25_READER_DEADLINE timers=${timers.length} accepted=$accepted writes=${writes()}');
+        expect(timers, stock
+            ? List<Duration>.filled(30, const Duration(seconds: 1))
+            : const [Duration(seconds: 1), Duration(milliseconds: 290)]);
+
+        // Explicit background flush cancels the trailing wake and preserves
+        // monotonic completion/bookmark semantics when reading backwards.
+        controller.setPageIndex(1);
+        fake.elapse(const Duration(milliseconds: 400));
+        finish(controller.flushProgress());
+        expect(writes().last, (_a.id, 1, 3, true, true));
+        expect(writes(), hasLength(2));
+        expect(fake.nonPeriodicTimerCount, 0);
+        fake.elapse(const Duration(seconds: 2));
+        expect(writes(), hasLength(2));
+
+        // Reload cancels the old deadline; its own accepted resume gets a
+        // fresh full quiet period, not the retired timer's remaining time.
+        controller.setPageIndex(0);
+        fake.elapse(const Duration(milliseconds: 400));
+        finish(controller.reload());
+        expect(controller.pageIndex, 0);
+        fake.elapse(const Duration(milliseconds: 999));
+        expect(writes(), hasLength(2));
+        fake.elapse(const Duration(milliseconds: 1));
+        fake.flushMicrotasks();
+        expect(writes().last, (_a.id, 0, 3, true, true));
+        expect(writes(), hasLength(3));
+
+        // Chapter change saves the departing chapter only, then retires
+        // its pending wake. No stale event may save the new chapter early.
+        controller.setPageIndex(2);
+        fake.elapse(const Duration(milliseconds: 100));
+        finish(controller.openChapter(_b));
+        expect(controller.currentChapter, _b);
+        expect(controller.pageIndex, 0);
+        expect(writes().last, (_a.id, 2, 3, true, true));
+        expect(writes(), hasLength(4));
+        expect(fake.nonPeriodicTimerCount, 0);
+        fake.elapse(const Duration(seconds: 2));
+        expect(writes(), hasLength(4));
+        expect(progress.get(_book, _b.id), isNull);
+
+        final held = progress.nextSave = Completer<void>();
+        controller.setPageIndex(1);
+        fake.elapse(const Duration(seconds: 1));
+        fake.flushMicrotasks();
+        expect(progress.nextSave, isNull);
+        expect(writes(), hasLength(4));
+        expect(fake.nonPeriodicTimerCount, 0);
+        controller.setPageIndex(2);
+        fake.elapse(const Duration(milliseconds: 400));
+        held.complete();
+        fake.flushMicrotasks();
+        expect(writes().last, (_b.id, 1, 3, false, false));
+        expect(writes(), hasLength(5));
+        fake.elapse(const Duration(milliseconds: 599));
+        expect(writes(), hasLength(5));
+        fake.elapse(const Duration(milliseconds: 1));
+        fake.flushMicrotasks();
+        expect(writes().last, (_b.id, 2, 3, true, false));
+        expect(writes(), hasLength(6));
+        controller.setPageIndex(1);
+        fake.elapse(const Duration(milliseconds: 333));
+        finish(controller.close());
+        expect(writes().last, (_b.id, 1, 3, true, false));
+        expect(writes(), hasLength(7));
+        expect(fake.nonPeriodicTimerCount, 0);
+        fake.elapse(const Duration(seconds: 2));
+        expect(writes(), hasLength(7));
+        expect(progress.get(_book, _b.id)?.pageIndex, 1);
+      } finally {
+        finish(controller.close());
+      }
+    });
+  });
+
   test('duplicate edition lookup reuses only the exact frozen catalogue', () {
     final complete = _labelChapter('main-7', 'Volume 2 Chapter 7');
     final alternate = _labelChapter('other-7', 'الفصل ٧');

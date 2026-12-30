@@ -9,6 +9,7 @@ import '../../../core/extensions/base_provider.dart';
 import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 import '../../../core/services/download_v2/manga_chapter_transport_v2.dart';
 import '../../../core/storage/manga_reading_repository.dart';
+import '../../../core/utils/trailing_deadline.dart';
 import '../presentation/widgets/manga_chapter_browse.dart';
 import 'manga_reader_duplicate_chapters.dart';
 import 'manga_reader_offline_pages.dart';
@@ -122,7 +123,7 @@ class MangaReaderController extends ChangeNotifier {
   int _pageIndex = 0;
   bool _loading = true;
   Object? _error;
-  Timer? _progressTimer;
+  TrailingDeadline? _progressDeadline;
   final _preloadedChapterPages = <_PageListKey, List<MangaPage>>{};
   final _preloadingChapters = <_PageListKey>{};
   final _remotePageRequests = <_PageListKey, Future<_RemoteChapterPages>>{};
@@ -228,7 +229,7 @@ class MangaReaderController extends ChangeNotifier {
 
   Future<void> _load({int? resumePageIndex}) async {
     if (_disposed) return;
-    _progressTimer?.cancel();
+    _progressDeadline?.cancel();
     final generation = ++_loadGeneration;
     _streamAdoptionGeneration++;
     bool stale() => _disposed || generation != _loadGeneration;
@@ -590,11 +591,12 @@ class MangaReaderController extends ChangeNotifier {
   }
 
   void _scheduleProgressSave() {
-    _progressTimer?.cancel();
-    _progressTimer = Timer(
-      const Duration(seconds: 1),
+    // Rapid page turns move one trailing save deadline. Keep the same
+    // one-second quiet period without recreating a timer per accepted page.
+    (_progressDeadline ??= TrailingDeadline(
       () => unawaited(flushProgress()),
-    );
+      const Duration(seconds: 1),
+    )).restart();
   }
 
   Future<void> _markDuplicateChaptersRead(
@@ -617,8 +619,7 @@ class MangaReaderController extends ChangeNotifier {
   }
 
   Future<void> flushProgress() async {
-    _progressTimer?.cancel();
-    _progressTimer = null;
+    _progressDeadline?.cancel();
     if (_clampedResumeArtwork != null) return;
     // An explicit refresh hides the old pages while the source works. A
     // close, background or chapter switch must still save the last page
@@ -685,7 +686,7 @@ class MangaReaderController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _progressTimer?.cancel();
+    _progressDeadline?.cancel();
     _preloadedChapterPages.clear();
     _preloadingChapters.clear();
     _closing = Future.wait<void>([..._cacheOperations, flushProgress()])

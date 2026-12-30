@@ -381,18 +381,39 @@ String _pathBelowDownloadDirectoryV2(String directory, List<String> segments) {
   return result;
 }
 
+// The preferred Android location may be writable without ever asking the
+// native path provider for either app-specific fallback. Resolve these in
+// order on demand; manga's legacy checkpoint search still collects them all.
+Iterable<FutureOr<String?> Function()> _androidMediaRootResolversV2(
+  String mediaType,
+) sync* {
+  yield () => p.join('/storage/emulated/0/Download', mediaType);
+  yield () async {
+    try {
+      final external = await getExternalStorageDirectory();
+      return external == null ? null : p.join(external.path, mediaType);
+    } catch (_) {
+      return null;
+    }
+  };
+  yield () async {
+    try {
+      final documents = await getApplicationDocumentsDirectory();
+      return p.join(documents.path, 'Downloads', mediaType);
+    } catch (_) {
+      return null;
+    }
+  };
+}
+
 Future<List<String>> _downloadMediaRootsV2(String mediaType) async {
   if (Platform.isIOS) return <String>[p.join('Downloads', mediaType)];
   if (Platform.isAndroid) {
-    final roots = <String>[p.join('/storage/emulated/0/Download', mediaType)];
-    try {
-      final external = await getExternalStorageDirectory();
-      if (external != null) roots.add(p.join(external.path, mediaType));
-    } catch (_) {}
-    try {
-      final documents = await getApplicationDocumentsDirectory();
-      roots.add(p.join(documents.path, 'Downloads', mediaType));
-    } catch (_) {}
+    final roots = <String>[];
+    for (final resolve in _androidMediaRootResolversV2(mediaType)) {
+      final root = await resolve();
+      if (root != null) roots.add(root);
+    }
     return roots;
   }
   final downloads = await getDownloadsDirectory();
@@ -406,14 +427,24 @@ Future<String> _downloadMediaDirectoryV2(
   String mediaType,
   List<String> segments,
 ) async {
-  final roots = await _downloadMediaRootsV2(mediaType);
-  final paths = roots.map(
-    (root) => _pathBelowDownloadDirectoryV2(root, segments),
-  );
   if (Platform.isAndroid) {
-    return firstWritableDownloadDirectoryV2(paths.map(Directory.new));
+    for (final resolve in _androidMediaRootResolversV2(mediaType)) {
+      final root = await resolve();
+      if (root == null) continue;
+      final directory = Directory(_pathBelowDownloadDirectoryV2(root, segments));
+      try {
+        return await firstWritableDownloadDirectoryV2([directory]);
+      } on FileSystemException {
+        // Keep the existing write test and fallback policy: a directory
+        // that cannot accept real writes is not a usable destination.
+      }
+    }
+    throw const FileSystemException(
+      'No writable download directory is available',
+    );
   }
-  return paths.first;
+  final roots = await _downloadMediaRootsV2(mediaType);
+  return _pathBelowDownloadDirectoryV2(roots.first, segments);
 }
 
 /// Produces the final Anime path expected by V2. iOS keeps an
