@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -12,13 +13,17 @@ import '../../../core/domain/entity/manga.dart';
 import '../../../core/utils/local_file_io.dart';
 
 class MangaReaderPageCache {
-  MangaReaderPageCache({Directory? cacheDirectory})
-    : _customCacheDirectory = cacheDirectory;
+  MangaReaderPageCache({
+    Directory? cacheDirectory,
+    void Function(int bytes)? debugOnWorkerStagingBytes,
+  }) : _customCacheDirectory = cacheDirectory,
+       _debugOnWorkerStagingBytes = debugOnWorkerStagingBytes;
 
   static const String cacheFolderName = 'manga_reader_chapter_cache';
   static const int maxCacheSizeBytes = 100 * 1024 * 1024;
 
   final Directory? _customCacheDirectory;
+  final void Function(int bytes)? _debugOnWorkerStagingBytes;
   Future<Directory>? _temporaryCacheDirectory;
   _PageCacheMaintenance? _lastMaintenance;
   static int _temporaryFileId = 0;
@@ -108,6 +113,7 @@ class MangaReaderPageCache {
         // allocate raw bytes on the reader isolate, then copy them into
         // TransferableTypedData, merely to deliver this same local file.
         final result = await _readLargeCachedPageFile(file.path);
+        _debugOnWorkerStagingBytes?.call(result.stagingBytes);
         _recentReadable[slot] = (
           path: file.path,
           large: result.byteCount >= _largeCacheBytes,
@@ -416,8 +422,10 @@ Map<String, Object?> _encodeMangaPage(Object? value) {
   };
 }
 
-List<MangaPage>? _decodeCachedPages(String json) {
-  final decoded = jsonDecode(json);
+List<MangaPage>? _decodeCachedPages(String json) =>
+    _decodeCachedPageObject(jsonDecode(json));
+
+List<MangaPage>? _decodeCachedPageObject(Object? decoded) {
   if (decoded is! Map) return null;
   final savedAt = decoded['timestamp'];
   if (savedAt is! int ||
@@ -463,9 +471,43 @@ Future<List<MangaPage>?> _decodeLargeCachedPageBytes(
 
 // The path is the same hashed cache filename as the normal read, not a
 // provider URL or a retained parsed result. The worker opens it afresh.
-Future<({int byteCount, List<MangaPage>? pages})> _readLargeCachedPageFile(
-  String path,
-) => runLocalFileIo(() {
-  final bytes = File(path).readAsBytesSync();
-  return (byteCount: bytes.length, pages: _decodeCachedPages(utf8.decode(bytes)));
+Future<({int byteCount, int stagingBytes, List<MangaPage>? pages})>
+_readLargeCachedPageFile(String path) => runLocalFileIo(() {
+  final file = File(path).openSync();
+  try {
+    // The JSON/UTF-8 decoders consume chunks synchronously, retaining their
+    // partial token/codepoint state between calls. Keep one raw input
+    // staging buffer rather than a full encoded file and decoded string.
+    final buffer = Uint8List(64 * 1024);
+    final decoded = _CacheJsonSink();
+    final decoder = utf8.decoder.startChunkedConversion(
+      json.decoder.startChunkedConversion(decoded),
+    );
+    var byteCount = 0;
+    while (true) {
+      final count = file.readIntoSync(buffer);
+      if (count == 0) break;
+      byteCount += count;
+      decoder.addSlice(buffer, 0, count, false);
+    }
+    // Strict decoder close rejects incomplete UTF-8 and malformed JSON.
+    decoder.close();
+    return (
+      byteCount: byteCount,
+      stagingBytes: buffer.lengthInBytes,
+      pages: _decodeCachedPageObject(decoded.value),
+    );
+  } finally {
+    file.closeSync();
+  }
 });
+
+final class _CacheJsonSink implements Sink<dynamic> {
+  Object? value;
+
+  @override
+  void add(dynamic data) => value = data;
+
+  @override
+  void close() {}
+}

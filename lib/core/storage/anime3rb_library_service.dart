@@ -503,21 +503,52 @@ class HttpAnime3rbLibraryBackend implements Anime3rbLibraryBackend {
   }
 }
 
+typedef _Anime3rbPointState = ({
+  LibraryCategory? category,
+  bool favorite,
+  int? userRating,
+});
+
+typedef _Anime3rbPointProjection = ({
+  String? raw,
+  Map<String, _Anime3rbPointState> points,
+});
+
 class Anime3rbLibraryService extends ChangeNotifier {
   Anime3rbLibraryService({
     required StorageService storage,
     required Anime3rbAccountService accountService,
     required Anime3rbLibraryBackend backend,
     DateTime Function()? now,
+    JsonDecoder entriesDecoder = const JsonDecoder(),
   }) : _storage = storage,
        _accountService = accountService,
        _backend = backend,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _entriesDecoder = entriesDecoder;
 
   final StorageService _storage;
   final Anime3rbAccountService _accountService;
   final Anime3rbLibraryBackend _backend;
   final DateTime Function() _now;
+  final JsonDecoder _entriesDecoder;
+
+  // Point reads are frequent on details and list cards. Hold a bounded scalar
+  // summary for only the live session, never parsed media models or a strong
+  // reference to the session. Every read still checks its own stored JSON.
+  static const _maxPointProjectionRows = 1024;
+  static const _maxPointProjectionRawLength = 1024 * 1024;
+  Expando<_Anime3rbPointProjection> _pointProjections = Expando();
+  bool _hasPointProjection = false;
+
+  @visibleForTesting
+  VoidCallback? debugEntryHydrated;
+
+  void _dropPointProjection() {
+    if (!_hasPointProjection) return;
+    _pointProjections = Expando();
+    _hasPointProjection = false;
+  }
 
   final _epochs = LibraryMutationEpochs(canonicalWorkUrl);
   bool _isSyncing = false;
@@ -545,12 +576,16 @@ class Anime3rbLibraryService extends ChangeNotifier {
       return <String, Anime3rbStoredLibraryEntry>{};
     }
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = _entriesDecoder.convert(raw);
       if (decoded is! Map) return <String, Anime3rbStoredLibraryEntry>{};
       final result = <String, Anime3rbStoredLibraryEntry>{};
       for (final entry in decoded.entries) {
         final parsed = Anime3rbStoredLibraryEntry.fromJson(entry.value);
         if (parsed == null) continue;
+        assert(() {
+          debugEntryHydrated?.call();
+          return true;
+        }());
         final key = entry.key.toString();
         result[key] = parsed;
         if (itemJson != null) {
@@ -627,19 +662,61 @@ class Anime3rbLibraryService extends ChangeNotifier {
     return _readPending(accountId).any((m) => m.workUrl == key);
   }
 
-  LibraryMembership? cachedMembership(String url) {
-    final accountId = _activeAccountId;
-    if (accountId == null) return null;
-    final entry = _readEntries(accountId)[canonicalWorkUrl(url)];
-    if (entry == null) return null;
-    return (category: entry.category, favorite: entry.favorite);
+  static _Anime3rbPointState _pointOf(Anime3rbStoredLibraryEntry entry) => (
+    category: entry.category,
+    favorite: entry.favorite,
+    userRating: entry.userRating,
+  );
+
+  _Anime3rbPointState? _readPoint(
+    String accountId,
+    String url, {
+    bool keyIsCanonical = false,
+  }) {
+    final session = _accountService.session;
+    final owner = session?.accountId == accountId ? session : null;
+    final cached = owner == null ? null : _pointProjections[owner];
+    if (cached == null) _dropPointProjection();
+    final raw = _storage.getString(_entriesKey(accountId));
+    if (cached != null && cached.raw == raw) {
+      return cached.points[keyIsCanonical ? url : canonicalWorkUrl(url)];
+    }
+    _dropPointProjection();
+    // Keep the complete legacy validation. A malformed model elsewhere in
+    // the document historically invalidated the entire entry decode.
+    final entries = _decodeEntries(raw);
+    final key = keyIsCanonical ? url : canonicalWorkUrl(url);
+    if (owner == null ||
+        entries.length > _maxPointProjectionRows ||
+        (raw?.length ?? 0) > _maxPointProjectionRawLength) {
+      final entry = entries[key];
+      return entry == null ? null : _pointOf(entry);
+    }
+    final points = <String, _Anime3rbPointState>{
+      for (final entry in entries.entries) entry.key: _pointOf(entry.value),
+    };
+    _pointProjections[owner] = (raw: raw, points: points);
+    _hasPointProjection = true;
+    return points[key];
   }
 
-  int? cachedUserRating(String url) {
+  _Anime3rbPointState? _currentPoint(String url) {
     final accountId = _activeAccountId;
-    if (accountId == null) return null;
-    return _readEntries(accountId)[canonicalWorkUrl(url)]?.userRating;
+    if (accountId == null) {
+      _dropPointProjection();
+      return null;
+    }
+    return _readPoint(accountId, url);
   }
+
+  LibraryMembership? cachedMembership(String url) {
+    final point = _currentPoint(url);
+    return point == null
+        ? null
+        : (category: point.category, favorite: point.favorite);
+  }
+
+  int? cachedUserRating(String url) => _currentPoint(url)?.userRating;
 
   // Weak keys keep the projection reachable only through its actual session.
   // Re-authentication uses a new key, even if the account ID and JSON match.
@@ -885,9 +962,16 @@ class Anime3rbLibraryService extends ChangeNotifier {
 
   Future<int?> loadUserRating(MultimediaItem item) async {
     final session = _accountService.session;
-    if (session == null) return null;
+    if (session == null) {
+      _dropPointProjection();
+      return null;
+    }
     final key = canonicalWorkUrl(item.url);
-    final cached = _readEntries(session.accountId)[key]?.userRating;
+    final cached = _readPoint(
+      session.accountId,
+      key,
+      keyIsCanonical: true,
+    )?.userRating;
     if (cached != null) return cached;
 
     final sync = item.syncData ?? const <String, String>{};
@@ -1048,9 +1132,12 @@ class Anime3rbLibraryService extends ChangeNotifier {
 
   Future<LibraryMembership?> fetchMembership(MultimediaItem item) async {
     final session = _accountService.session;
-    if (session == null) return null;
+    if (session == null) {
+      _dropPointProjection();
+      return null;
+    }
     final key = canonicalWorkUrl(item.url);
-    final local = _readEntries(session.accountId)[key];
+    final local = _readPoint(session.accountId, key, keyIsCanonical: true);
     if (local != null) {
       return (category: local.category, favorite: local.favorite);
     }
@@ -1241,6 +1328,12 @@ class Anime3rbLibraryService extends ChangeNotifier {
     await _storage.setString(_entriesKey(target), '');
     await _storage.setString(_pendingKey(target), '');
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _dropPointProjection();
+    super.dispose();
   }
 }
 

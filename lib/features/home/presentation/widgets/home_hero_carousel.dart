@@ -883,6 +883,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         );
         return FallbackPosterImage(
           imageUrl: imageUrl,
+          // Static hero placeholders already use this native path in Details.
+          quietNativeDisk: true,
           // A banner lookup still has priority when this preference is on.
           preferBanner: true,
           malId: movie.artworkLookupMalId,

@@ -30,6 +30,7 @@ import 'package:animewitcher/features/library/presentation/downloads_screen.dart
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
+import 'package:animewitcher/features/library/presentation/widgets/segmented_download_progress.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
@@ -1529,6 +1530,7 @@ void main() {
         double progress, {
         TaskStatus status = TaskStatus.running,
         MultimediaItem? media,
+        int connections = 2,
       }) {
         final id = ids[index];
         return DownloadItem(
@@ -1543,7 +1545,7 @@ void main() {
           episode: _episode9(),
           timestamp: 24 - index,
           logicalId: 'logical-$id',
-          activeConnections: 2,
+          activeConnections: connections,
         );
       }
 
@@ -1610,17 +1612,54 @@ void main() {
         for (var i = 0; i < ids.length; i++) tester.getRect(tile(i)),
       ];
       reads.fillRange(0, reads.length, 0);
-      for (var tick = 0; tick < 8; tick++) {
-        notifier.publish([row(0, (25 + (tick + 1) * 5) / 100), ...peers]);
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      debugPrint(
-        'C24_ACTIVE_TILE_BUILDS hot=${reads[0]} peers=${reads.sublist(1).join(",")}',
+      // Count the actual mounted metric widgets, not simulated operations.
+      // The first OverflowBar holds the byte count and percentage.
+      final amountTexts = find.descendant(
+        of: within(0, find.byType(OverflowBar)).first,
+        matching: find.byType(Text),
       );
-      expect(reads, [8, 0, 0, 0]);
-      // Rapid progress ticks stay throttled until the 1-second card tick fires.
-      expect(within(0, find.text('2×  20%')), findsOneWidget);
-      await tester.pump(const Duration(seconds: 1));
+      expect(amountTexts, findsNWidgets(2));
+      final metricElements = [
+        ...amountTexts.evaluate(),
+        tester.element(within(0, find.byType(SegmentedDownloadProgress))),
+        tester.element(within(0, find.byKey(const ValueKey('download-card-speed')))),
+        tester.element(within(0, find.byKey(const ValueKey('download-card-eta')))),
+      ];
+      final metricBuilds = List<int>.filled(metricElements.length, 0);
+      final previousBuildHook = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousBuildHook?.call(element, builtOnce);
+        final index = metricElements.indexOf(element);
+        if (index >= 0) metricBuilds[index]++;
+      };
+      late final List<int> heldBuilds;
+      late final List<int> elapsedBuilds;
+      try {
+        for (var tick = 0; tick < 8; tick++) {
+          notifier.publish([row(0, (25 + (tick + 1) * 5) / 100), ...peers]);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        heldBuilds = List<int>.of(metricBuilds);
+        debugPrint(
+          'C24_ACTIVE_TILE_BUILDS hot=${reads[0]} peers=${reads.sublist(1).join(",")}',
+        );
+        expect(reads, [8, 0, 0, 0]);
+        // Rapid progress ticks stay throttled until the 1-second card tick
+        // fires, including both localized metric labels.
+        expect(within(0, find.text('2×  20%')), findsOneWidget);
+        await capture();
+        metricBuilds.fillRange(0, metricBuilds.length, 0);
+        await tester.pump(const Duration(seconds: 1));
+        elapsedBuilds = List<int>.of(metricBuilds);
+      } finally {
+        debugOnRebuildDirtyWidget = previousBuildHook;
+      }
+      // Keep the established C24 frame sequence, with a separate held hash
+      // for the new paired render measurement.
+      final heldFrame = frames.removeLast();
+      debugPrint(
+        'DOWNLOAD_METRIC_CHILD_BUILDS held=$heldBuilds elapsed=$elapsedBuilds',
+      );
       expect(within(0, find.text('2×  65%')), findsOneWidget);
       for (var i = 1; i < ids.length; i++) {
         expect(within(i, find.text('2×  25%')), findsOneWidget);
@@ -1630,6 +1669,27 @@ void main() {
       ], geometry);
       expect(FocusManager.instance.primaryFocus, same(focus));
       await capture();
+      debugPrint(
+        'DOWNLOAD_METRIC_CHILD_FRAMES=${frames.first},$heldFrame,${frames.last}',
+      );
+      const baseline = bool.fromEnvironment('DOWNLOAD_METRIC_CHILD_BASELINE');
+      expect(
+        heldBuilds,
+        List<int>.filled(metricElements.length, baseline ? 8 : 0),
+      );
+      expect(elapsedBuilds, List<int>.filled(metricElements.length, 1));
+      expect(heldFrame, frames.first);
+      expect(frames.last, isNot(heldFrame));
+
+      // A current connection-count change is not a sampled metric, and
+      // must appear immediately without waiting for the next timer tick.
+      notifier.publish([row(0, .70, connections: 3), ...peers]);
+      await tester.pump();
+      expect(within(0, find.text('3×  65%')), findsOneWidget);
+      notifier.publish([row(0, .65), ...peers]);
+      await tester.pump();
+      expect(within(0, find.text('2×  65%')), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus, same(focus));
 
       await tester.tap(button(1, Icons.pause_rounded));
       await tester.pumpAndSettle();

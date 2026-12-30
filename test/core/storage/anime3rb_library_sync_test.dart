@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:animewitcher/core/account/anime3rb_account_models.dart';
 import 'package:animewitcher/core/account/anime3rb_account_service.dart';
@@ -16,6 +17,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../support/memory_storage_service.dart';
 
@@ -287,6 +289,18 @@ class _LocalLibraryStorage extends MemoryStorageService {
   }
 }
 
+final class _PointStorage extends StorageService {
+  int libraryReads = 0;
+
+  @override
+  String? getString(String key) {
+    if (key.startsWith('anime3rb_lib_v1:')) libraryReads++;
+    return super.getString(key);
+  }
+}
+
+const _pointStock = bool.fromEnvironment('ANIME3RB_POINT_STOCK');
+
 void main() {
   final onePiece = MultimediaItem(
     title: 'One Piece',
@@ -295,6 +309,226 @@ void main() {
     provider: Anime3rbProvider.id,
     score: 8.9,
   );
+
+  test('Anime3rb details point reads reuse only validated current library scalars', () async {
+    final root = await Directory.systemTemp.createTemp('aw-anime3rb-points-');
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    Hive.init(root.path);
+    var box = await Hive.openBox<dynamic>('anime3rb-point-fixture');
+    String storageKey(String id) =>
+        'anime3rb_lib_v1:${base64Url.encode(utf8.encode(id))}';
+    final aKey = storageKey('99');
+    final bKey = storageKey('100');
+    MultimediaItem item(int i) => i == 0
+        ? onePiece
+        : MultimediaItem(
+            title: 'Fixture $i',
+            url: 'https://anime3rb.com/titles/fixture-$i',
+            posterUrl: 'https://fixture.invalid/poster-$i.jpg',
+            provider: Anime3rbProvider.id,
+            tags: ['fixture'],
+          );
+    const categories = [
+      LibraryCategory.watching,
+      LibraryCategory.planToWatch,
+      LibraryCategory.completed,
+    ];
+    int rating(int i) => i % 10 + 1;
+    final rows = <String, Object?>{
+      for (var i = 0; i < 240; i++)
+        item(i).url: Anime3rbStoredLibraryEntry(
+          item: item(i),
+          category: categories[i % categories.length],
+          confirmedCategory: categories[i % categories.length],
+          favorite: i.isEven,
+          userRating: rating(i),
+          confirmedUserRating: rating(i),
+          updatedAtMillis: i,
+        ).toJson(),
+      'ignored': const {'item': 7},
+    };
+    final initialRaw = jsonEncode(rows);
+    await box.put(aKey, initialRaw);
+    await box.close();
+    box = await Hive.openBox<dynamic>('anime3rb-point-fixture');
+    final storage = _PointStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend();
+    final account = Anime3rbAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final transport = _LivewireStubTransport();
+    var decodes = 0;
+    var hydrations = 0;
+    final service = Anime3rbLibraryService(
+      storage: storage,
+      accountService: account,
+      backend: HttpAnime3rbLibraryBackend(transport),
+      entriesDecoder: JsonDecoder((key, value) {
+        if (key == null) decodes++;
+        return value;
+      }),
+    )..debugEntryHydrated = () => hydrations++;
+    addTearDown(account.dispose);
+    addTearDown(service.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'fixture=a');
+    final url = onePiece.url;
+    const alias = 'https://www.anime3rb.com/episode/one-piece/1?fixture=1';
+    expect(Anime3rbLibraryService.canonicalWorkUrl(alias), url);
+    storage.libraryReads = 0;
+    for (var i = 0; i < 20; i++) {
+      final index = i * 11;
+      final media = item(index);
+      final lookup = index == 0 ? alias : media.url;
+      final opened = media.copyWith(url: lookup);
+      final expected = (
+        category: categories[index % categories.length],
+        favorite: index.isEven,
+      );
+      expect(service.cachedMembership(lookup), expected);
+      expect(service.cachedUserRating(lookup), rating(index));
+      // These are the actual async details membership/rating entry points.
+      // The known local row must bypass their existing network fallback.
+      expect(await service.fetchMembership(opened), expected);
+      expect(await service.loadUserRating(opened), rating(index));
+    }
+    expect(storage.libraryReads, 80);
+    expect(decodes, _pointStock ? 80 : 1);
+    expect(hydrations, _pointStock ? 80 * 240 : 240);
+    expect(box.get(aKey), initialRaw, reason: 'Reads are never writes');
+    debugPrint(
+      'ANIME3RB_POINT stock=$_pointStock rawReads=${storage.libraryReads} '
+      'decodes=$decodes hydratedEntries=$hydrations',
+    );
+    expect(transport.livewirePosts, isEmpty);
+
+    // A fresh direct Hive write is authoritative, not the initial snapshot.
+    final changed = Map<String, Object?>.of(rows);
+    changed[url] = Map<String, Object?>.of(changed[url] as Map<String, Object?>)
+      ..['category'] = 'completed'
+      ..['confirmedCategory'] = 'completed'
+      ..['favorite'] = false
+      ..['userRating'] = '7'
+      ..['confirmedUserRating'] = '7';
+    final updatedRaw = jsonEncode(changed);
+    await box.put(aKey, updatedRaw);
+    var before = decodes;
+    expect(service.cachedMembership(alias), (
+      category: LibraryCategory.completed, favorite: false,
+    ));
+    expect(await service.loadUserRating(onePiece), 7);
+    expect(decodes, before + (_pointStock ? 2 : 1));
+    expect(box.get(aKey), updatedRaw);
+    // Existing validation drops the whole document when any model throws.
+    await box.put(aKey, jsonEncode({
+      ...changed,
+      'unreadable': {'item': {'title': 17}},
+    }));
+    before = decodes;
+    expect(service.cachedMembership(url), isNull);
+    expect(service.cachedUserRating(url), isNull);
+    expect(decodes, before + (_pointStock ? 2 : 1));
+    await box.put(aKey, '{malformed');
+    expect(service.cachedMembership(url), isNull);
+    expect(service.cachedUserRating(url), isNull);
+    await box.put(aKey, updatedRaw);
+    expect(service.cachedUserRating(url), 7);
+    // A legacy noncanonical storage key has never been a canonical point hit.
+    await box.put(aKey, jsonEncode({
+      'https://www.anime3rb.com/titles/one-piece': changed[url],
+    }));
+    expect(service.cachedMembership(url), isNull);
+    expect(service.cachedUserRating(alias), isNull);
+    await box.put(aKey, updatedRaw);
+    expect(service.cachedMembership(url)?.category, LibraryCategory.completed);
+
+    // Keep the former session alive to demonstrate that identical bytes after
+    // re-authentication are not a hit on the former session's projection.
+    final heldSession = account.session!;
+    before = decodes;
+    final beforeSignedOutReads = storage.libraryReads;
+    await account.signOut(notifyRemote: false);
+    expect(service.cachedMembership(url), isNull);
+    expect(await service.loadUserRating(onePiece), isNull);
+    expect(storage.libraryReads, beforeSignedOutReads);
+    expect(decodes, before);
+    await account.completeBrowserAuth(sessionCookie: 'fixture=a-again');
+    expect(identical(account.session, heldSession), isFalse);
+    expect(service.cachedUserRating(url), 7);
+    expect(decodes, before + 1);
+    await box.put(bKey, jsonEncode({
+      url: Anime3rbStoredLibraryEntry(
+        item: onePiece, category: LibraryCategory.planToWatch,
+        favorite: true, userRating: 10,
+      ).toJson(),
+    }));
+    accountBackend.profile = const Anime3rbProfile(
+      accountId: '100', userSlug: 'other', displayName: 'Other',
+    );
+    await account.completeBrowserAuth(sessionCookie: 'fixture=b');
+    expect(service.cachedMembership(alias), (
+      category: LibraryCategory.planToWatch, favorite: true,
+    ));
+    expect(await service.loadUserRating(onePiece), 10);
+    expect(box.get(aKey), updatedRaw);
+    accountBackend.profile = const Anime3rbProfile(
+      accountId: '99', userSlug: 'tester', displayName: 'Tester',
+    );
+    await account.completeBrowserAuth(sessionCookie: 'fixture=a-return');
+    expect(service.cachedMembership(url)?.category, LibraryCategory.completed);
+    expect(service.cachedUserRating(url), 7);
+
+    // Preserve optimistic publication/rollback in the mutable write path.
+    transport.failNextPostPermanent = true;
+    final observedCategories = <LibraryCategory?>[];
+    await expectLater(service.setCategory(
+      onePiece, LibraryCategory.watching,
+      onLocalChanged: () => observedCategories.add(service.cachedMembership(url)?.category),
+    ), throwsA(isA<Anime3rbPermanentRejectionException>()));
+    expect(observedCategories, [LibraryCategory.watching, LibraryCategory.completed]);
+    transport.failNextPostPermanent = true;
+    final observedRatings = <int?>[];
+    await expectLater(service.setUserRating(
+      onePiece, 3,
+      onLocalChanged: () => observedRatings.add(service.cachedUserRating(url)),
+    ), throwsA(isA<Anime3rbPermanentRejectionException>()));
+    expect(observedRatings, [3, 7]);
+    expect(service.cachedUserRating(url), 7);
+    expect(service.cachedMembership(url), (
+      category: LibraryCategory.completed, favorite: false,
+    ));
+    final persisted = jsonDecode(storage.getString(aKey)!) as Map<String, dynamic>;
+    expect(persisted[url], containsPair('category', 'completed'));
+    expect(persisted[url], containsPair('confirmedUserRating', 7));
+
+    // Independently exercise both retention limits. Compact legacy rows keep
+    // the 1025-row fixture well below the raw-length cap.
+    final many = jsonEncode({
+      for (var i = 0; i < 1025; i++) item(i).url: {
+        'item': {'title': 'Test $i', 'url': item(i).url, 'posterUrl': ''},
+        'category': 'watching', 'favorite': true, 'userRating': 8,
+      },
+    });
+    expect(many.length, lessThan(1024 * 1024));
+    await box.put(aKey, many);
+    before = decodes;
+    expect(service.cachedMembership(url)?.favorite, isTrue);
+    expect(service.cachedUserRating(item(1024).url), 8);
+    expect(decodes, before + 2);
+    await box.put(aKey, jsonEncode({
+      url: changed[url],
+      'ignored-padding': 'x'.padRight(1024 * 1024 + 1, 'x'),
+    }));
+    before = decodes;
+    expect(service.cachedMembership(url)?.favorite, isFalse);
+    expect(await service.loadUserRating(onePiece), 7);
+    expect(decodes, before + 2);
+    await service.wipeLocalSessionData();
+    expect(service.cachedMembership(url), isNull);
+    expect(service.cachedUserRating(url), isNull);
+  });
 
   test('HttpAnime3rbLibraryBackend pulls all 5 shelves + ratings and invokes Livewire addToList/rate', () async {
     final transport = _LivewireStubTransport();

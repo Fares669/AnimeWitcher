@@ -394,8 +394,7 @@ class MyApp extends ConsumerStatefulWidget {
   ConsumerState<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends ConsumerState<MyApp>
-    with WindowListener, WidgetsBindingObserver {
+class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   DateTime? _lastForegroundAccountSyncAt;
   TargetPlatform? _themePlatform;
   AppThemeStyle? _darkThemeStyle;
@@ -407,9 +406,9 @@ class _MyAppState extends ConsumerState<MyApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(_handleEarlyKeyEvent);
-    if (Platform.isMacOS || Platform.isWindows) {
-      windowManager.addListener(this);
-    }
+    // Native window events belong to the title bar and desktop tray. The
+    // app root has no window callbacks of its own; registering here would
+    // keep the native event bridge active even with no real consumer.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_initializeDownloads());
@@ -480,9 +479,6 @@ class _MyAppState extends ConsumerState<MyApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyKeyEvent);
-    if (Platform.isMacOS || Platform.isWindows) {
-      windowManager.removeListener(this);
-    }
     super.dispose();
   }
 

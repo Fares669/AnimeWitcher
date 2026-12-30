@@ -15,6 +15,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 const _title = 'طريق الظلال (4) UHD';
@@ -35,9 +36,12 @@ MultimediaItem _item({String poster = '', String? banner, String? logo}) =>
 Finder get _caption => find.byWidgetPredicate(
   (w) => w is Text && w.data == _title && w.style?.shadows?.isNotEmpty == true,
 );
-Finder _image(String url) => find.byWidgetPredicate(
-  (widget) => widget is CachedNetworkImage && widget.imageUrl == url,
-);
+Finder _image(String url) => find.byWidgetPredicate((widget) {
+  if (widget is! OctoImage) return false;
+  final image = widget.image;
+  final provider = image is ResizeImage ? image.imageProvider : image;
+  return provider is CachedNetworkImageProvider && provider.url == url;
+});
 
 void _prepare(WidgetTester t) {
   t.view.physicalSize = const Size(390, 844);

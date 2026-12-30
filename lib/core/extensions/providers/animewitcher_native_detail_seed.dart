@@ -179,16 +179,33 @@ class _NativeDetailsSeedCache {
   // Preserve only the requested hierarchy (including legacy field names).
   // Even if a test adapter or server returns additional data, it cannot enter
   // the seed cache. Native cards may originally come from full Algolia hits.
-  static Map<String, dynamic> _projectFields(
+  // The mask's shape is constant. Do not split every path again for each
+  // of the many cards returned by one metadata batch.
+  static final _projectedPaths = fieldPaths.map((path) {
+    final split = path.split('.');
+    return (
+      path: path,
+      parent: split.length == 1 ? null : split.first,
+      child: split.length == 1 ? null : split.last,
+    );
+  }).toList(growable: false);
+
+  int _debugLegacyParentDecodes = 0;
+
+  Map<String, dynamic> _projectFields(
     AnimeWitcherNativeProvider provider,
     Map<String, dynamic> source,
   ) {
     final fields = <String, dynamic>{};
+    // Only immutable string parents are shared during this projection.
+    // Keep each original read/normalization for maps and other legacy types.
+    Map<String, ({String raw, Map<String, dynamic> fields})>? legacyParents;
     bool scalar(dynamic value) =>
         value == null || value is String || value is num || value is bool;
-    for (final path in fieldPaths) {
-      final split = path.split('.');
-      if (split.length == 1) {
+    for (final descriptor in _projectedPaths) {
+      final path = descriptor.path;
+      final parentName = descriptor.parent;
+      if (parentName == null) {
         if (!source.containsKey(path)) continue;
         final value = source[path];
         if (path == 'tags' && value is List) {
@@ -198,15 +215,32 @@ class _NativeDetailsSeedCache {
         }
         continue;
       }
-      final parent = provider._readHitMap(source[split.first]);
-      if (!parent.containsKey(split.last)) continue;
-      final value = parent[split.last];
+      final raw = source[parentName];
+      final Map<String, dynamic> parent;
+      if (raw is String) {
+        final previous = legacyParents?[parentName];
+        if (previous != null && previous.raw == raw) {
+          parent = previous.fields;
+        } else {
+          assert(() {
+            _debugLegacyParentDecodes++;
+            return true;
+          }());
+          parent = provider._readHitMap(raw);
+          (legacyParents ??= {})[parentName] = (raw: raw, fields: parent);
+        }
+      } else {
+        parent = provider._readHitMap(raw);
+      }
+      final child = descriptor.child!;
+      if (!parent.containsKey(child)) continue;
+      final value = parent[child];
       if (!scalar(value)) continue;
       final output = fields.putIfAbsent(
-        split.first,
+        parentName,
         () => <String, dynamic>{},
       ) as Map<String, dynamic>;
-      output[split.last] = value;
+      output[child] = value;
     }
     return fields;
   }

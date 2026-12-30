@@ -5125,6 +5125,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
 
   final _detailsSeedCache = _NativeDetailsSeedCache();
 
+  @visibleForTesting
+  int get debugDetailSeedLegacyParentDecodes =>
+      _detailsSeedCache._debugLegacyParentDecodes;
+
   /// Metadata-only preview; synchronous and never starts a network read.
   MultimediaItem? cachedDetailsSeed(MultimediaItem item) =>
       _detailsSeedCache.lookup(this, item);
