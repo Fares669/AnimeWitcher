@@ -15,8 +15,6 @@ import '../../core/extensions/extension_manager.dart';
 import '../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../core/utils/safe_uri.dart';
 
-final _invalidWarmupId = RegExp(r'[/\\\x00-\x1f\x7f]');
-
 /// Only the built-in catalogue participates. A foreign provider may not
 /// resolve to a native document, and manga/anime IDs occupy separate lanes.
 String? nativeDetailsWarmupId(MultimediaItem item) {
@@ -40,12 +38,12 @@ String? nativeDetailsWarmupId(MultimediaItem item) {
       uri.pathSegments.length != 2) {
     return null;
   }
-  final id = AnimeWitcherSyncIds.animeIdFromUri(uri);
+  final id = AnimeWitcherSyncIds.animeIdFromUrl(item.url);
   if (id == null ||
       id == '.' ||
       id == '..' ||
       utf8.encode(id).length > 1500 ||
-      _invalidWarmupId.hasMatch(id)) {
+      RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id)) {
     return null;
   }
   return id;
@@ -128,10 +126,8 @@ class NativeDetailsWarmupCoordinator {
     Object? group,
     Iterable<MultimediaItem> Function()? nearby,
   }) {
-    if (_disposed) return;
-    final id = nativeDetailsWarmupId(item);
-    if (id == null) return;
-    _add(item, id, isCurrent, visible: true);
+    if (_disposed || nativeDetailsWarmupId(item) == null) return;
+    _add(item, isCurrent, visible: true);
     if (nearby != null) {
       final previous = group == null ? null : _groups[group];
       if (previous != null) {
@@ -145,9 +141,7 @@ class NativeDetailsWarmupCoordinator {
         }
         bool current() => window.isCurrent();
         for (final candidate in nearby().take(batchSize)) {
-          if (candidate.contentType == MultimediaContentType.manga) continue;
-          final nearbyId = nativeDetailsWarmupId(candidate);
-          if (nearbyId != null) _add(candidate, nearbyId, current, visible: false);
+          _add(candidate, current, visible: false);
         }
       }
     }
@@ -156,11 +150,12 @@ class NativeDetailsWarmupCoordinator {
 
   void _add(
     MultimediaItem item,
-    String id,
     bool Function() isCurrent, {
     required bool visible,
   }) {
-    if (_recent[id]?.isAfter(_now()) == true) return;
+    if (!visible && item.contentType == MultimediaContentType.manga) return;
+    final id = nativeDetailsWarmupId(item);
+    if (id == null || _recent[id]?.isAfter(_now()) == true) return;
     final previous = _pending[id];
     if (previous != null && previous.visible && !visible) return;
 
@@ -269,8 +264,7 @@ class NativeDetailsWarmup extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = nativeDetailsWarmupId(item);
-    if (id == null) return child;
+    if (nativeDetailsWarmupId(item) == null) return child;
     final ProviderContainer container;
     try {
       // Riverpod owns the scope implementation. Plain card widgets can also
@@ -283,7 +277,6 @@ class NativeDetailsWarmup extends StatelessWidget {
     final ticker = TickerMode.getNotifier(context);
     return _WarmupMarker(
       item: item,
-      validatedId: id,
       group: group,
       nearbyItems: nearbyItems,
       container: container,
@@ -299,7 +292,6 @@ class NativeDetailsWarmup extends StatelessWidget {
 class _WarmupMarker extends SingleChildRenderObjectWidget {
   const _WarmupMarker({
     required this.item,
-    required this.validatedId,
     required this.group,
     required this.nearbyItems,
     required this.container,
@@ -310,7 +302,6 @@ class _WarmupMarker extends SingleChildRenderObjectWidget {
     required super.child,
   });
   final MultimediaItem item;
-  final String validatedId;
   final Object? group;
   final Iterable<MultimediaItem> Function()? nearbyItems;
   final ProviderContainer container;
@@ -358,7 +349,8 @@ class _RenderWarmupMarker extends RenderProxyBox {
   }
 
   void update(_WarmupMarker next) {
-    if (_config.validatedId != next.validatedId ||
+    if (nativeDetailsWarmupId(_config.item) !=
+            nativeDetailsWarmupId(next.item) ||
         _config.group != next.group ||
         _config.container != next.container ||
         _config.route != next.route ||

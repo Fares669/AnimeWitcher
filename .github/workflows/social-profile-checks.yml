@@ -1012,7 +1012,7 @@ jobs:
       - name: Copy paired fixtures and expose original event retention
         run: |
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          for path in test/shared/widgets/native_details_warmup_test.dart test/core/extensions/providers/animewitcher_manga_mapping_allocation_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart; do
+          for path in test/core/extensions/providers/animewitcher_manga_mapping_allocation_test.dart test/core/services/gopeed/gopeed_download_gateway_test.dart; do
             git show "$GITHUB_SHA:$path" > "$path"
           done
           python3 - <<'PYBASE'
@@ -1042,9 +1042,6 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
-      - name: Measure pre-optimization native warmup validation
-        timeout-minutes: 3
-        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=NATIVE_WARMUP_VALIDATION_BASELINE=true --plain-name 'native warmup validation' test/shared/widgets/native_details_warmup_test.dart --reporter expanded
       - name: Measure pre-optimization manga mapping enumerations
         if: ${{ !cancelled() }}
         timeout-minutes: 3

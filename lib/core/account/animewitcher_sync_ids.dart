@@ -9,11 +9,7 @@ class AnimeWitcherSyncIds {
 
   static String? animeIdFromUrl(String rawUrl) {
     final uri = safeTryParseUri(rawUrl);
-    return uri == null ? null : animeIdFromUri(uri);
-  }
-
-  /// Same decoded host/watch identity from an already safely parsed URI.
-  static String? animeIdFromUri(Uri uri) {
+    if (uri == null) return null;
     final host = uri.host.toLowerCase();
     if (host != 'animewitcher.com' && host != 'www.animewitcher.com') {
       return null;
