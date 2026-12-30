@@ -286,18 +286,59 @@ void main() {
       final editor = h.field(t).controller!;
       final focus = h.field(t).focusNode!;
       if (tv) {
-        // Real DPAD entry and return through the existing first-card owner.
+        // Real DPAD entry through the existing first-card owner.
         focus.requestFocus();
         await t.pump();
+        expect(focus.hasPrimaryFocus, isTrue);
         await t.sendKeyEvent(LogicalKeyboardKey.arrowDown);
         await t.pumpAndSettle();
         final first = h.card('عمل old 0');
         expect(first.hitTestable(), findsOneWidget);
         final firstNode = t.widget<MultimediaCard>(first).focusNode;
-        expect(firstNode?.hasFocus, isTrue);
+        expect(firstNode?.hasPrimaryFocus, isTrue);
+
+        // The wide search toolbar is centred, unlike the first RTL poster.
+        // CardsWrapper uses ordinary directional traversal for arrows: move
+        // along the real first row to the tile beneath the editor, then Up.
+        // Do not programmatically return focus or assume that Up from the
+        // outermost poster can reach a control outside its horizontal beam.
+        final editorRect = t.getRect(find.byType(TextField));
+        final firstRect = t.getRect(first);
+        final firstRow = <({int index, Rect rect})>[];
+        for (var i = 0; i < 30; i++) {
+          final card = h.card('عمل old $i');
+          if (card.hitTestable().evaluate().isEmpty) break;
+          final rect = t.getRect(card);
+          if ((rect.center.dy - firstRect.center.dy).abs() > 0.5) break;
+          firstRow.add((index: i, rect: rect));
+        }
+        expect(firstRow.length, greaterThan(2));
+        final aligned = firstRow.reduce((a, b) =>
+            (a.rect.center.dx - editorRect.center.dx).abs() <=
+                (b.rect.center.dx - editorRect.center.dx).abs()
+            ? a
+            : b);
+        expect(aligned.index, greaterThan(0));
+        expect(aligned.rect.center.dx, inExclusiveRange(editorRect.left, editorRect.right));
+        for (var i = 1; i <= aligned.index; i++) {
+          final dx = firstRow[i].rect.center.dx - firstRow[i - 1].rect.center.dx;
+          expect(dx.abs(), greaterThan(1));
+          await t.sendKeyEvent(dx < 0
+              ? LogicalKeyboardKey.arrowLeft
+              : LogicalKeyboardKey.arrowRight);
+          await t.pumpAndSettle();
+          final focused = FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<MultimediaCard>();
+          expect(focused?.title, 'عمل old $i');
+          expect(focus.hasFocus, isFalse);
+        }
         await t.sendKeyEvent(LogicalKeyboardKey.arrowUp);
         await t.pumpAndSettle();
-        expect(focus.hasFocus, isTrue);
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(h.field(t).focusNode, same(focus));
+        expect(h.field(t).controller, same(editor));
+        expect(editor.text, _query);
+        expect(h.offsets, [0]);
         focus.unfocus();
         await t.pumpAndSettle();
       }
