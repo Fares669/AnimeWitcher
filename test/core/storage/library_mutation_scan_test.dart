@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +15,7 @@ final class _CountedBox extends Fake implements Box<dynamic> {
   int valueSteps = 0;
   final writes = <({String operation, dynamic key})>[];
   dynamic failDeleteKey;
+  dynamic failPutKey;
 
   @override
   int get length => rows.length;
@@ -44,6 +47,7 @@ final class _CountedBox extends Fake implements Box<dynamic> {
   @override
   Future<void> put(dynamic key, dynamic value) async {
     writes.add((operation: 'put', key: key));
+    if (key == failPutKey) throw StateError('fixture put failed');
     rows[key] = value;
   }
 
@@ -53,6 +57,28 @@ final class _CountedBox extends Fake implements Box<dynamic> {
     if (key == failDeleteKey) throw StateError('fixture delete failed');
     rows.remove(key);
   }
+}
+
+final class _CopyRejectingMap extends MapBase<dynamic, dynamic> {
+  final source = <dynamic, dynamic>{'url': 'https://fixture.invalid/not-target'};
+  int directReads = 0;
+  int copyWalks = 0;
+  @override
+  Iterable<dynamic> get keys {
+    copyWalks++;
+    throw StateError('fixture custom map cannot be copied');
+  }
+  @override
+  dynamic operator [](Object? key) {
+    directReads++;
+    return source[key];
+  }
+  @override
+  void operator []=(dynamic key, dynamic value) => source[key] = value;
+  @override
+  void clear() => source.clear();
+  @override
+  dynamic remove(Object? key) => source.remove(key);
 }
 
 const _url = 'https://animewitcher.com/watch/fixture';
@@ -65,6 +91,73 @@ MultimediaItem _item() => MultimediaItem(
 );
 
 void main() {
+  test('custom map copy errors stay ahead of later matching rows', () async {
+    final rejecting = _CopyRejectingMap();
+    final box = _CountedBox({
+      'a-custom': rejecting,
+      'b-target': {'url': _url, 'libraryCategory': 'watching'},
+    });
+    final storage = StorageService()..debugBindLibraryBox(box);
+    await expectLater(storage.setLibraryItemCategory(_url, 'completed'), throwsStateError);
+    await expectLater(storage.markLibraryItemSynced(_url, accountUid: 'owner', syncedAt: 42), throwsStateError);
+    expect(rejecting.copyWalks, greaterThanOrEqualTo(2));
+    expect(rejecting.directReads, 0, reason: 'Do not probe custom raw getter before its copy');
+    expect(box.writes, isEmpty);
+  });
+
+  test('unusual keys and malformed URLs keep copy-first behavior and alias rollback', () async {
+    final custom = LinkedHashMap<String, dynamic>(
+      equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
+      hashCode: (value) => value.toLowerCase().hashCode,
+    )
+      ..['URL'] = _url
+      ..['animeWitcherSyncedUid'] = 'custom-owner';
+    expect(custom['url'], _url);
+    final mixed = <dynamic, dynamic>{3: 'legacy', 'url': 'https://fixture.invalid/other'};
+    final missing = <String, dynamic>{'title': 'No URL'};
+    final malformed = <String, dynamic>{'url': 7};
+    final alias = <String, dynamic>{
+      'url': _alias, 'libraryCategory': 'watching', 'isFavorite': '1',
+      'animeWitcherSyncedUid': 'owner-a', 'animeWitcherSyncedAt': 1,
+      'legacy_extra': [true, 7, null],
+    };
+    final duplicate = <String, dynamic>{
+      'url': _url, 'libraryCategory': 'onHold', 'animeWitcherSyncedUid': 'owner-b',
+    };
+    final box = _CountedBox({
+      'a-custom': custom, 'b-mixed': mixed, 'c-missing': missing,
+      'd-malformed': malformed, 'e-alias': alias, 'f-duplicate': duplicate,
+    });
+    final storage = StorageService()..debugBindLibraryBox(box);
+    final copied = <int>[];
+    storage.debugLibraryMutationRowCopy = copied.add;
+    await expectLater(storage.setLibraryItemCategory(_url, 'completed'), throwsA(isA<TypeError>()));
+    expect(copied, [custom.length, mixed.length, missing.length, malformed.length]);
+    expect(box.writes, isEmpty);
+    box.rows.remove('d-malformed');
+    copied.clear();
+    await storage.setLibraryItemCategory(_url, 'completed');
+    expect(copied, [custom.length, mixed.length, missing.length, alias.length]);
+    expect(box.rows['e-alias'], containsPair('libraryCategory', 'completed'));
+    expect(box.rows['e-alias'], containsPair('isFavorite', '1'));
+    expect(alias['libraryCategory'], 'watching');
+    expect(duplicate['libraryCategory'], 'onHold');
+    expect(custom['animeWitcherSyncedUid'], 'custom-owner');
+    final held = box.rows['e-alias'] as Map;
+    box.failPutKey = 'e-alias';
+    copied.clear();
+    await expectLater(storage.markLibraryItemSynced(_url, accountUid: 'new-owner', syncedAt: 70), throwsStateError);
+    expect(copied, [custom.length, mixed.length, missing.length, held.length]);
+    expect(box.rows['e-alias'], same(held));
+    expect(held['animeWitcherSyncedUid'], 'owner-a');
+    expect(held['animeWitcherSyncedAt'], 1);
+    box.failPutKey = null;
+    await storage.markLibraryItemSynced(_url, accountUid: 'new-owner', syncedAt: 70);
+    expect(box.rows['e-alias'], containsPair('animeWitcherSyncedUid', 'new-owner'));
+    expect(box.rows['e-alias'], containsPair('animeWitcherSyncedAt', 70));
+    expect(duplicate['animeWitcherSyncedUid'], 'owner-b');
+  });
+
   test('library mutations retain ordered winners without indexed seeks', () async {
     final box = _CountedBox({
       for (var i = 0; i < 512; i++)

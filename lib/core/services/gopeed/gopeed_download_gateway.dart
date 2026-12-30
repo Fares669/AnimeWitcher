@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -70,6 +71,13 @@ final class GopeedDownloadGateway
   final Map<String, List<GopeedTaskEvent>> _pendingEarlyEvents =
       <String, List<GopeedTaskEvent>>{};
   static const int _maxPendingEarlyEventTasks = 64;
+  int _pendingTaskCreates = 0;
+
+  @visibleForTesting
+  int get debugPendingEarlyEventCount => _pendingEarlyEvents.values.fold(
+    0,
+    (count, events) => count + events.length,
+  );
 
   StreamSubscription<GopeedTaskEvent>? _eventSub;
   Future<void>? _initialization;
@@ -170,34 +178,46 @@ final class GopeedDownloadGateway
       if (displayName.isNotEmpty) kGopeedAwDisplayNameLabel: displayName,
       ...?extraLabels,
     };
-    final gopeedTaskId = await client.createTask(
-      url: spec.url,
-      path: dir,
-      name: fileName,
-      headers: spec.headers,
-      labels: labels,
-      connections: configuredConnections,
-      skipAutoCategorize: true,
-      size: spec.expectedBytes,
-    );
+    // The native engine assigns a fresh ID and can publish start/done
+    // before its create response gets back to Dart. Only during that
+    // window can an unmapped ID belong to a handle we will register.
+    _pendingTaskCreates++;
+    try {
+      final gopeedTaskId = await client.createTask(
+        url: spec.url,
+        path: dir,
+        name: fileName,
+        headers: spec.headers,
+        labels: labels,
+        connections: configuredConnections,
+        skipAutoCategorize: true,
+        size: spec.expectedBytes,
+      );
 
-    final handle = _registerHandle(
-      awTaskId: spec.taskId,
-      gopeedTaskId: gopeedTaskId,
-      configuredConnections: configuredConnections,
-      initialSnapshot: DownloadTransportSnapshot(
-        taskId: spec.taskId,
-        status: DownloadTransportStatus.queued,
-        progress: 0,
-        totalBytes: spec.expectedBytes,
+      final handle = _registerHandle(
+        awTaskId: spec.taskId,
+        gopeedTaskId: gopeedTaskId,
         configuredConnections: configuredConnections,
-        activeConnections: 0,
-      ),
-    );
+        initialSnapshot: DownloadTransportSnapshot(
+          taskId: spec.taskId,
+          status: DownloadTransportStatus.queued,
+          progress: 0,
+          totalBytes: spec.expectedBytes,
+          configuredConnections: configuredConnections,
+          activeConnections: 0,
+        ),
+      );
 
-    _replayEarlyEvents(gopeedTaskId, handle);
-    _notifyActiveTaskCount(force: true);
-    return handle;
+      _replayEarlyEvents(gopeedTaskId, handle);
+      _notifyActiveTaskCount(force: true);
+      return handle;
+    } finally {
+      _pendingTaskCreates--;
+      // Overlapping creates may finish out of order. Keep their early
+      // events until each can replay its own ID. Unresolved events cannot
+      // belong to a later create (fresh IDs) or be replayed by rehydrate.
+      if (_pendingTaskCreates == 0) _pendingEarlyEvents.clear();
+    }
   }
 
   @override
@@ -473,6 +493,10 @@ final class GopeedDownloadGateway
   void _handleTaskEvent(GopeedTaskEvent event) {
     final awTaskId = _gopeedToAw[event.taskId];
     if (awTaskId == null) {
+      // Unknown IDs outside an actual create window have no consumer.
+      // In particular, don't keep progress for an untracked native task
+      // or late events from removed tasks for the entire gateway lifetime.
+      if (_pendingTaskCreates == 0 || _disposed) return;
       // Buffer events arriving before createTask's response returns the ID.
       if (_pendingEarlyEvents.length >= _maxPendingEarlyEventTasks &&
           !_pendingEarlyEvents.containsKey(event.taskId)) {

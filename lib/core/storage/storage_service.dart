@@ -351,13 +351,55 @@ class StorageService {
     }
   }
 
+  // The raw Hive row is read synchronously and is never edited in place.
+  // Restrict the fast probe to ordinary Dart map literals (eager Hive/app
+  // rows). Other map implementations or legacy shapes keep copy-first.
+  static final _plainLibraryMutationRowTypes = <Type>{
+    <dynamic, dynamic>{}.runtimeType,
+    <String, dynamic>{}.runtimeType,
+    <String, Object?>{}.runtimeType,
+    <String, Object>{}.runtimeType,
+    <Object?, Object?>{}.runtimeType,
+  };
+
+  String? _probePlainLibraryMutationUrl(Map<dynamic, dynamic> raw) {
+    if (!_plainLibraryMutationRowTypes.contains(raw.runtimeType)) return null;
+    // Inspect all keys before skipping a copy. Unusual keys or absent/wrong
+    // URL fall through to the exact original decoder/error ordering.
+    Object? source;
+    for (final key in raw.keys) {
+      if (key is! String) return null;
+      if (key == 'url') source = raw[key];
+    }
+    if (source is! String) return null;
+    try {
+      return _canonicalMediaUrl(source);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  void Function(int)? debugLibraryMutationRowCopy;
+
+  Map<dynamic, dynamic> _copyLibraryMutationRow(Map<dynamic, dynamic> raw) {
+    final copy = Map<dynamic, dynamic>.from(raw);
+    assert(() {
+      debugLibraryMutationRowCopy?.call(copy.length);
+      return true;
+    }());
+    return copy;
+  }
+
   ({dynamic key, Map<dynamic, dynamic> row})? _firstLibraryRowForMutation(
     String canonicalUrl,
   ) {
     for (final entry in _libraryRows()) {
       final raw = entry.value;
       if (raw is! Map) continue;
-      final map = Map<dynamic, dynamic>.from(raw);
+      final probedUrl = _probePlainLibraryMutationUrl(raw);
+      if (probedUrl != null && probedUrl != canonicalUrl) continue;
+      final map = _copyLibraryMutationRow(raw);
       if (_canonicalMediaUrl((map['url'] as String?) ?? '') == canonicalUrl) {
         return (key: entry.key, row: map);
       }

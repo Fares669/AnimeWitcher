@@ -40,9 +40,15 @@ String _firstText(
   Map<String, Object?> source,
   Iterable<String> keys, {
   bool preserveWhitespace = false,
+  Map<String, Object?>? fallback,
 }) {
   for (final key in keys) {
-    final value = _text(source[key], preserveWhitespace: preserveWhitespace);
+    // A present null/blank source alias masks the same key in details, just
+    // as the old spread overlay did.
+    final raw = fallback != null && !source.containsKey(key)
+        ? fallback[key]
+        : source[key];
+    final value = _text(raw, preserveWhitespace: preserveWhitespace);
     if (value.trim().isNotEmpty) return value;
   }
   return '';
@@ -71,8 +77,7 @@ String _posterUrl(Map<String, Object?> source) {
   ]);
 }
 
-int? _year(Map<String, Object?> source) {
-  final details = _map(source['details']);
+int? _year(Map<String, Object?> source, Map<String, Object?> details) {
   final candidates = <Object?>[
     details['year'],
     details['release_year'],
@@ -85,15 +90,17 @@ int? _year(Map<String, Object?> source) {
   return null;
 }
 
-ShowStatus _status(Map<String, Object?> source) {
-  final details = _map(source['details']);
-  final value = _firstText(
-    <String, Object?>{
-      'detailsState': details['state'] ?? details['status'],
-      ...source,
-    },
-    const <String>['detailsState', 'statictes', 'status', 'state'],
-  ).toLowerCase();
+ShowStatus _status(Map<String, Object?> source, Map<String, Object?> details) {
+  // Preserve the special detailsState overlay, including an explicitly
+  // null/blank source key suppressing its nested default.
+  final detailsState = source.containsKey('detailsState')
+      ? source['detailsState']
+      : details['state'] ?? details['status'];
+  final preferred = _text(detailsState);
+  final value = (preferred.isNotEmpty
+          ? preferred
+          : _firstText(source, const <String>['statictes', 'status', 'state']))
+      .toLowerCase();
 
   if (value.contains('مكتمل') ||
       value.contains('منتهي') ||
@@ -178,22 +185,23 @@ MultimediaItem mapAnimeWitcherMangaHit(
 }) {
   final id = _stableMangaId(source);
   final details = _map(source['details']);
+  // The original spread maps had normal string-key equality, even if a
+  // caller supplied a custom Map. Normalize once for all overlay reads.
+  final overlaySource = _map(source);
   final title = _firstText(
     source,
     const <String>['name', 'manga_name', 'title'],
   ).replaceFirst(RegExp(r'^!\s*'), '');
   final type = _firstText(source, const <String>['type', 'manga_type']);
   final englishTitle = _firstText(
-    <String, Object?>{
-      ...details,
-      ...source,
-    },
+    overlaySource,
     const <String>[
       'english_title',
       'englishTitle',
       'name_english',
       'manga_name_english',
     ],
+    fallback: details,
   );
   final mangalekPageUrl = _firstText(source, const <String>[
     'mangalek_page_url',
@@ -206,10 +214,11 @@ MultimediaItem mapAnimeWitcherMangaHit(
     'anilistId',
   ]);
   final rating = _map(source['rating']);
-  final year = _year(source);
+  final year = _year(source, details);
   final state = _firstText(
-    <String, Object?>{...details, ...source},
+    overlaySource,
     const <String>['state', 'status', 'statictes'],
+    fallback: details,
   );
   final malScore = _firstText(
     details,
@@ -238,7 +247,7 @@ MultimediaItem mapAnimeWitcherMangaHit(
     contentType: MultimediaContentType.manga,
     provider: 'com.fares669.animewitcher.native',
     year: year,
-    status: _status(source),
+    status: _status(overlaySource, details),
     tags: _tags(source),
     catalogType: _optional(type),
     syncData: <String, String>{

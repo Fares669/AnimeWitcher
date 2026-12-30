@@ -62,6 +62,87 @@ void main() {
     box = Hive.box<dynamic>(StorageService.kLibraryBox);
   });
 
+  test('native sync copies only the selected row from a large decoded Hive shelf', () async {
+    const count = 2000;
+    const baselineName = 'library-mutation-copy-baseline';
+    String urlFor(int i) => 'https://animewitcher.com/watch/sync-$i';
+    final rows = {
+      for (var i = 0; i < count; i++) i: <String, dynamic>{
+        'title': 'Fixture $i', 'url': urlFor(i),
+        'posterUrl': 'https://fixture.invalid/poster/$i',
+        'bannerUrl': null, 'description': 'Synopsis $i',
+        'type': i % 4 == 0 ? 'manga' : 'anime',
+        'catalogType': i % 4 == 0 ? 'Manga' : 'TV', 'year': 2000 + i % 20,
+        'isDubbed': i.isEven, 'provider': 'AnimeWitcher', 'status': 'ongoing',
+        'libraryCategory': 'watching', 'isFavorite': i.isOdd,
+        'updatedAt': i, 'animeWitcherSyncedUid': i.isEven ? 'owner-a' : 'owner-b',
+        'animeWitcherSyncedAt': i - 1,
+        'legacy_extra': {'values': [i, true, null]},
+      },
+    };
+    var baseline = await Hive.openBox<dynamic>(baselineName);
+    await box.putAll(rows);
+    await baseline.putAll(rows);
+    await box.close();
+    await baseline.close();
+    box = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    baseline = await Hive.openBox<dynamic>(baselineName);
+    storage.debugBindLibraryBox(box);
+    var oldMaps = 0;
+    var oldEntries = 0;
+    var newMaps = 0;
+    var newEntries = 0;
+    storage.debugLibraryMutationRowCopy = (size) {
+      newMaps++;
+      newEntries += size;
+    };
+
+    // Exact old first-winner copy traversal for these canonical URL rows.
+    ({dynamic key, Map<dynamic, dynamic> row})? oldFind(String url) {
+      final values = baseline.values.iterator;
+      for (final key in baseline.keys) {
+        if (!values.moveNext()) throw StateError('fixture box order mismatch');
+        final raw = values.current;
+        if (raw is! Map) continue;
+        final copied = Map<dynamic, dynamic>.from(raw);
+        oldMaps++;
+        oldEntries += copied.length;
+        if ((copied['url'] as String?) == url) return (key: key, row: copied);
+      }
+      return null;
+    }
+
+    for (var i = count - 10; i < count; i++) {
+      final url = urlFor(i);
+      final owner = i.isEven ? 'owner-b' : 'owner-a';
+      final syncedAt = 10000 + i;
+      final old = oldFind(url)!;
+      old.row['animeWitcherSyncedUid'] = owner;
+      old.row['animeWitcherSyncedAt'] = syncedAt;
+      await baseline.put(old.key, old.row);
+      final heldRaw = box.get(i) as Map;
+      final heldOwner = heldRaw['animeWitcherSyncedUid'];
+      await storage.markLibraryItemSynced(url, accountUid: owner, syncedAt: syncedAt);
+      expect(box.get(i), baseline.get(i));
+      expect(heldRaw['animeWitcherSyncedUid'], heldOwner,
+        reason: 'Matching row still copied before any mutation');
+      expect((box.get(i) as Map)['updatedAt'], i);
+    }
+    final fieldsPerRow = rows[0]!.length;
+    expect(oldMaps, 19955);
+    expect(oldEntries, 19955 * fieldsPerRow);
+    expect(newMaps, 10);
+    expect(newEntries, 10 * fieldsPerRow);
+    // ignore: avoid_print
+    print('LIBRARY_MUTATION_COPY old_maps=$oldMaps new_maps=$newMaps old_entries=$oldEntries new_entries=$newEntries');
+    await box.close();
+    await baseline.close();
+    box = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    baseline = await Hive.openBox<dynamic>(baselineName);
+    storage.debugBindLibraryBox(box);
+    expect(box.toMap(), baseline.toMap());
+  });
+
   test('library mutation keeps first live alias across mixed Hive keys', () async {
     const canonical = 'https://animewitcher.com/watch/mutation-fixture';
     const alias = ' HTTP://WWW.ANIMEWITCHER.COM/watch/mutation-fixture/extra?x=1 ';

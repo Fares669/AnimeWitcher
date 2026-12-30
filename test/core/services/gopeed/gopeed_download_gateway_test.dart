@@ -102,6 +102,16 @@ final class _FakeTaskRecord {
   };
 }
 
+const _earlyEventWindow = bool.fromEnvironment(
+  'AW_EARLY_EVENT_WINDOW',
+  defaultValue: true,
+);
+
+final class _CreateReplyGate {
+  final entered = Completer<String>();
+  final release = Completer<void>();
+}
+
 final class _FakeGopeedTransport implements GopeedTransport {
   final Map<String, _FakeTaskRecord> tasks = <String, _FakeTaskRecord>{};
   final StreamController<GopeedTaskEvent> _events =
@@ -116,6 +126,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
   int stopCalls = 0;
   int statusPolls = 0;
   Completer<void>? nextStatusGate;
+  final createReplyGates = <_CreateReplyGate>[];
 
   void emit(GopeedTaskEvent event) => _events.add(event);
 
@@ -183,6 +194,11 @@ final class _FakeGopeedTransport implements GopeedTransport {
       );
       if (emitEarlyStartBeforeCreateReturns) {
         emit(GopeedTaskEvent(type: GopeedTaskEventType.start, taskId: id));
+      }
+      if (createReplyGates.isNotEmpty) {
+        final gate = createReplyGates.removeAt(0);
+        gate.entered.complete(id);
+        await gate.release.future;
       }
       return jsonEncode(ok(id));
     }
@@ -574,6 +590,252 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(handle.current.status, DownloadTransportStatus.running);
   });
+
+  const earlyTimeout = Duration(seconds: 3);
+
+  Future<({
+    _CreateReplyGate gate,
+    String nativeId,
+    Future<DownloadTransportHandle> result,
+  })> beginHeldCreate(String name) async {
+    final gate = _CreateReplyGate();
+    transport.createReplyGates.add(gate);
+    final result = gateway.start(
+      DownloadTaskSpecV2(
+        taskId: name,
+        url: 'https://cdn.example/early.mp4',
+        destinationPath: p.join(tempDir.path, '$name.mp4'),
+        expectedBytes: 2048,
+        headers: const <String, String>{},
+        allowPause: true,
+        retries: 1,
+        parallelChunks: 2,
+      ),
+    );
+    // Preserve the original future for assertions, but keep a fixture error
+    // from becoming unhandled before the native-entered barrier completes.
+    unawaited(result.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+    addTearDown(() async {
+      if (!gate.entered.isCompleted) {
+        transport.createReplyGates.remove(gate);
+      } else if (!gate.release.isCompleted) {
+        gate.release.completeError(StateError('fixture aborted'));
+      }
+      try {
+        await result.timeout(earlyTimeout);
+      } catch (_) {}
+    });
+    return (
+      gate: gate,
+      nativeId: await gate.entered.future.timeout(earlyTimeout),
+      result: result,
+    );
+  }
+
+  void emitEarly(String id, GopeedTaskEventType type) {
+    transport.emit(GopeedTaskEvent(type: type, taskId: id));
+  }
+
+  Future<void> drainEarlyEvents() => Future<void>.delayed(Duration.zero);
+
+  test(
+    'unmapped native progress outside create windows is never retained',
+    () async {
+      final recoveredTask = _FakeTaskRecord(
+        id: 'gp_recovered',
+        url: 'https://cdn.example/recovered.mp4',
+        savePath: tempDir.path,
+        fileName: 'recovered.mp4',
+        headers: const {},
+        labels: const {kGopeedAwTaskIdLabel: 'aw_recovered'},
+        connections: 2,
+        total: 2048,
+        downloaded: 800,
+        status: GopeedTaskStatus.pause,
+      );
+      transport.tasks[recoveredTask.id] = recoveredTask;
+      await gateway.initialize().timeout(earlyTimeout);
+      for (var index = 0; index < 1200; index++) {
+        emitEarly(recoveredTask.id, GopeedTaskEventType.progress);
+      }
+      await drainEarlyEvents();
+      final idleCount = gateway.debugPendingEarlyEventCount;
+      expect(idleCount, _earlyEventWindow ? 0 : 1200);
+
+      // Recovering a persisted ID never used the pending-create buffer.
+      final handles = await gateway.rehydrate().timeout(earlyTimeout);
+      final handle = handles.single;
+      expect(handle.current.status, DownloadTransportStatus.paused);
+      expect(handle.current.transferredBytes, 800);
+      expect(
+        await gateway.attach('aw_recovered').timeout(earlyTimeout),
+        same(handle),
+      );
+      expect(gateway.debugPendingEarlyEventCount, idleCount);
+
+      recoveredTask
+        ..status = GopeedTaskStatus.running
+        ..downloaded = 1000;
+      final running = handle.snapshots.firstWhere(
+        (snapshot) => snapshot.status == DownloadTransportStatus.running,
+      );
+      emitEarly(recoveredTask.id, GopeedTaskEventType.start);
+      await running.timeout(earlyTimeout);
+      recoveredTask
+        ..status = GopeedTaskStatus.done
+        ..downloaded = 2048;
+      emitEarly(recoveredTask.id, GopeedTaskEventType.done);
+      await (handle as CompletingDownloadTransportHandleV2).completion.timeout(
+        earlyTimeout,
+      );
+      expect(handle.current.status, DownloadTransportStatus.complete);
+      expect(handle.current.transferredBytes, 2048);
+
+      await gateway.removeTracking(handle.taskId).timeout(earlyTimeout);
+      for (var index = 0; index < 300; index++) {
+        emitEarly(recoveredTask.id, GopeedTaskEventType.progress);
+      }
+      await drainEarlyEvents();
+      final lateCount = gateway.debugPendingEarlyEventCount;
+      expect(lateCount, _earlyEventWindow ? 0 : 1500);
+      // ignore: avoid_print
+      print('GOPEED_EARLY_RETENTION idle1200=$idleCount removed300=$lateCount');
+      await gateway.dispose().timeout(earlyTimeout);
+      expect(gateway.debugPendingEarlyEventCount, 0);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'overlapping creates retain FIFO early events through mapping and replay',
+    () async {
+      final first = await beginHeldCreate('aw_first');
+      final second = await beginHeldCreate('aw_second');
+      // Keep the existing cap of 64 unknown task IDs, even during creates.
+      for (var index = 0; index < 65; index++) {
+        emitEarly('foreign_$index', GopeedTaskEventType.progress);
+      }
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, 64);
+
+      transport.tasks[first.nativeId]!
+        ..status = GopeedTaskStatus.done
+        ..downloaded = 2048;
+      transport.tasks[second.nativeId]!
+        ..status = GopeedTaskStatus.pause
+        ..downloaded = 600;
+      emitEarly(first.nativeId, GopeedTaskEventType.start);
+      emitEarly(first.nativeId, GopeedTaskEventType.done);
+      emitEarly(second.nativeId, GopeedTaskEventType.start);
+      emitEarly(second.nativeId, GopeedTaskEventType.pause);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, 66);
+
+      // Finish in reverse order. Both early start and pause must replay;
+      // the first task's terminal event must survive the second's response.
+      second.gate.release.complete();
+      final secondHandle = await second.result.timeout(earlyTimeout);
+      expect(secondHandle.current.status, DownloadTransportStatus.paused);
+      expect(activeEvents.take(2).map((entry) => entry.$1), [1, 0]);
+      expect(gateway.debugPendingEarlyEventCount, 64);
+
+      // Mapped events continue through the ordinary path while another
+      // create is held. This start isn't added to the pending buffer.
+      transport.tasks[second.nativeId]!
+        ..status = GopeedTaskStatus.running
+        ..downloaded = 900;
+      final running = secondHandle.snapshots.firstWhere(
+        (snapshot) => snapshot.status == DownloadTransportStatus.running,
+      );
+      emitEarly(second.nativeId, GopeedTaskEventType.start);
+      await running.timeout(earlyTimeout);
+      expect(gateway.debugPendingEarlyEventCount, 64);
+
+      final beforeFirst = activeEvents.length;
+      first.gate.release.complete();
+      final firstHandle = await first.result.timeout(earlyTimeout);
+      await (firstHandle as CompletingDownloadTransportHandleV2)
+          .completion
+          .timeout(earlyTimeout);
+      expect(firstHandle.current.status, DownloadTransportStatus.complete);
+      expect(firstHandle.current.transferredBytes, 2048);
+      expect(firstHandle.current.progress, 1);
+      expect(secondHandle.current.status, DownloadTransportStatus.running);
+      expect(
+        activeEvents.skip(beforeFirst).map((entry) => entry.$1),
+        contains(2),
+      );
+      expect(activeEvents.last.$1, 1);
+      expect(
+        await gateway.attach('aw_first').timeout(earlyTimeout),
+        same(firstHandle),
+      );
+      final retained = gateway.debugPendingEarlyEventCount;
+      expect(retained, _earlyEventWindow ? 0 : 62);
+      // ignore: avoid_print
+      print('GOPEED_EARLY_OVERLAP cap=64 pending=66 lastReply=$retained');
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'failed creates retain other concurrent events but release settled windows',
+    () async {
+      final failed = await beginHeldCreate('aw_failed');
+      final survivor = await beginHeldCreate('aw_survivor');
+      emitEarly(failed.nativeId, GopeedTaskEventType.start);
+      emitEarly(survivor.nativeId, GopeedTaskEventType.start);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, 2);
+
+      final error = StateError('native create response failed');
+      final rejection = expectLater(failed.result, throwsA(same(error)));
+      failed.gate.release.completeError(error);
+      await rejection.timeout(earlyTimeout);
+      // Another response is pending: do not clear potential replay events.
+      expect(gateway.debugPendingEarlyEventCount, 2);
+      emitEarly(failed.nativeId, GopeedTaskEventType.progress);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, 3);
+      survivor.gate.release.complete();
+      final survivingHandle = await survivor.result.timeout(earlyTimeout);
+      expect(survivingHandle.current.status, DownloadTransportStatus.running);
+      expect(gateway.debugPendingEarlyEventCount, _earlyEventWindow ? 0 : 2);
+
+      // A final failed create may also leave unknown events. Free them
+      // immediately; future fresh IDs must not inherit these events.
+      final lastFailure = await beginHeldCreate('aw_last_failure');
+      emitEarly(lastFailure.nativeId, GopeedTaskEventType.start);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, _earlyEventWindow ? 1 : 3);
+      final lastRejection = expectLater(
+        lastFailure.result,
+        throwsA(same(error)),
+      );
+      lastFailure.gate.release.completeError(error);
+      await lastRejection.timeout(earlyTimeout);
+      expect(gateway.debugPendingEarlyEventCount, _earlyEventWindow ? 0 : 3);
+
+      // Disposal while a response is outstanding clears the buffer, and a
+      // subsequent failed response / native event must not resurrect it.
+      final disposing = await beginHeldCreate('aw_disposing');
+      emitEarly(disposing.nativeId, GopeedTaskEventType.start);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, _earlyEventWindow ? 1 : 4);
+      await gateway.dispose().timeout(earlyTimeout);
+      expect(gateway.debugPendingEarlyEventCount, 0);
+      emitEarly(disposing.nativeId, GopeedTaskEventType.progress);
+      final disposedRejection = expectLater(
+        disposing.result,
+        throwsA(same(error)),
+      );
+      disposing.gate.release.completeError(error);
+      await disposedRejection.timeout(earlyTimeout);
+      await drainEarlyEvents();
+      expect(gateway.debugPendingEarlyEventCount, 0);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
 
   test(
     'steady progress throttles platform summaries but not snapshots or lifecycle',

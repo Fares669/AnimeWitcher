@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/rendering.dart';
 
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -22,7 +26,170 @@ MultimediaItem _item(
 
 Future<void> _settle() => Future<void>.delayed(Duration.zero);
 
+class _CountedWarmupItem extends MultimediaItem {
+  _CountedWarmupItem(int index)
+      : currentUrl = 'https://animewitcher.com/watch/counted-$index',
+        super(title: 'Title $index', url: 'https://animewitcher.com/watch/counted-$index', posterUrl: '', provider: animeWitcherNativeProviderId, contentType: MultimediaContentType.anime);
+  String currentUrl;
+  int urlReads = 0;
+  @override String get url { urlReads++; return currentUrl; }
+}
+class _ObservedWarmup extends NativeDetailsWarmupCoordinator {
+  _ObservedWarmup(List<String> warmed) : super(prefetch: (items) async {
+    warmed.addAll(items.map((item) => (item as _CountedWarmupItem).currentUrl));
+  });
+  int offers = 0;
+  @override void offer(MultimediaItem item, {required bool Function() isCurrent, Object? group, Iterable<MultimediaItem> Function()? nearby}) {
+    offers++;
+    super.offer(item, isCurrent: isCurrent, group: group, nearby: nearby);
+  }
+}
+const _validationFrame = ValueKey('native-warmup-validation-frame');
+Future<String> _validationPixels(WidgetTester t) async {
+  final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_validationFrame));
+  return (await t.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+      return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+    } finally { image.dispose(); }
+  }))!;
+}
+const _validationBaseline = bool.fromEnvironment('NATIVE_WARMUP_VALIDATION_BASELINE');
+
 void main() {
+  test('native warmup validation reuses each accepted anchor identity', () async {
+    final warmed = <String>[];
+    final coordinator = _ObservedWarmup(warmed);
+    addTearDown(coordinator.dispose);
+    final anchor = _CountedWarmupItem(100);
+    final nearby = [for (var i=101;i<109;i++) _CountedWarmupItem(i)];
+    coordinator.offer(anchor, isCurrent: () => true, group: 'lane', nearby: () => nearby);
+    coordinator.offer(anchor, isCurrent: () => true, group: 'lane', nearby: () => fail('A current window must not re-enumerate'));
+    final neighborReads = nearby.fold<int>(0,(sum,item)=>sum+item.urlReads);
+    debugPrint('NATIVE_WARMUP_VALIDATION offers=2 anchor_reads=${anchor.urlReads} nearby_reads=$neighborReads');
+    expect(anchor.urlReads,_validationBaseline?8:2);
+    expect(neighborReads,_validationBaseline?16:8);
+    await _settle();
+    expect(warmed,[anchor.currentUrl,...nearby.map((item)=>item.currentUrl)]);
+    final changed = _CountedWarmupItem(500)..currentUrl = 'https://else.test/watch/counted-500';
+    coordinator.offer(changed,isCurrent:()=>true);
+    await _settle();
+    expect(warmed,hasLength(9));
+    changed.currentUrl = 'https://animewitcher.com/watch/counted-501';
+    coordinator.offer(changed,isCurrent:()=>true);
+    await _settle();
+    expect(warmed.last,changed.currentUrl);
+    expect(warmed,hasLength(10));
+  });
+
+  testWidgets('native warmup validation keeps mounted card identity without repeated URI work', (t) async {
+    t.view.physicalSize = const Size(390,844);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final warmed = <String>[];
+    final coordinator = _ObservedWarmup(warmed);
+    final container = ProviderContainer(overrides: [nativeDetailsWarmupCoordinatorProvider.overrideWithValue(coordinator)]);
+    container.read(nativeDetailsWarmupCoordinatorProvider);
+    final refresh = ValueNotifier(0);
+    final focus = FocusNode(debugLabel: 'native warmup retained card');
+    final rows = [for(var i=0;i<8;i++) _CountedWarmupItem(i)];
+    final taps = <String>[];
+    addTearDown(() {refresh.dispose(); focus.dispose(); container.dispose(); coordinator.dispose();});
+    await t.pumpWidget(UncontrolledProviderScope(container:container, child:MaterialApp(theme:ThemeData.dark(),home:Scaffold(body:RepaintBoundary(key:_validationFrame,child:Directionality(textDirection:TextDirection.rtl, child:ValueListenableBuilder<int>(valueListenable:refresh,builder:(_,_,_)=>Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      for(var i=0;i<rows.length;i++) NativeDetailsWarmup(key:ValueKey('native-slot-$i'),item:rows[i],child:SizedBox(height:56,child:TextButton(focusNode:i==0?focus:null,onPressed:()=>taps.add(rows[i].title),child:Text(rows[i].title)))),
+    ]))))))));
+    await t.pumpAndSettle();
+    focus.requestFocus();
+    await t.pumpAndSettle();
+    expect(warmed.toSet(),rows.map((item)=>item.currentUrl).toSet());
+    expect(focus.hasPrimaryFocus,isTrue);
+    final first=find.byKey(const ValueKey('native-slot-0'));
+    expect(Directionality.of(t.element(first)),TextDirection.rtl);
+    final rect=t.getRect(first);
+    final element=t.element(first);
+    final beforeHash=await _validationPixels(t);
+    for(final item in rows) {item.urlReads=0;}
+    final offersBefore=coordinator.offers;
+    for(var i=1;i<=20;i++) {
+      refresh.value=i;
+      await t.pump(const Duration(milliseconds:16));
+      expect(t.element(first),same(element));
+      expect(t.getRect(first),rect);
+      expect(focus.hasPrimaryFocus,isTrue);
+    }
+    await t.pumpAndSettle();
+    final reads=rows.fold<int>(0,(sum,item)=>sum+item.urlReads);
+    final offers=coordinator.offers-offersBefore;
+    final afterHash=await _validationPixels(t);
+    debugPrint('NATIVE_WARMUP_VALIDATION mounted=8 rebuilds=20 uri_reads=$reads extra_offers=$offers frame=$beforeHash/$afterHash');
+    expect(reads,8*20*(_validationBaseline?6:1)+offers*(_validationBaseline?4:1));
+    expect(afterHash,beforeHash);
+    expect(warmed.toSet(),rows.map((item)=>item.currentUrl).toSet());
+    final previous=rows[0];
+    rows[0]=_CountedWarmupItem(999);
+    refresh.value++;
+    await t.pumpAndSettle();
+    expect(warmed,contains(rows[0].currentUrl));
+    expect(focus.hasPrimaryFocus,isTrue);
+    await t.tap(find.text(rows[0].title));
+    await t.pumpAndSettle();
+    expect(taps,[rows[0].title]);
+    expect(previous.currentUrl,isNot(rows[0].currentUrl));
+    expect(t.takeException(),isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a changed native warmup identity revalidates queued and retired callbacks', (t) async {
+    final item = _CountedWarmupItem(700);
+    final warmed = <String>[];
+    final coordinator = _ObservedWarmup(warmed);
+    final container = ProviderContainer(overrides: [nativeDetailsWarmupCoordinatorProvider.overrideWithValue(coordinator)]);
+    container.read(nativeDetailsWarmupCoordinatorProvider);
+    final refresh=ValueNotifier(0);
+    addTearDown(() {refresh.dispose();container.dispose();coordinator.dispose();});
+    WidgetsBinding.instance.addPostFrameCallback((_) {item.currentUrl='https://else.test/watch/counted-700';});
+    await t.pumpWidget(UncontrolledProviderScope(container:container,child:MaterialApp(home:Scaffold(body:Center(child:ValueListenableBuilder<int>(valueListenable:refresh,builder:(_,_,_)=>NativeDetailsWarmup(item:item,child:const SizedBox.square(dimension:100))))))));
+    await t.pumpAndSettle();
+    expect(coordinator.offers,greaterThan(0));
+    expect(warmed,isEmpty);
+    item.currentUrl='https://animewitcher.com/watch/counted-new';
+    refresh.value++;
+    await t.pumpAndSettle();
+    expect(warmed,[item.currentUrl]);
+    item.currentUrl='https://animewitcher.com/watch/a%2Fb';
+    refresh.value++;
+    await t.pumpAndSettle();
+    expect(warmed,['https://animewitcher.com/watch/counted-new']);
+    item.currentUrl='https://animewitcher.com/watch/counted-last';
+    refresh.value++;
+    await t.pumpAndSettle();
+    expect(warmed,['https://animewitcher.com/watch/counted-new', item.currentUrl]);
+    expect(t.takeException(),isNull);
+    await t.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('native identity parsing preserves exact escaped and manga gates', () async {
+    String? anime(String url) => nativeDetailsWarmupId(_item(1,url:url));
+    expect(anime('https://animewitcher.com/WATCH/%20abc%20'),'abc');
+    expect(anime('https://animewitcher.com/watch/a%252Fb'),'a%2Fb');
+    expect(anime('https://animewitcher.com/watch/a%ZZ'),'a%ZZ');
+    for(final url in ['https://animewitcher.com/watch/a%2Fb','https://animewitcher.com/watch/a%5Cb','https://user@animewitcher.com/watch/abc','ftp://animewitcher.com/watch/abc','https://animewitcher.com/watch/abc/episodes']) {expect(anime(url),isNull);}
+    expect(anime('https://animewitcher.com/watch/${'a'*1501}'),isNull);
+    expect(anime('https://animewitcher.com/watch/${Uri.encodeComponent('ش'*750)}'),'ش'*750);
+    expect(anime('https://animewitcher.com/watch/${Uri.encodeComponent('ش'*751)}'),isNull);
+    final visible=_item(10,type:MultimediaContentType.manga,url:'https://animewitcher.com/manga/manga-10');
+    final hidden=_item(11,type:MultimediaContentType.manga,url:'https://animewitcher.com/manga/manga-11');
+    expect(nativeDetailsWarmupId(visible),'manga:manga-10');
+    expect(nativeDetailsWarmupId(_item(10,type:MultimediaContentType.manga,url:'https://animewitcher.com/manga/manga-10?invalid=1')),isNull);
+    final warmed=<String?>[];
+    final coordinator=NativeDetailsWarmupCoordinator(prefetch:(items) async=>warmed.addAll(items.map(nativeDetailsWarmupId)));
+    addTearDown(coordinator.dispose);
+    coordinator.offer(visible,isCurrent:()=>true,nearby:()=>[hidden,_item(12)]);
+    await _settle();
+    expect(warmed,['manga:manga-10','anime-12']);
+  });
+
   test('only explicit native anime identities can be speculatively requested', () {
     expect(nativeDetailsWarmupId(_item(1)), 'anime-1');
     expect(
