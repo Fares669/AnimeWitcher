@@ -83,6 +83,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
   ({bool main, bool supporting, double width, double height})? _characterHeight;
   bool _listeningForFontChanges = false;
+  bool _layoutShowsCharacters = false;
 
   @override
   void initState() {
@@ -169,9 +170,14 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
 
   void _handleTabTick() {
     if (_tabController.indexIsChanging) return;
-    // The body is as tall as the tab being read, so a change of tab is a
-    // change of height.
-    if (mounted) setState(() {});
+    // Similar and Related share the same body geometry. The pager and
+    // indicator already follow their controller; only a transition into
+    // or out of Characters requires the surrounding layout to rebuild.
+    final showsCharacters =
+        _tabController.index == detailsExtraCharactersTabIndex;
+    if (mounted && showsCharacters != _layoutShowsCharacters) {
+      setState(() {});
+    }
   }
 
   /// A tap selects immediately via TabBar.onTap. A drag can move the
@@ -308,8 +314,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
           bodyWidth,
           rows: rows,
         );
-        final bodyHeight =
-            _tabController.index == detailsExtraCharactersTabIndex
+        _layoutShowsCharacters =
+            _tabController.index == detailsExtraCharactersTabIndex;
+        final bodyHeight = _layoutShowsCharacters
             ? math.max(
                 gridHeight,
                 _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),

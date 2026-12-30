@@ -6133,6 +6133,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     'isFiller',
   };
 
+  // ListDocuments may omit unused fields at the source. Keep the complete
+  // intro map separately from the card decoder, and use the same mask on
+  // every page so continuation tokens remain valid.
+  static final _episodeCollectionMaskQuery = <String>[
+    ..._episodeCollectionFieldNames,
+    'intro',
+  ].map((field) => 'mask.fieldPaths=${Uri.encodeQueryComponent(field)}').join('&');
+
   Map<String, dynamic> _episodeCollectionFields(dynamic raw) =>
       <String, dynamic>{
         for (final entry in _readHitMap(raw).entries)
@@ -6146,9 +6154,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     String nextToken = '';
     final seenTokens = <String>{};
     var reachedServer = false;
+    final collectionUrl =
+        '${_firestoreUrl('anime_list/$animeId/episodes')}?pageSize=1000&$_episodeCollectionMaskQuery';
     for (var page = 0; page < 20; page++) {
-      var url =
-          '${_firestoreUrl('anime_list/$animeId/episodes')}?pageSize=1000';
+      var url = collectionUrl;
       if (nextToken.isNotEmpty) {
         url += '&pageToken=${Uri.encodeQueryComponent(nextToken)}';
       }

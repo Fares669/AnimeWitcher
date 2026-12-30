@@ -383,6 +383,120 @@ void main() {
     },
   );
 
+  testWidgets('settled equal-height extra tabs do not rebuild the section', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1440, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final visited = <int>[];
+    final similar = [_item('Similar One', 'trace-s1'), _item('Similar Two', 'trace-s2')];
+    final related = [_item('Related One', 'trace-r1'), _item('Related Two', 'trace-r2')];
+    await tester.pumpWidget(
+      _app(
+        ListView(children: [
+          DetailsExtraTabs(
+            similar: AsyncData(similar),
+            related: AsyncData(related),
+            relatedHasMore: false,
+            cast: AsyncData([
+              ..._mainActors(2),
+              _actor(id: 'trace-cast', name: 'Support One', role: 'شخصية ثانوية'),
+            ]),
+            onTabBecameVisible: visited.add,
+            onAnimeTap: (_) {},
+            onCharacterTap: (_) {},
+          ),
+        ]),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final body = find.byKey(const ValueKey('details-extra-tab-view'));
+    final similarFirst = find.byKey(const ValueKey('similar-0'));
+    final similarSecond = find.byKey(const ValueKey('similar-1'));
+    final relatedFirst = find.byKey(const ValueKey('related-0'));
+    final relatedSecond = find.byKey(const ValueKey('related-1'));
+    final section = tester.element(find.byType(DetailsExtraTabs));
+    final controller = tester.widget<TabBar>(find.byType(TabBar)).controller!;
+    final bodyBounds = tester.getRect(body);
+    final similarBounds = tester.getRect(similarFirst);
+    expect(Directionality.of(section), TextDirection.rtl);
+    expect(visited, [detailsExtraSimilarTabIndex]);
+    expect(similarBounds.left, greaterThan(tester.getRect(similarSecond).left));
+    Future<void> tapTab(int index) async {
+      final label = switch (index) {
+        detailsExtraSimilarTabIndex => animeWitcherSimilarTabLabel,
+        detailsExtraRelatedTabIndex => animeWitcherRelatedTabLabel,
+        _ => animeWitcherCharactersTabLabel,
+      };
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(controller.index, index);
+      expect(controller.offset, 0);
+    }
+    await tapTab(detailsExtraRelatedTabIndex);
+    final relatedBounds = tester.getRect(relatedFirst);
+    expect(relatedBounds.left, greaterThan(tester.getRect(relatedSecond).left));
+    expect(tester.getRect(body), bodyBounds);
+    await tapTab(detailsExtraSimilarTabIndex);
+    var builds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      previous?.call(element, builtOnce);
+      if (identical(element, section)) builds++;
+    };
+    const switches = 8;
+    const baseline = bool.fromEnvironment('DETAILS_EQUAL_TABS_BASELINE');
+    try {
+      for (var i = 0; i < switches; i++) {
+        final toRelated = i.isEven;
+        await tapTab(toRelated ? detailsExtraRelatedTabIndex : detailsExtraSimilarTabIndex);
+        final active = toRelated ? relatedFirst : similarFirst;
+        final inactive = toRelated ? similarFirst : relatedFirst;
+        expect(active.hitTestable(), findsOneWidget);
+        expect(inactive.hitTestable(), findsNothing);
+        expect(tester.getRect(active), toRelated ? relatedBounds : similarBounds);
+        expect(tester.getRect(body), bodyBounds);
+        expect(tester.element(find.byType(DetailsExtraTabs)), same(section));
+      }
+      debugPrint('DETAILS_EQUAL_TABS settled_switches=$switches section_builds=$builds');
+      expect(builds, baseline ? switches : 0);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    expect(visited, [detailsExtraSimilarTabIndex, detailsExtraRelatedTabIndex]);
+    final distance = bodyBounds.width * 0.75;
+    await tester.timedDrag(body, Offset(distance, 0), const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(controller.index, detailsExtraRelatedTabIndex);
+    expect(relatedFirst.hitTestable(), findsOneWidget);
+    expect(tester.getRect(body), bodyBounds);
+    await tester.timedDrag(body, Offset(-distance, 0), const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(controller.index, detailsExtraSimilarTabIndex);
+    expect(similarFirst.hitTestable(), findsOneWidget);
+    expect(tester.getRect(body), bodyBounds);
+    await tapTab(detailsExtraRelatedTabIndex);
+    await tester.tap(find.text(animeWitcherCharactersTabLabel));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _settleCharacterRails(tester);
+    expect(controller.index, detailsExtraCharactersTabIndex);
+    expect(controller.offset, 0);
+    final main = find.byKey(const ValueKey('details-character-rail-Main'));
+    final supporting = find.byKey(const ValueKey('details-character-rail-Supporting'));
+    expect(main, findsOneWidget);
+    expect(supporting, findsOneWidget);
+    final characterBounds = tester.getRect(body);
+    expect(characterBounds.height, greaterThan(bodyBounds.height));
+    expect(tester.getRect(main).bottom, lessThan(tester.getRect(supporting).top));
+    expect(tester.getRect(supporting).bottom, lessThanOrEqualTo(characterBounds.bottom + 1));
+    await tapTab(detailsExtraRelatedTabIndex);
+    expect(tester.getRect(body), bodyBounds);
+    expect(relatedFirst.hitTestable(), findsOneWidget);
+    expect(visited, [detailsExtraSimilarTabIndex, detailsExtraRelatedTabIndex, detailsExtraCharactersTabIndex]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('character tab remeasures height for changed text layout', (
     tester,
   ) async {

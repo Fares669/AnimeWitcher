@@ -2419,7 +2419,8 @@ typedef _ThrottledDownloadMetrics = ({
   Duration timeRemaining,
 });
 
-class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
+class _DownloadItemTileState extends ConsumerState<_DownloadItemTile>
+    with WidgetsBindingObserver {
   static const Duration _metricsRefreshInterval = Duration(seconds: 1);
 
   final _rowFocus = FocusNode(debugLabel: 'Download queue row');
@@ -2430,6 +2431,63 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   TaskStatus? _metricsStatus;
   _ThrottledDownloadMetrics? _displayedMetrics;
   _ThrottledDownloadMetrics? _latestIncomingMetrics;
+  bool _metricsRouteVisible = false;
+  bool _metricsAppVisible = true;
+  bool _observingMetricsLifecycle = false;
+  bool _refreshMetricsOnReturn = false;
+
+  static bool _isMetricsAppVisible(AppLifecycleState? state) =>
+      state != AppLifecycleState.hidden &&
+      state != AppLifecycleState.paused &&
+      state != AppLifecycleState.detached;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_metricsRouteVisible != visible) {
+      _metricsRouteVisible = visible;
+      _syncMetricsTimer();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_observingMetricsLifecycle) return;
+    final visible = _isMetricsAppVisible(state);
+    if (_metricsAppVisible == visible) return;
+    _metricsAppVisible = visible;
+    _syncMetricsTimer();
+    if (visible && mounted && _refreshMetricsOnReturn) setState(() {});
+  }
+
+  void _syncMetricsTimer() {
+    final running = _metricsStatus == TaskStatus.running;
+    final observeLifecycle = running && _metricsRouteVisible;
+    if (observeLifecycle != _observingMetricsLifecycle) {
+      _observingMetricsLifecycle = observeLifecycle;
+      final binding = WidgetsBinding.instance;
+      if (observeLifecycle) {
+        _metricsAppVisible = _isMetricsAppVisible(binding.lifecycleState);
+        binding.addObserver(this);
+      } else {
+        binding.removeObserver(this);
+      }
+    }
+
+    // Retained hidden routes and background apps have no UI to refresh.
+    // Inactive desktop windows and non-opaque routes may still be visible.
+    if (!running || !_metricsRouteVisible || !_metricsAppVisible) {
+      _refreshMetricsOnReturn = running;
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+      return;
+    }
+    _metricsTimer ??= Timer.periodic(
+      _metricsRefreshInterval,
+      (_) => _onMetricsTick(),
+    );
+  }
 
   String _progressKey(DownloadItem row) {
     final logical = row.logicalId?.trim();
@@ -2453,6 +2511,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         ((previous.totalPages ?? 0) <= 0) != ((incoming.totalPages ?? 0) <= 0);
     _metricsTaskId = metricsKey;
     _metricsStatus = status;
+    if (identityOrStatusChanged) _refreshMetricsOnReturn = false;
 
     if (identityOrStatusChanged ||
         pageTotalResolved ||
@@ -2460,32 +2519,22 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       _displayedMetrics = incoming;
     }
 
-    if (status == TaskStatus.running) {
-      _metricsTimer ??= Timer.periodic(
-        _metricsRefreshInterval,
-        (_) => _onMetricsTick(),
-      );
-    } else {
-      _metricsTimer?.cancel();
-      _metricsTimer = null;
+    _syncMetricsTimer();
+    if (_refreshMetricsOnReturn && _metricsTimer != null) {
+      _refreshMetricsOnReturn = false;
+      // The row may have new in-memory metrics while it was parked. Render
+      // them on its first visible build, with the current task identity.
+      _displayedMetrics = _sampleMetrics() ?? incoming;
     }
   }
 
-  void _onMetricsTick() {
-    if (!mounted || _metricsStatus != TaskStatus.running) {
-      _metricsTimer?.cancel();
-      _metricsTimer = null;
-      return;
-    }
-    if (!TickerMode.valuesOf(context).enabled) return;
-
+  _ThrottledDownloadMetrics? _sampleMetrics() {
     final logicalId = item.logicalId?.trim() ?? '';
     final liveSnapshot = logicalId.isEmpty
         ? null
         : ref.read(downloadLiveSnapshotLookupProvider)(logicalId, item.id);
     final incoming = _latestIncomingMetrics;
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
-    final _ThrottledDownloadMetrics? next;
     if (liveSnapshot != null) {
       final totalPages = liveSnapshot.totalPages ?? item.totalPages;
       final effectiveTotal =
@@ -2493,7 +2542,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
           ? liveSnapshot.totalBytes
           : (incoming?.totalBytes ?? item.totalBytes);
       final running = liveSnapshot.status == DownloadTransportStatus.running;
-      next = (
+      return (
         progress: isChapter && (totalPages ?? 0) <= 0
             ? null
             : visibleDownloadFractionFromProjection(
@@ -2507,10 +2556,20 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         networkSpeedMBps: running ? liveSnapshot.networkSpeedMBps : -1,
         timeRemaining: running ? liveSnapshot.timeRemaining : Duration.zero,
       );
-    } else {
-      next = incoming;
     }
+    return incoming;
+  }
 
+  void _onMetricsTick() {
+    if (!mounted ||
+        _metricsStatus != TaskStatus.running ||
+        !_metricsRouteVisible ||
+        !_metricsAppVisible) {
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+      return;
+    }
+    final next = _sampleMetrics();
     if (next != null && next != _displayedMetrics) {
       setState(() {
         _displayedMetrics = next;
@@ -2600,6 +2659,10 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
   @override
   void dispose() {
+    if (_observingMetricsLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observingMetricsLifecycle = false;
+    }
     _metricsTimer?.cancel();
     _metricsTimer = null;
     _rowFocus.dispose();

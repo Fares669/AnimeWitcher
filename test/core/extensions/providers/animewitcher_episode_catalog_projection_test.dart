@@ -5,9 +5,11 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'firestore_wire_fixture.dart';
 
 const _url = 'https://fixture.invalid/watch/c13-episode-show';
 const _showPath = '/anime_list/c13-episode-show';
@@ -231,7 +233,155 @@ List<Object?> _expectedRow(int n, {String? title}) => [
   DubStatus.none,
 ];
 
+const _expectedEpisodeMask = <String>[
+  'doc_id', 'id', 'episode_id', 'name', 'episode_name', 'episodeName',
+  'episode_number', 'episodeNumber', 'episode', 'ep', 'number',
+  'sortOrder', 'sort_order', 'sort', 'title_translated', 'titleTranslated',
+  'title_ar', 'titleAr', 'arabic_title', 'arabicTitle', 'title_en',
+  'titleEn', 'title_english', 'titleEnglish', 'english_title', 'englishTitle',
+  'episode_title', 'episodeTitle', 'title', 'thumb_uri', 'image',
+  'image_url', 'poster', 'filler', 'is_filler', 'isFiller', 'intro',
+];
+
 void main() {
+  test('episode ListDocuments sends only catalog aliases and full intro on every page', () async {
+    const token = 'fixture next+page / %';
+    final unused = _IgnoredFieldWork();
+    Map<String, dynamic> normal(int n) => _document('episode-$n', {
+      ..._episodeFields(n, unused: unused),
+      if (n == 1) 'intro': _m({
+        '1_start': _i(12), '2_end': _i(101), 'future_intro_field': _s('kept whole'),
+      }),
+    });
+    final pages = <String, _Page>{
+      '': (docs: [for (var n = 548; n >= 1; n--) normal(n)], nextToken: token),
+      token: (docs: [
+        for (var n = 612; n > 548; n--) normal(n),
+        _document('duplicate-first', _episodeFields(12, title: 'Later duplicate')),
+        _document('episode-613', {
+          'episode_id': _s('episode-613'),
+          'episodeNumber': _s(' ٠٦١٣٫٥ '),
+          'episode_name': _s(' الحلقة ٦١٣ والأخيرة '),
+          'sortOrder': _i(613),
+          'episodeTitle': _m({'ar_SA': _s('المغامرة &amp; العودة')}),
+          'image_url': _s('https://image.invalid/variant.jpg'),
+          'is_filler': {'booleanValue': true},
+        }),
+        _document('movie-sub', {
+          'episode': _i(0), 'episodeName': _s(' مترجم '), 'sort': _i(614),
+          'poster': _s('https://image.invalid/sub.jpg'),
+          'intro': _m({'1_start': _i(12000), '2_end': _i(101000)}),
+        }),
+        _document('movie-dub', {
+          'id': _s('movie-dub'), 'ep': _i(0), 'episode_name': _s('مدبلج'),
+          'sort_order': _i(615), 'image': _s('https://image.invalid/dub.jpg'),
+          'isFiller': {'booleanValue': true},
+        }),
+        _document('episode-614', {
+          'number': _s(' ٠٦١٤ '), 'name': _s('Episode 614'), 'sort': _i(616),
+          'title': _m({'customLocale': _s('عنوان احتياطي')}),
+        }),
+      ], nextToken: null),
+    };
+    final requests = <Uri>[];
+    final masks = <List<String>>[];
+    var fullBytes = 0;
+    var deliveredBytes = 0;
+    final wire = FirestoreWireAdapter((request) {
+      final uri = request.uri;
+      expect(request.method, 'GET');
+      expect(request.headers['Accept'], 'application/json');
+      expect(uri.host, 'firestore.googleapis.com');
+      expect(uri.path, endsWith(_episodePath));
+      expect(uri.queryParameters['pageSize'], '1000');
+      requests.add(uri);
+      final mask = uri.queryParametersAll['mask.fieldPaths'] ?? const <String>[];
+      masks.add(mask);
+      final page = pages[uri.queryParameters['pageToken'] ?? '']!;
+      Map<String, dynamic> body(List<Map<String, dynamic>> docs) => {
+        'documents': docs,
+        if (page.nextToken != null) 'nextPageToken': page.nextToken,
+      };
+      final full = jsonEncode(body(page.docs));
+      fullBytes += utf8.encode(full).length;
+      final supplied = mask.isEmpty ? page.docs : [
+        for (final doc in page.docs) {
+          ...doc,
+          'fields': {
+            for (final entry in Map<String, dynamic>.from(doc['fields'] as Map).entries)
+              if (mask.contains(entry.key)) entry.key: entry.value,
+          },
+        },
+      ];
+      final encoded = jsonEncode(body(supplied));
+      deliveredBytes += utf8.encode(encoded).length;
+      return ResponseBody.fromString(encoded, 200,
+        headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+    });
+    final dio = Dio()..httpClientAdapter = wire;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(dio, SettingsRepository(MemoryStorageService()));
+    final episodes = await provider.getEpisodes(_url);
+    expect(episodes, hasLength(616));
+    expect(episodes.take(612).map(_visibleRecord), [
+      for (var n = 1; n <= 612; n++) _expectedRow(n),
+    ]);
+    expect(episodes.skip(612).take(3).map(_visibleRecord), [
+      ['c13-episode-show|episode-613', 1, 613, 'المغامرة & العودة',
+        ' الحلقة ٦١٣ والأخيرة ', ' ٠٦١٣٫٥ ', 'https://image.invalid/variant.jpg',
+        true, true, DubStatus.none],
+      ['c13-episode-show|movie-sub', 1, 0, '', ' مترجم ', '0',
+        'https://image.invalid/sub.jpg', false, false, DubStatus.subbed],
+      ['c13-episode-show|movie-dub', 1, 0, '', 'مدبلج', '0',
+        'https://image.invalid/dub.jpg', true, false, DubStatus.dubbed],
+    ]);
+    expect(episodes.last.url, 'c13-episode-show|episode-614');
+    expect(episodes.last.episode, 614);
+    expect(episodes.last.name, 'عنوان احتياطي');
+    expect(await provider.getEpisodeIntro(episodes.first.url), (start: 12, end: 101));
+    expect(await provider.getEpisodeIntro(episodes[1].url), isNull);
+    expect(await provider.getEpisodeIntro(episodes[613].url), (start: 12000, end: 101000));
+    expect(await provider.getEpisodeIntro(episodes[614].url), isNull);
+    expect((await provider.getEpisodes(_url)).map(_visibleRecord), episodes.map(_visibleRecord));
+    expect(requests, hasLength(2));
+    expect(requests.map((uri) => uri.queryParameters['pageToken'] ?? ''), ['', token]);
+    expect(masks.first, unorderedEquals(_expectedEpisodeMask));
+    expect(masks.last, masks.first);
+    expect(deliveredBytes, lessThan(fullBytes));
+    debugPrintSynchronously('Synthetic episode collection bytes: $fullBytes -> $deliveredBytes');
+  });
+
+  test('masked episode list denial keeps the existing summary path and retry', () async {
+    var denied = true;
+    final requests = <Uri>[];
+    final wire = FirestoreWireAdapter((request) {
+      final uri = request.uri;
+      requests.add(uri);
+      final collection = uri.path.endsWith(_episodePath);
+      if (collection) {
+        expect(uri.queryParametersAll['mask.fieldPaths'], unorderedEquals(_expectedEpisodeMask));
+        expect(uri.queryParameters['pageSize'], '1000');
+      } else {
+        expect(uri.path, endsWith(_summaryPath));
+        expect(uri.query, isEmpty);
+      }
+      return ResponseBody.fromString(
+        denied ? '{"error":{"code":403,"status":"PERMISSION_DENIED"}}' :
+          jsonEncode({'documents': [_document('episode-7', _episodeFields(7))]}),
+        denied ? 403 : 200,
+        headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+      );
+    });
+    final dio = Dio()..httpClientAdapter = wire;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(dio, SettingsRepository(MemoryStorageService()));
+    await expectLater(provider.getEpisodes(_url), throwsStateError);
+    expect(requests.map((uri) => uri.path.endsWith(_episodePath)), [true, false]);
+    denied = false;
+    expect((await provider.getEpisodes(_url)).map(_visibleRecord), [_expectedRow(7)]);
+    expect(requests.map((uri) => uri.path.endsWith(_episodePath)), [true, false, true]);
+  });
+
   test(
     'authoritative episode pages decode only fields used by Details',
     () async {

@@ -333,6 +333,38 @@ class StorageService {
     return _normalizeLibraryCategory(legacyCategory) == 'favorite';
   }
 
+  @visibleForTesting
+  void debugBindLibraryBox(Box<dynamic> box) {
+    _openedLibraryBox = box;
+  }
+
+  // Hive eager box keys and values walk the same ordered keystore.
+  // Finish each scan (or its first match) before issuing storage writes.
+  Iterable<({dynamic key, dynamic value})> _libraryRows() sync* {
+    final box = _libraryBox;
+    final values = box.values.iterator;
+    for (final key in box.keys) {
+      if (!values.moveNext()) {
+        throw StateError('Hive library keys and values are out of sync');
+      }
+      yield (key: key, value: values.current);
+    }
+  }
+
+  ({dynamic key, Map<dynamic, dynamic> row})? _firstLibraryRowForMutation(
+    String canonicalUrl,
+  ) {
+    for (final entry in _libraryRows()) {
+      final raw = entry.value;
+      if (raw is! Map) continue;
+      final map = Map<dynamic, dynamic>.from(raw);
+      if (_canonicalMediaUrl((map['url'] as String?) ?? '') == canonicalUrl) {
+        return (key: entry.key, row: map);
+      }
+    }
+    return null;
+  }
+
   Future<void> addToLibrary(
     MultimediaItem item, {
     String? category,
@@ -345,9 +377,9 @@ class StorageService {
     final canonicalUrl = _canonicalMediaUrl(item.url);
     Map<dynamic, dynamic>? previousEntry;
     final staleKeys = <dynamic>[];
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
+    for (final row in _libraryRows()) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map) continue;
       final storedUrl = (raw['url'] as String?) ?? '';
       if (_canonicalMediaUrl(storedUrl) == canonicalUrl) {
@@ -419,23 +451,16 @@ class StorageService {
   Future<void> setLibraryItemCategory(String url, String? category) async {
     final canonicalUrl = _canonicalMediaUrl(url);
     final normalizedCategory = _normalizePrimaryLibraryCategory(category);
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
-      if (raw is! Map) continue;
-      final map = Map<dynamic, dynamic>.from(raw);
-      if (_canonicalMediaUrl((map['url'] as String?) ?? '') != canonicalUrl) {
-        continue;
-      }
-      if (normalizedCategory == null && !_storedLibraryFavorite(map)) {
-        await _libraryBox.delete(key);
-        return;
-      }
-      map['libraryCategory'] = normalizedCategory;
-      map['updatedAt'] = DateTime.now().millisecondsSinceEpoch;
-      await _libraryBox.put(key, map);
+    final entry = _firstLibraryRowForMutation(canonicalUrl);
+    if (entry == null) return;
+    final map = entry.row;
+    if (normalizedCategory == null && !_storedLibraryFavorite(map)) {
+      await _libraryBox.delete(entry.key);
       return;
     }
+    map['libraryCategory'] = normalizedCategory;
+    map['updatedAt'] = DateTime.now().millisecondsSinceEpoch;
+    await _libraryBox.put(entry.key, map);
   }
 
   int getLibraryItemUpdatedAt(String url) {
@@ -460,19 +485,12 @@ class StorageService {
     required int syncedAt,
   }) async {
     final canonicalUrl = _canonicalMediaUrl(url);
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
-      if (raw is! Map) continue;
-      final map = Map<dynamic, dynamic>.from(raw);
-      if (_canonicalMediaUrl((map['url'] as String?) ?? '') != canonicalUrl) {
-        continue;
-      }
-      map['animeWitcherSyncedUid'] = accountUid;
-      map['animeWitcherSyncedAt'] = syncedAt;
-      await _libraryBox.put(key, map);
-      return;
-    }
+    final entry = _firstLibraryRowForMutation(canonicalUrl);
+    if (entry == null) return;
+    final map = entry.row;
+    map['animeWitcherSyncedUid'] = accountUid;
+    map['animeWitcherSyncedAt'] = syncedAt;
+    await _libraryBox.put(entry.key, map);
   }
 
   final _libraryRowUrls = Expando<({String source, String canonical})>();
@@ -509,9 +527,9 @@ class StorageService {
   Future<void> removeFromLibrary(String url) async {
     final canonicalUrl = _canonicalMediaUrl(url);
     final keys = <dynamic>[];
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
+    for (final row in _libraryRows()) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is Map &&
           _canonicalMediaUrl((raw['url'] as String?) ?? '') == canonicalUrl) {
         keys.add(key);

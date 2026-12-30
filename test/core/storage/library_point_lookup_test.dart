@@ -56,6 +56,37 @@ void main() {
     box = Hive.box<dynamic>(StorageService.kLibraryBox);
   });
 
+  test('library mutation keeps first live alias across mixed Hive keys', () async {
+    const canonical = 'https://animewitcher.com/watch/mutation-fixture';
+    const alias = ' HTTP://WWW.ANIMEWITCHER.COM/watch/mutation-fixture/extra?x=1 ';
+    await box.putAll({
+      0: _row('https://fixture.invalid/unrelated'),
+      1: 'legacy scalar',
+      'a-first': _row(alias, owner: 'first-owner', category: 'completed', favorite: '1'),
+      'b-second': _row(canonical, owner: 'second-owner', category: 'watching', favorite: false),
+      canonical: _row(canonical, owner: 'canonical-owner', category: 'noWatching', favorite: false),
+    });
+    await storage.markLibraryItemSynced(alias, accountUid: 'changed-owner', syncedAt: 71);
+    await storage.setLibraryItemCategory(alias, 'onHold');
+    await storage.addToLibrary(MultimediaItem(
+      title: 'New item', url: canonical, posterUrl: '',
+      contentType: MultimediaContentType.anime,
+    ), updatedAt: 80);
+    expect(box.keys, unorderedEquals([0, 1, canonical]));
+    expect(box.get(canonical), containsPair('libraryCategory', 'onHold'));
+    expect(box.get(canonical), containsPair('isFavorite', true));
+    expect(box.get(canonical), containsPair('animeWitcherSyncedUid', 'changed-owner'));
+    expect(box.get(canonical), containsPair('animeWitcherSyncedAt', 71));
+    expect(box.get(canonical), containsPair('updatedAt', 80));
+    // A direct new alias participates on the next mutation, without a retained index.
+    await box.put(2, _row(alias, owner: 'other-owner', category: 'watching', favorite: false));
+    await storage.setLibraryItemCategory(canonical, null);
+    expect(box.containsKey(2), isFalse);
+    expect(storage.getLibraryItemSyncedAccountUid(canonical), 'changed-owner');
+    await storage.removeFromLibrary(alias);
+    expect(box.keys, unorderedEquals([0, 1]));
+  });
+
   test(
     'point reads keep the first ordered legacy row and sync ownership',
     () async {

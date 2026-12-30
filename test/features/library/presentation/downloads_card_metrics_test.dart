@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/download_v2/download_session_summary_v2.dart';
@@ -17,6 +19,34 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/arabic_surface_capture.dart';
+
+const _parkMetrics = bool.fromEnvironment(
+  'AW_DOWNLOAD_METRICS_PARK',
+  defaultValue: true,
+);
+
+final class _MetricsWakeups {
+  int fired = 0;
+
+  Future<void> watch(Future<void> Function() action) => runZoned(
+    action,
+    zoneSpecification: ZoneSpecification(
+      createPeriodicTimer: (self, parent, zone, period, callback) {
+        final stack = StackTrace.current.toString();
+        final cardTimer =
+            stack.contains('_DownloadItemTileState._syncMetricsTimer') ||
+            stack.contains('_DownloadItemTileState._syncMetricsThrottle');
+        if (!cardTimer || period != const Duration(seconds: 1)) {
+          return parent.createPeriodicTimer(zone, period, callback);
+        }
+        return parent.createPeriodicTimer(zone, period, (timer) {
+          fired++;
+          callback(timer);
+        });
+      },
+    ),
+  );
+}
 
 const _captureKey = ValueKey<String>('downloads-metrics-capture');
 const _runningId = 'preview-running';
@@ -302,6 +332,215 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('running row parks hidden metric timers and refreshes on return', (
+    t,
+  ) async {
+    final wakeups = _MetricsWakeups();
+    await wakeups.watch(() async {
+      t.view.physicalSize = const Size(390, 844);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      void lifecycle(AppLifecycleState state) =>
+          t.binding.handleAppLifecycleStateChanged(state);
+      lifecycle(AppLifecycleState.resumed);
+
+      final rows = [
+        _videoItem(
+          taskId: _runningId,
+          logicalId: _runningLogical,
+          title: 'Toaru Anbu no Item',
+          episodeNumber: 11,
+          status: TaskStatus.running,
+          progress: .1,
+          totalBytes: 100000000,
+          activeConnections: 4,
+          timestamp: 1,
+        ),
+      ];
+      DownloadTransportSnapshot snapshot(double progress, double speed) =>
+          DownloadTransportSnapshot(
+            taskId: _runningId,
+            status: DownloadTransportStatus.running,
+            progress: progress,
+            transferredBytes: (progress * 100000000).round(),
+            totalBytes: 100000000,
+            networkSpeedMBps: speed,
+            timeRemaining: const Duration(seconds: 32),
+          );
+      var liveSnapshot = snapshot(.1, 1);
+      final progressNotifier = ValueNotifier(
+        const DownloadProgressData(
+          taskId: _runningId,
+          progress: .1,
+          status: TaskStatus.running,
+          totalSize: 100000000,
+          networkSpeedMBps: 1,
+          timeRemaining: Duration(seconds: 32),
+        ),
+      );
+      addTearDown(progressNotifier.dispose);
+      var lookups = 0;
+      final navigator = GlobalKey<NavigatorState>();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            downloadsProvider.overrideWith(() => _FixtureQueue(rows)),
+            downloadProgressProvider.overrideWith((ref) {
+              void listener() => ref.invalidateSelf();
+              progressNotifier.addListener(listener);
+              ref.onDispose(() => progressNotifier.removeListener(listener));
+              return {_runningLogical: progressNotifier.value};
+            }),
+            downloadLiveSnapshotLookupProvider.overrideWithValue(
+              (logicalId, taskId) {
+                expect(logicalId, _runningLogical);
+                expect(taskId, _runningId);
+                lookups++;
+                return liveSnapshot;
+              },
+            ),
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+          ],
+          child: MaterialApp(
+            navigatorKey: navigator,
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createDarkTheme(null),
+            home: const DownloadsScreen(),
+          ),
+        ),
+      );
+      await t.pump();
+      expect(find.text('10.0 MB / 100.0 MB'), findsOneWidget);
+
+      bool rowVisible() => TickerMode.getValuesNotifier(
+        t.element(find.byKey(const ValueKey(_runningId), skipOffstage: false)),
+      ).value.enabled;
+
+      Future<void> cover({required bool opaque}) async {
+        unawaited(navigator.currentState!.push<void>(
+          PageRouteBuilder<void>(
+            opaque: opaque,
+            transitionDuration: Duration.zero,
+            reverseTransitionDuration: Duration.zero,
+            pageBuilder: (_, _, _) => opaque
+                ? const ColoredBox(color: Colors.black)
+                : const SizedBox.expand(),
+          ),
+        ));
+        await t.pump();
+      }
+
+      Future<void> uncover() async {
+        navigator.currentState!.pop();
+        await t.pump();
+      }
+
+      expect(rowVisible(), isTrue);
+      var before = wakeups.fired;
+      await t.pump(const Duration(seconds: 3));
+      final visible = wakeups.fired - before;
+      expect(visible, 3);
+
+      await cover(opaque: false);
+      expect(rowVisible(), isTrue);
+      lifecycle(AppLifecycleState.inactive);
+      before = wakeups.fired;
+      await t.pump(const Duration(seconds: 2));
+      expect(wakeups.fired - before, 2, reason: 'transparent/inactive stays live');
+      await uncover();
+      lifecycle(AppLifecycleState.resumed);
+
+      await cover(opaque: true);
+      expect(rowVisible(), isFalse);
+      before = wakeups.fired;
+      final beforeOpaqueLookups = lookups;
+      liveSnapshot = snapshot(.3, 3);
+      await t.pump(const Duration(seconds: 10));
+      final opaque = wakeups.fired - before;
+      expect(opaque, _parkMetrics ? 0 : 10);
+      expect(lookups, beforeOpaqueLookups);
+      await uncover();
+      expect(rowVisible(), isTrue);
+      if (!_parkMetrics) await t.pump(const Duration(seconds: 1));
+      expect(find.text('30.0 MB / 100.0 MB'), findsOneWidget);
+      expect(find.text('3.0 MB/s'), findsOneWidget);
+
+      // After revealing, sample the fresh owned metrics immediately and then
+      // resume the normal one-second visible cadence, not a catch-up burst.
+      before = wakeups.fired;
+      await t.pump(const Duration(milliseconds: 999));
+      expect(wakeups.fired, before);
+      await t.pump(const Duration(milliseconds: 1));
+      expect(wakeups.fired - before, 1);
+
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      before = wakeups.fired;
+      final beforeHiddenLookups = lookups;
+      liveSnapshot = snapshot(.5, 5);
+      late final int hidden;
+      try {
+        await t.pump(const Duration(seconds: 10));
+        hidden = wakeups.fired - before;
+        expect(hidden, _parkMetrics ? 0 : 10);
+        if (_parkMetrics) expect(lookups, beforeHiddenLookups);
+      } finally {
+        lifecycle(AppLifecycleState.hidden);
+        lifecycle(AppLifecycleState.inactive);
+        lifecycle(AppLifecycleState.resumed);
+      }
+      await t.pump();
+      if (!_parkMetrics) await t.pump(const Duration(seconds: 1));
+      expect(find.text('50.0 MB / 100.0 MB'), findsOneWidget);
+      expect(find.text('5.0 MB/s'), findsOneWidget);
+
+      // Status changes still override the metrics cadence.
+      progressNotifier.value = const DownloadProgressData(
+        taskId: _runningId,
+        progress: .5,
+        status: TaskStatus.paused,
+        totalSize: 100000000,
+      );
+      await t.pump();
+      expect(find.byKey(const ValueKey('download-card-speed')), findsNothing);
+      before = wakeups.fired;
+      await t.pump(const Duration(seconds: 3));
+      expect(wakeups.fired, before);
+
+      progressNotifier.value = const DownloadProgressData(
+        taskId: _runningId,
+        progress: .5,
+        status: TaskStatus.running,
+        totalSize: 100000000,
+        networkSpeedMBps: 5,
+        timeRemaining: Duration(seconds: 32),
+      );
+      await t.pump();
+      expect(find.text('5.0 MB/s'), findsOneWidget);
+      before = wakeups.fired;
+      await t.pump(const Duration(seconds: 1));
+      expect(wakeups.fired - before, 1);
+
+      // Disposal unregisters lifecycle observation and the running row timer.
+      await t.pumpWidget(const SizedBox.shrink());
+      before = wakeups.fired;
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      await t.pump(const Duration(seconds: 3));
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      await t.pump(const Duration(seconds: 3));
+      expect(wakeups.fired, before);
+      expect(t.takeException(), isNull);
+      print('DOWNLOAD_METRICS_WAKEUP visible=$visible opaque=$opaque hidden=$hidden');
+    });
+  });
 
   testWidgets(
     'running card throttles downloaded amount, speed, and ETA updates to once per second including live snapshots',

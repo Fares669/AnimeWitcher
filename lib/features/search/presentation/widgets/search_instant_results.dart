@@ -622,6 +622,7 @@ class _CharacterBubble extends StatelessWidget {
                         malId: null,
                         memCacheWidth: 170,
                         quietNativeDisk: true,
+                        coverDecodeSize: _previewCoverSize(context, const Size.square(68)),
                         placeholder: (_) => PosterPlate(seed: character.name),
                         errorWidget: (_) => PosterPlate(seed: character.name),
                       ),
@@ -700,7 +701,7 @@ class _Poster extends StatelessWidget {
             title: lookupTitle,
             memCacheWidth: (width * 2.5).round(),
             quietNativeDisk: true,
-            coverDecodeSize: _previewCoverSize(context, width),
+            coverDecodeSize: _previewCoverSize(context, Size(width, width * 1.45)),
             placeholder: (_) => PosterPlate(seed: item.title),
             errorWidget: (_) => PosterPlate(seed: item.title),
           ),
@@ -710,12 +711,12 @@ class _Poster extends StatelessWidget {
   }
 }
 
-Size? _previewCoverSize(BuildContext context, double width) {
+Size? _previewCoverSize(BuildContext context, Size logicalSize) {
   final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
   // At DPR 2 the old 2.5× decode already leaves just 25% headroom.
   // Preserve exact cache keys on high-density screens and on web.
   if (kIsWeb || dpr >= 2 || dpr <= 0 || !dpr.isFinite) return null;
-  return Size(width, width * 1.45) * (dpr * 1.25);
+  return logicalSize * (dpr * 1.25);
 }
 
 class _Score extends StatelessWidget {
