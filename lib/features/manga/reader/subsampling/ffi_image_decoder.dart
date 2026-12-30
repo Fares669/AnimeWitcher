@@ -414,33 +414,23 @@ class FfiImageDecoder {
     final receivePort = ReceivePort();
     mainSendPort.send(receivePort.sendPort);
 
-    // LRU Cache using LinkedHashMap for O(1) access, insertion, and ordering.
-    // Keys are inserted in access order; to evict, remove first entry.
-    final Map<String, Pointer<Opaque>> cachedContexts = {};
-    final Map<String, List<int>> cachedDimensions = {};
-    // lruOrder tracks insertion order; LinkedHashMap isn't directly available in isolate
-    // so we use a plain Map (Dart Maps maintain insertion order since Dart 2) as O(1) ordered set.
-    final Map<String, bool> lruOrder = {};
+    // The default map retains insertion order. Touch the entry on each
+    // dimension/region request, and evict the oldest entry first.
+    final cachedContexts = <(String, bool), _NativeContext>{};
     const int maxCacheSize = 5;
-
-    final residentSizes = <String, int>{};
-    final measuredAfterTile = <String>{};
+    var nextSerial = 0;
     var residentBytes = 0;
 
     void evictOldest() {
-      final oldestKey = lruOrder.keys.first;
-      lruOrder.remove(oldestKey);
-      final oldestCtx = cachedContexts.remove(oldestKey);
-      cachedDimensions.remove(oldestKey);
-      residentBytes -= residentSizes.remove(oldestKey) ?? 0;
-      measuredAfterTile.remove(oldestKey);
-      if (oldestCtx != null && oldestCtx.address != 0) _freeDecoder(oldestCtx);
+      final oldest = cachedContexts.remove(cachedContexts.keys.first)!;
+      residentBytes -= oldest.residentBytes;
+      _freeDecoder(oldest.pointer);
     }
 
-    void updateResidentSize(String key, Pointer<Opaque> context) {
-      final size = _retainedBufferBytes?.call(context) ?? 0;
-      residentBytes += size - (residentSizes[key] ?? 0);
-      residentSizes[key] = size;
+    void updateResidentSize(_NativeContext entry) {
+      final size = _retainedBufferBytes?.call(entry.pointer) ?? 0;
+      residentBytes += size - entry.residentBytes;
+      entry.residentBytes = size;
       // The current context is newest. One image above budget may remain
       // alone, so adjacent tile requests do not repeatedly decode that page.
       while (residentBytes > retainedBudget && cachedContexts.length > 1) {
@@ -449,17 +439,15 @@ class FfiImageDecoder {
     }
 
     void clearCache() {
-      for (final ctx in cachedContexts.values) {
-        if (ctx.address != 0) {
-          _freeDecoder(ctx);
-        }
+      // Unlike eviction, the original bulk clear frees in allocation order.
+      final entries = cachedContexts.values.toList()
+        ..sort((a, b) => a.createdSerial.compareTo(b.createdSerial));
+      for (final entry in entries) {
+        _freeDecoder(entry.pointer);
       }
       cachedContexts.clear();
-      lruOrder.clear();
-      cachedDimensions.clear();
-      residentSizes.clear();
-      measuredAfterTile.clear();
       residentBytes = 0;
+      nextSerial = 0;
     }
 
     receivePort.listen((message) async {
@@ -468,13 +456,10 @@ class FfiImageDecoder {
             mainSendPort.send((message.replyId, value));
         final params = message.params;
 
-        final key = "${params.filePath}_${params.cropBorders}";
-        Pointer<Opaque> ctx = cachedContexts[key] ?? Pointer.fromAddress(0);
-        int imgWidth = 0;
-        int imgHeight = 0;
-
-        if (ctx.address == 0) {
-          // LRU Eviction: O(1) — remove first (oldest) entry from ordered map
+        final key = (params.filePath, params.cropBorders);
+        final cached = cachedContexts.remove(key);
+        final _NativeContext entry;
+        if (cached == null) {
           if (cachedContexts.length >= maxCacheSize) {
             evictOldest();
           }
@@ -498,13 +483,9 @@ class FfiImageDecoder {
               );
               return;
             }
-            ctx = newCtx;
-            cachedContexts[key] = ctx;
-            lruOrder[key] = true; // O(1) insertion at end
-            imgWidth = wPtr.value;
-            imgHeight = hPtr.value;
-            cachedDimensions[key] = [imgWidth, imgHeight];
-            updateResidentSize(key, ctx);
+            entry = _NativeContext(newCtx, wPtr.value, hPtr.value, nextSerial++);
+            cachedContexts[key] = entry;
+            updateResidentSize(entry);
           } catch (e) {
             reply(_DecodeReply(error: "Error initializing FFI decoder: $e"));
             return;
@@ -514,13 +495,12 @@ class FfiImageDecoder {
             calloc.free(hPtr);
           }
         } else {
-          // Update LRU order: O(1) — remove and re-insert at end
-          lruOrder.remove(key);
-          lruOrder[key] = true;
-          final dims = cachedDimensions[key]!;
-          imgWidth = dims[0];
-          imgHeight = dims[1];
+          entry = cached;
+          cachedContexts[key] = entry;
         }
+        final ctx = entry.pointer;
+        final imgWidth = entry.width;
+        final imgHeight = entry.height;
 
         if (message.dimensions) {
           reply(_DecodeReply(width: imgWidth, height: imgHeight));
@@ -549,9 +529,9 @@ class FfiImageDecoder {
 
           // Android can replace its compressed metadata buffer with
           // pixels on the first tile. Update once its pixel path is ready.
-          if (!measuredAfterTile.contains(key)) {
-            updateResidentSize(key, ctx);
-            if (success) measuredAfterTile.add(key);
+          if (!entry.measuredAfterTile) {
+            updateResidentSize(entry);
+            if (success) entry.measuredAfterTile = true;
           }
 
           if (!success) {
@@ -826,6 +806,16 @@ class FfiImageDecoder {
     oldWorker?.kill(priority: Isolate.immediate);
     oldInbox.close();
   }
+}
+
+final class _NativeContext {
+  _NativeContext(this.pointer, this.width, this.height, this.createdSerial);
+  final Pointer<Opaque> pointer;
+  final int width;
+  final int height;
+  final int createdSerial;
+  int residentBytes = 0;
+  bool measuredAfterTile = false;
 }
 
 final class _DecodeRequest {

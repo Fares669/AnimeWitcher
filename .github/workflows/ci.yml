@@ -162,11 +162,28 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
+
+      - name: Compare original and current iOS Gopeed event decoding
+        if: contains(github.event.head_commit.message, '[cycle33-native]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc --version
+          stock="$RUNNER_TEMP/c33-ios-stock"
+          mkdir -p "$stock/ios/Runner" "$stock/test/tools"
+          git fetch --no-tags --depth=1 origin 9765787e128739dd6a80123afabba6ca7947198d
+          for path in ios/Runner/GopeedContinuedProcessingManager.swift ios/Runner/GopeedTaskEvent.swift; do
+            git show "9765787e128739dd6a80123afabba6ca7947198d:$path" > "$stock/$path"
+          done
+          cp test/tools/ios_gopeed_event_decode_probe.py "$stock/test/tools/"
+          python3 test/tools/ios_gopeed_event_decode_probe.py | tee "$RUNNER_TEMP/c33-ios-candidate.log"
+          python3 "$stock/test/tools/ios_gopeed_event_decode_probe.py" --stock | tee "$RUNNER_TEMP/c33-ios-stock.log"
+          diff <(grep '^C33_BGCPT_TRACE ' "$RUNNER_TEMP/c33-ios-stock.log") <(grep '^C33_BGCPT_TRACE ' "$RUNNER_TEMP/c33-ios-candidate.log")
 
       - uses: actions/setup-go@v5
         with:

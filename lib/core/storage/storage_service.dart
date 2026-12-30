@@ -2137,9 +2137,11 @@ class StorageService {
       if (selected == null) ...{_getKey(url), _getKey(canonicalUrl)},
     };
     var foundVisibleRow = false;
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      final raw = _historyBox.getAt(i);
+    // Validate every matching alias, including episode rows, in Hive order
+    // before the single delete. No positional seeks or awaits in the scan.
+    for (final row in _historyRows(_historyBox, includeEpisodes: true)) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map || !_historyEntryMatchesUrl(raw, canonicalUrl)) continue;
       if (selected != null) {
         final owner = raw['animeWitcherSyncedUid']?.toString().trim();

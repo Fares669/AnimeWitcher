@@ -169,7 +169,10 @@ final class GopeedContinuedProcessingManager: NSObject {
             return
         }
 
-        if let event = GopeedTaskEvent.decode(payload), event.type == .start {
+        // Reuse the immutable decoded event when the worker drains the queue.
+        // Start ownership still has to be established synchronously.
+        let event = GopeedTaskEvent.decode(payload)
+        if let event, event.type == .start {
             let cardKey = event.groupID ?? event.taskID
             setTaskOwnership(taskID: cardKey, handled: true)
             if event.groupID != nil {
@@ -180,16 +183,16 @@ final class GopeedContinuedProcessingManager: NSObject {
         // IMPORTANT: asynchronous, so Gopeed's event thread is never blocked
         // by BGCPT bookkeeping.
         workerQueue.async { [weak self] in
-            self?.handleTaskEventPayloadOnWorker(payload)
+            self?.handleTaskEventPayloadOnWorker(event)
         }
     }
 
-    private func handleTaskEventPayloadOnWorker(_ payload: String) {
+    private func handleTaskEventPayloadOnWorker(_ event: GopeedTaskEvent?) {
         guard currentEnabledSnapshot() else {
             return
         }
 
-        guard let event = GopeedTaskEvent.decode(payload) else {
+        guard let event else {
             print("ContinuedProcessing: invalid event")
             return
         }

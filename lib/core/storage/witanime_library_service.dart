@@ -312,8 +312,7 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
     Map<String, dynamic> snapshotJson,
     dom.Document doc,
   })?
-  _parseLivewireComponent(String body, String componentName) {
-    final doc = html.parse(body);
+  _parseLivewireComponent(dom.Document doc, String body, String componentName) {
     final component = doc.querySelector('[wire\\:name="$componentName"]');
     final snapshotRaw = component?.attributes['wire:snapshot']?.trim();
     final csrf = _extractCsrfFromDoc(doc, body);
@@ -372,9 +371,9 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
         statusCode: resp.statusCode,
       );
     }
-    final ctx = _parseLivewireComponent(resp.body, 'watchlist-button');
+    final doc = html.parse(resp.body);
+    final ctx = _parseLivewireComponent(doc, resp.body, 'watchlist-button');
     if (ctx == null) {
-      final doc = html.parse(resp.body);
       if (doc.querySelector('form[action*="/login"]') != null) {
         throw const WitanimePermanentRejectionException(
           'انتهت جلسة Witanime أو يلزم تسجيل الدخول مجددًا.',
@@ -444,7 +443,8 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
       operation: 'library_read',
     );
     if (!resp.isSuccess) return null;
-    final ctx = _parseLivewireComponent(resp.body, 'watchlist-button');
+    final doc = html.parse(resp.body);
+    final ctx = _parseLivewireComponent(doc, resp.body, 'watchlist-button');
     if (ctx != null) {
       final data = ctx.snapshotJson['data'];
       if (data is Map) {
@@ -454,7 +454,6 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
         return (category: category, favorite: favorite);
       }
     }
-    final doc = html.parse(resp.body);
     final rawStatus =
         doc.querySelector('[data-user-list-status]')?.attributes['data-user-list-status'] ??
         doc.querySelector('select[name="list_status"] option[selected]')?.attributes['value'];
@@ -558,7 +557,7 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
       return byUrl.values.toList(growable: false);
     }
 
-    final listCtx = _parseLivewireComponent(resp.body, 'my-anime-list');
+    final listCtx = _parseLivewireComponent(doc, resp.body, 'my-anime-list');
     if (listCtx == null) {
       return const <WitanimeStoredLibraryEntry>[];
     }
