@@ -259,6 +259,65 @@ jobs:
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/more/presentation/native_catalog_projection_test.dart test/core/extensions/providers/animewitcher_details_seed_test.dart test/core/extensions/providers/animewitcher_detail_seed_projection_work_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/more/presentation/recent_watched_render_work_test.dart test/features/more/presentation/native_schedule_revision_work_test.dart --reporter expanded || rc=1
           exit "$rc"
+      - name: Verify bounded Cycle 23 performance fixtures
+        id: cycle23_gate
+        if: contains(github.event.head_commit.message, '[cycle23-gate]')
+        timeout-minutes: 18
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/animewitcher_pending_journal_rows_test.dart test/core/account/animewitcher_pending_library_fastpath_test.dart test/core/account/animewitcher_watched_snapshot_reuse_test.dart test/core/account/animewitcher_manga_library_sync_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/witanime_secondary_latest_projection_test.dart test/core/extensions/providers/witanime_home_heading_scan_test.dart test/core/extensions/providers/witanime_provider_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/characters/presentation/characters_pane_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/characters/presentation/characters_search_bar_test.dart test/features/characters/presentation/characters_page_append_test.dart test/features/characters/presentation/character_portrait_memory_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player/presentation/widgets/player_drawer_artwork_native_copy_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/player/presentation/widgets/player_episode_drawer_lazy_test.dart test/features/player/presentation/widgets/player_episode_drawer_focus_test.dart test/features/player/presentation/widgets/player_closed_drawer_paint_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/download_v2/downloaded_files_integrity_batch_test.dart test/core/services/download_v2/download_card_integrity_session_test.dart test/core/services/download_v2/downloaded_files_batch_test.dart test/core/services/download_v2/downloaded_files_documents_batch_test.dart test/core/services/download_v2/download_integrity_verifier_v2_test.dart test/core/services/download_v2/download_startup_integrity_session_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Verify actual Cycle 23 integrity worker counts and fallback
+        id: cycle23_worker_witness
+        if: contains(github.event.head_commit.message, '[cycle23-gate]')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          source_file=lib/core/services/download_v2/download_integrity_verifier_v2.dart
+          cp "$source_file" "$RUNNER_TEMP/c23-verifier-original.dart"
+          trap 'cp "$RUNNER_TEMP/c23-verifier-original.dart" "$source_file"' EXIT
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/download_v2/download_integrity_verifier_v2.dart')
+          s=p.read_text()
+          pairs=[
+          ("    return Isolate.run(\n", "    print('CARD23_ONEOFF');\n    return Isolate.run(\n"),
+          ("    final stat = file.statSync();\n", "    print('CARD23_STAT');\n    final stat = file.statSync();\n"),
+          ("    final isolate = await Isolate.spawn(\n", """    print('CARD23_POOL_ATTEMPT');
+              if (const bool.fromEnvironment('AW_CARD_VERIFY_FAIL_WORKER')) {
+                throw StateError('injected card worker spawn failure');
+              }
+              print('CARD23_POOL_LAUNCH');
+              final isolate = await Isolate.spawn(
+          """),
+          ("  void _releaseWorker() {\n", "  void _releaseWorker() {\n    if (_isolate != null) print('CARD23_POOL_RELEASE');\n")
+          ]
+          for a,b in pairs:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PYPROBE
+          run_probe() {
+            local label="$1" expected="$2"
+            shift 2
+            flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "$@" --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-$label.log"
+            local counts=()
+            for marker in ONEOFF STAT POOL_ATTEMPT POOL_LAUNCH POOL_RELEASE; do
+              counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-$label.log" || true)")
+            done
+            local actual
+            actual=$(IFS=,; echo "${counts[*]}")
+            echo "CARD23_COUNTS $label $actual"
+            test "$actual" = "$expected"
+          }
+          run_probe candidate 0,30,4,4,4
+          run_probe fallback 30,30,4,0,0 --dart-define=AW_CARD_VERIFY_FAIL_WORKER=true
       - name: Capture actual instant details and long press
         env:
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -270,7 +329,7 @@ jobs:
           printf '%s\n' "${captures[@]}"
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${captures[@]}"
       - name: Compose actual captured interaction video
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
         env:
           AW_INSTANT_VIDEO_DIR: ${{ runner.temp }}/instant-video-frames
           AW_INSTANT_CAPTURE_DIR: ${{ runner.temp }}/instant-preview
@@ -291,14 +350,14 @@ jobs:
           ffmpeg -v error -i "$AW_INSTANT_CAPTURE_DIR/anime-preview-cardflight.mp4" -f null -
           if [ -f "$AW_INSTANT_VIDEO_DIR/phases.json" ]; then cp "$AW_INSTANT_VIDEO_DIR/phases.json" "$AW_INSTANT_CAPTURE_DIR/"; fi
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' }}
+        if: ${{ always() && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
         with:
           name: instant-details-screens
           path: ${{ runner.temp }}/instant-preview/
           if-no-files-found: error
           retention-days: 7
       - name: Run feature and related details, search, Home and CardFlight regressions
-        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' }}
+        if: ${{ !cancelled() && steps.instant_analyze.outcome == 'success' && steps.background_lifecycle_gate.outcome != 'failure' && steps.background_lifecycle_gate.outcome != 'cancelled' && steps.reader_cycle14_gate.outcome != 'failure' && steps.reader_cycle14_gate.outcome != 'cancelled' && steps.cycle15_gate.outcome != 'failure' && steps.cycle15_gate.outcome != 'cancelled' && steps.cycle16_gate.outcome != 'failure' && steps.cycle16_gate.outcome != 'cancelled' && steps.cycle17_gate.outcome != 'failure' && steps.cycle17_gate.outcome != 'cancelled' && steps.cycle18_gate.outcome != 'failure' && steps.cycle18_gate.outcome != 'cancelled' && steps.cycle19_gate.outcome != 'failure' && steps.cycle19_gate.outcome != 'cancelled' && steps.cycle20_gate.outcome != 'failure' && steps.cycle20_gate.outcome != 'cancelled' && steps.cycle21_gate.outcome != 'failure' && steps.cycle21_gate.outcome != 'cancelled' && steps.cycle22_gate.outcome != 'failure' && steps.cycle22_gate.outcome != 'cancelled' && steps.cycle23_gate.outcome != 'failure' && steps.cycle23_gate.outcome != 'cancelled' && steps.cycle23_worker_witness.outcome != 'failure' && steps.cycle23_worker_witness.outcome != 'cancelled' }}
         run: |
           git fetch --no-tags --depth=1 origin f34ec66468b52208ec07601c2a886a1670bc372f
           mapfile -t tests < <({
@@ -1678,3 +1737,118 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 6
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/more/presentation/recent_watched_render_work_test.dart test/features/more/presentation/native_schedule_revision_work_test.dart --reporter expanded
+
+  cycle23-paired-baseline:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle23-baseline]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: a3d373dc91aeb4e48ab36b67b6a10a8fc6ec345a
+          persist-credentials: false
+      - name: Copy paired Cycle 23 fixtures and instrument original code
+        run: |
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/account/animewitcher_pending_journal_rows_test.dart test/core/extensions/providers/witanime_secondary_latest_projection_test.dart test/features/characters/presentation/characters_pane_work_test.dart test/features/player/presentation/widgets/player_drawer_artwork_native_copy_test.dart test/core/services/download_v2/downloaded_files_integrity_batch_test.dart; do
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+          python3 - <<'PYBASE'
+          from pathlib import Path
+          p=Path('lib/core/account/animewitcher_account_service.dart')
+          s=p.read_text()
+          a="  Map<String, Map<String, dynamic>>? _tryDecodePendingMutations("
+          assert s.count(a)==1
+          s=s.replace(a,'''  @visibleForTesting
+            void Function(int fieldCount, bool reused)? debugPendingMutationRowProjection;
+
+          '''+a)
+          a="          output[key.toString()] = Map<String, dynamic>.from(value);"
+          assert s.count(a)==1
+          s=s.replace(a,'''          final id = key.toString();
+                    final row = Map<String, dynamic>.from(value);
+                    output[id] = row;
+                    assert(() {
+                      debugPendingMutationRowProjection?.call(row.length, identical(row, value));
+                      return true;
+                    }());''')
+          p.write_text(s)
+          p=Path('lib/core/extensions/providers/witanime_provider.dart')
+          s=p.read_text()
+          a="  int get debugShelfHeadingReads => _debugShelfHeadingReads;"
+          assert s.count(a)==1
+          s=s.replace(a,a+'''
+
+            int _debugShelfCardMaterializations = 0;
+            @visibleForTesting
+            int get debugShelfCardMaterializations => _debugShelfCardMaterializations;''')
+          for a in ["  static List<MultimediaItem> _cardsForHeadings(", "  static List<MultimediaItem> _cards(Element scope, Uri uri) {"]:
+              assert s.count(a)==1
+              s=s.replace(a,a.replace('static ',''))
+          a="      if (items[key]?.posterUrl.isNotEmpty == true) continue;\n      items[key] = MultimediaItem("
+          assert s.count(a)==1
+          s=s.replace(a,a.replace('      items[key]',"      assert(() { _debugShelfCardMaterializations++; return true; }());\n      items[key]"))
+          p.write_text(s)
+          PYBASE
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure original journal row copies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=PENDING_JOURNAL_ROWS_STOCK=true test/core/account/animewitcher_pending_journal_rows_test.dart --reporter expanded
+      - name: Measure original Witanime secondary latest materializations
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_WITANIME_SECONDARY_LATEST_STOCK=true test/core/extensions/providers/witanime_secondary_latest_projection_test.dart --reporter expanded
+      - name: Measure original character pane rebuilds
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=CHARACTER_PANE_BASELINE=true test/features/characters/presentation/characters_pane_work_test.dart --reporter expanded
+      - name: Measure original player drawer encoded artwork copies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_DRAWER_ART_COPY=true test/features/player/presentation/widgets/player_drawer_artwork_native_copy_test.dart --reporter expanded
+      - name: Measure original integrity worker counts
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          python3 - <<'PYPROBE'
+          from pathlib import Path
+          p=Path('lib/core/services/download_v2/download_integrity_verifier_v2.dart')
+          s=p.read_text()
+          pairs=[
+          ("    return Isolate.run(\n", "    print('CARD23_ONEOFF');\n    return Isolate.run(\n"),
+          ("    final stat = file.statSync();\n", "    print('CARD23_STAT');\n    final stat = file.statSync();\n"),
+          ("    final isolate = await Isolate.spawn(\n", """    print('CARD23_POOL_ATTEMPT');
+              if (const bool.fromEnvironment('AW_CARD_VERIFY_FAIL_WORKER')) {
+                throw StateError('injected card worker spawn failure');
+              }
+              print('CARD23_POOL_LAUNCH');
+              final isolate = await Isolate.spawn(
+          """),
+          ("  void _releaseWorker() {\n", "  void _releaseWorker() {\n    if (_isolate != null) print('CARD23_POOL_RELEASE');\n")
+          ]
+          for a,b in pairs:
+              assert s.count(a)==1,a
+              s=s.replace(a,b)
+          p.write_text(s)
+          PYPROBE
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --plain-name '30 completed card artifacts receive independent live integrity checks' test/core/services/download_v2/downloaded_files_integrity_batch_test.dart --reporter expanded | tee "$RUNNER_TEMP/card23-stock.log"
+          counts=()
+          for marker in ONEOFF STAT POOL_ATTEMPT POOL_LAUNCH POOL_RELEASE; do
+            counts+=("$(grep -c "^CARD23_$marker$" "$RUNNER_TEMP/card23-stock.log" || true)")
+          done
+          actual=$(IFS=,; echo "${counts[*]}")
+          echo "CARD23_COUNTS stock $actual"
+          test "$actual" = "30,30,0,0,0"

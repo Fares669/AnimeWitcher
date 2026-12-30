@@ -6,6 +6,9 @@ import '../../../../core/utils/media_display_labels.dart';
 
 import 'package:flutter/rendering.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:octo_image/octo_image.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 
 import 'dart:ui' show ImageFilter;
 
@@ -1430,15 +1433,17 @@ class _EpisodeThumbnail extends StatelessWidget {
                   paintedWidth: 104,
                   sizeHighQualityToDisplay: true,
                   builder: (BuildContext context, int? decodeWidth) =>
-                      CachedNetworkImage(
-                        imageUrl: posterUrl!,
+                      OctoImage(
+                        image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+                            ? QueuedPosterImageProvider.defaultCacheDisk(posterUrl!)
+                            : CachedNetworkImageProvider(posterUrl!),
                         fit: BoxFit.cover,
                         memCacheWidth: decodeWidth,
                         filterQuality: FilterQuality.medium,
                         fadeInDuration: Duration.zero,
                         fadeOutDuration: Duration.zero,
-                        placeholder: (_, _) => const _ThumbPlaceholder(),
-                        errorWidget: (_, _, _) => const _ThumbPlaceholder(),
+                        placeholderBuilder: (_) => const _ThumbPlaceholder(),
+                        errorBuilder: (_, _, _) => const _ThumbPlaceholder(),
                       ),
                 )
               else

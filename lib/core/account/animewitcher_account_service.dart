@@ -3953,6 +3953,9 @@ class AnimeWitcherAccountService {
       _tryDecodePendingMutations(_storage.getString(storageKey)) ??
       <String, Map<String, dynamic>>{};
 
+  @visibleForTesting
+  void Function(int fieldCount, bool reused)? debugPendingMutationRowProjection;
+
   Map<String, Map<String, dynamic>>? _tryDecodePendingMutations(
     String? raw, {
     JsonDecoder decoder = const JsonDecoder(),
@@ -3962,9 +3965,24 @@ class AnimeWitcherAccountService {
       final decoded = decoder.convert(raw);
       if (decoded is! Map) return null;
       final output = <String, Map<String, dynamic>>{};
+      final ownsDecodedRows = identical(decoder, const JsonDecoder());
       decoded.forEach((dynamic key, dynamic value) {
         if (value is Map) {
-          output[key.toString()] = Map<String, dynamic>.from(value);
+          final id = key.toString();
+          // The stock JSON decoder creates fresh string-keyed objects on
+          // every call. Each journal mutation still reads its own snapshot,
+          // but need not copy those rows again before the next write. Keep
+          // the original defensive conversion for injected/reviver decoders.
+          final row = ownsDecodedRows && value is Map<String, dynamic>
+              ? value
+              : Map<String, dynamic>.from(value);
+          output[id] = row;
+          assert(() {
+            debugPendingMutationRowProjection?.call(
+              row.length, identical(row, value),
+            );
+            return true;
+          }());
         }
       });
       return output;

@@ -64,6 +64,8 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
   final RequestGeneration _catalogGeneration = RequestGeneration();
   final RequestGeneration _searchGeneration = RequestGeneration();
   final RequestGeneration _favoritesGeneration = RequestGeneration();
+  final _popularCatalogChanges = ValueNotifier<int>(0);
+  final _favoriteChanges = ValueNotifier<int>(0);
 
   TabController? _tabs;
   TabController get _tabController =>
@@ -112,7 +114,28 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       ..dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _popularCatalogChanges.dispose();
+    _favoriteChanges.dispose();
     super.dispose();
+  }
+
+  void _updateCatalog(VoidCallback update) {
+    // Popular View All has a static fitted page header and no search or
+    // favorites chrome. Browse pagination only changes its body.
+    if (widget._popularTitle != null) {
+      update();
+      _popularCatalogChanges.value++;
+    } else {
+      setState(update);
+    }
+  }
+
+  void _updateFavorites(VoidCallback update) {
+    // Catalog and favorites can finish independently, including while the
+    // favorite tab is hidden. Rebuild only the favorite pane for its rows,
+    // cursor and pending/error state.
+    update();
+    _favoriteChanges.value++;
   }
 
   void _onCatalogScroll() {
@@ -217,7 +240,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     final provider = _provider ??= ref.nativeProvider;
     if (provider == null) {
       if (mounted) {
-        setState(() {
+        _updateCatalog(() {
           _catalogError = nativeProviderUnavailable();
           _searching = false;
         });
@@ -226,7 +249,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     }
     final generation = _catalogGeneration.begin();
     final page = reset ? 0 : _catalogPage;
-    setState(() {
+    _updateCatalog(() {
       _searching = false;
       _catalogLoading = true;
       _catalogError = null;
@@ -239,7 +262,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     try {
       final result = await provider.getCharactersPage(page: page);
       if (!mounted || !_catalogGeneration.isCurrent(generation)) return;
-      setState(() {
+      _updateCatalog(() {
         appendCharacterPage(_catalog, result.items, (item) => item.id);
         _catalogPage = result.page + 1;
         _catalogHasMore = result.hasMore;
@@ -247,7 +270,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       });
     } catch (error) {
       if (!mounted || !_catalogGeneration.isCurrent(generation)) return;
-      setState(() {
+      _updateCatalog(() {
         _catalogError = error;
         _catalogLoading = false;
       });
@@ -259,7 +282,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     if (!service.isSignedIn) {
       _favoritesGeneration.begin();
       if (mounted) {
-        setState(() {
+        _updateFavorites(() {
           _favorites.clear();
           _favoritesError = null;
           _favoritesLoading = false;
@@ -276,7 +299,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
         _favoritesGeneration.isCurrent(generation) &&
         service.isSignedIn &&
         service.accountUid == owner;
-    setState(() {
+    _updateFavorites(() {
       _favoritesLoading = true;
       _favoritesError = null;
       if (reset) {
@@ -290,7 +313,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
         cursor: reset ? null : _favoritesCursor,
       );
       if (!isCurrent()) return;
-      setState(() {
+      _updateFavorites(() {
         appendCharacterPage(_favorites, page.items, (item) => item.malId);
         _favoritesCursor = page.cursor;
         _favoritesHasMore = page.hasMore;
@@ -298,7 +321,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       });
     } catch (error) {
       if (!isCurrent()) return;
-      setState(() {
+      _updateFavorites(() {
         _favoritesError = error;
         _favoritesLoading = false;
       });
@@ -329,7 +352,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     );
   }
 
-  String _catalogErrorMessage(Object error) {
+  String _catalogErrorMessage(BuildContext context, Object error) {
     if (error is AnimeWitcherSearchDisabledException) {
       return error.message.isEmpty || error.message == 'لا يوجد بيانات'
           ? appText(
@@ -363,7 +386,10 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
             top:
                 MediaQuery.paddingOf(context).top + header.preferredSize.height,
           ),
-          child: _buildCatalogTab(),
+          child: ValueListenableBuilder<int>(
+            valueListenable: _popularCatalogChanges,
+            builder: (context, _, _) => _buildCatalogTab(context),
+          ),
         ),
       );
     }
@@ -373,7 +399,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     });
 
     if (widget.favoritesOnly && widget.embedded) {
-      return _buildFavoritesTab();
+      return _buildFavoritesPane();
     }
     final title = widget.favoritesOnly
         ? appText(
@@ -394,7 +420,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
       body: Padding(
         padding: EdgeInsets.only(top: headerTop),
         child: widget.favoritesOnly
-            ? _buildFavoritesTab()
+            ? _buildFavoritesPane()
             : Column(
                 children: [
                   Padding(
@@ -446,7 +472,10 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
                   Expanded(
                     child: TabBarView(
                       controller: _tabController,
-                      children: [_buildCatalogTab(), _buildFavoritesTab()],
+                      children: [
+                        _buildCatalogTab(context),
+                        _buildFavoritesPane(),
+                      ],
                     ),
                   ),
                 ],
@@ -455,13 +484,13 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     );
   }
 
-  Widget _buildCatalogTab() {
+  Widget _buildCatalogTab(BuildContext context) {
     if (_catalog.isEmpty && _catalogLoading) {
       return const AnimeCatalogShimmer(characterCaptionSpace: true);
     }
     if (_catalog.isEmpty && _catalogError != null) {
       return _CharactersStatus(
-        message: _catalogErrorMessage(_catalogError!),
+        message: _catalogErrorMessage(context, _catalogError!),
         icon: Icons.cloud_off_rounded,
         onRetry: _refreshVisible,
       );
@@ -486,6 +515,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
         ? AnimeCatalogShimmer.loadMoreCount
         : 0;
     return _buildCharacterGrid(
+      context,
       controller: _catalogController,
       onRefresh: _refreshVisible,
       itemCount: _catalog.length + extra,
@@ -503,14 +533,26 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     );
   }
 
-  Widget _buildFavoritesTab() {
-    final signedIn =
-        ref.watch(
-          animeWitcherAccountControllerProvider.select(
-            (state) => state.asData?.value.isSignedIn,
-          ),
-        ) ??
-        ref.read(animeWitcherAccountServiceProvider).isSignedIn;
+  Widget _buildFavoritesPane() {
+    // Keep the screen's account subscription even when its favorite pane
+    // is not mounted. A session change must still take the original route
+    // rebuild path. While account state is unsettled, re-read the service
+    // fallback on each favorite-only update, just as a root rebuild did.
+    final signedIn = ref.watch(
+      animeWitcherAccountControllerProvider.select(
+        (state) => state.asData?.value.isSignedIn,
+      ),
+    );
+    return ValueListenableBuilder<int>(
+      valueListenable: _favoriteChanges,
+      builder: (context, _, _) => _buildFavoritesTab(
+        context,
+        signedIn ?? ref.read(animeWitcherAccountServiceProvider).isSignedIn,
+      ),
+    );
+  }
+
+  Widget _buildFavoritesTab(BuildContext context, bool signedIn) {
     if (!signedIn) {
       return _CharactersStatus(
         message: appText(
@@ -525,7 +567,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
           arabic: 'تسجيل الدخول',
         ),
         onRetry: () async {
-          await openAccountScreen(context);
+          await openAccountScreen(this.context);
           if (mounted) await _loadFavorites(reset: true);
         },
       );
@@ -557,6 +599,7 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
 
     final extra = _favoritesLoading ? AnimeCatalogShimmer.loadMoreCount : 0;
     return _buildCharacterGrid(
+      context,
       controller: _favoritesController,
       onRefresh: () => _loadFavorites(reset: true),
       itemCount: _favorites.length + extra,
@@ -574,7 +617,8 @@ class _CharactersScreenState extends ConsumerState<CharactersScreen>
     );
   }
 
-  Widget _buildCharacterGrid({
+  Widget _buildCharacterGrid(
+    BuildContext context, {
     required ScrollController controller,
     required RefreshCallback onRefresh,
     required int itemCount,

@@ -45,6 +45,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
   @visibleForTesting
   int get debugShelfHeadingReads => _debugShelfHeadingReads;
 
+  int _debugShelfCardMaterializations = 0;
+
+  @visibleForTesting
+  int get debugShelfCardMaterializations => _debugShelfCardMaterializations;
+
   List<Element> _shelfHeadings(Element main) {
     assert(() {
       _debugShelfHeadingQueries++;
@@ -179,8 +184,10 @@ class WitanimeProvider extends AnimeWitcherProvider {
   }
 
   @override
-  Future<Map<String, List<MultimediaItem>>> getHome() async {
-    final main = await _main(_origin);
+  Future<Map<String, List<MultimediaItem>>> getHome() async =>
+      _homeFromMain(await _main(_origin));
+
+  Map<String, List<MultimediaItem>> _homeFromMain(Element main) {
     final hero = main.querySelector('[aria-roledescription="carousel"]');
     final items = <String, List<MultimediaItem>>{
       if (hero != null) 'Trending': _cards(hero, _origin),
@@ -201,6 +208,25 @@ class WitanimeProvider extends AnimeWitcherProvider {
       throw const FormatException('Witanime home sections missing');
     }
     return items;
+  }
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>?> getLatestHomeEpisodes() async {
+    // Preserve virtual getHome implementations supplied by subclasses.
+    if (runtimeType != WitanimeProvider) return super.getLatestHomeEpisodes();
+    const section = 'أحدث الحلقات';
+    final main = await _main(_origin);
+    final latest = _namedCards(main, section, _origin);
+    if (latest.isNotEmpty) {
+      // The secondary shelf never displays hero, movies or the other
+      // catalogue rails. Do not materialize those cards just to discard them.
+      return MapEntry(section, latest);
+    }
+    // A missing shelf is legitimate only when the rest of Home is valid.
+    // Reuse the exact same HTML and original full parser for that distinction.
+    final home = _homeFromMain(main);
+    final items = home[section];
+    return items == null ? null : MapEntry(section, items);
   }
 
   Future<ProviderMediaPage> getMoviesPage({int offset = 0, int limit = 30}) =>
@@ -600,7 +626,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
         uri,
       );
 
-  static List<MultimediaItem> _cardsForHeadings(
+  List<MultimediaItem> _cardsForHeadings(
     Element main,
     Iterable<Element> candidates,
     Uri uri,
@@ -620,7 +646,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return const [];
   }
 
-  static List<MultimediaItem> _cards(Element scope, Uri uri) {
+  List<MultimediaItem> _cards(Element scope, Uri uri) {
     final items = <String, MultimediaItem>{};
     for (final anchor in scope.querySelectorAll('a[href]')) {
       final link = _reference(anchor.attributes['href'], uri);
@@ -635,6 +661,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
       final poster = _image(image, uri) ?? '';
       final key = (link.watch ?? link.work).toString();
       if (items[key]?.posterUrl.isNotEmpty == true) continue;
+      assert(() { _debugShelfCardMaterializations++; return true; }());
       items[key] = MultimediaItem(
         title: title,
         url: work,

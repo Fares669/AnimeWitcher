@@ -9,6 +9,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/account/account_providers.dart';
 import '../../../core/services/download_v2/download_file_planner_v2.dart';
+import '../../../core/services/download_v2/download_integrity_verifier_v2.dart';
 import '../../../core/services/download_v2/download_v2_identity.dart';
 import '../../../core/services/download_v2/download_v2_models.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
@@ -128,6 +129,8 @@ class DownloadedFiles extends _$DownloadedFiles {
     String? providerId,
     MultimediaItem? implicitWork,
     List<LogicalDownloadRecordV2>? sharedRecords,
+    DownloadCardIntegritySessionV2 Function(DownloadIntegrityVerifierV2)?
+    sharedIntegrity,
     Future<String> Function(String) resolveDestination =
         absoluteDownloadDestinationPathV2,
   }) async {
@@ -173,9 +176,12 @@ class DownloadedFiles extends _$DownloadedFiles {
       // before returning it to playback.
       final path = await resolveDestination(record.destinationPath);
       final file = File(path);
-      final result = await verifier.verify(
-        file,
-        expectedBytes: record.expectedBytes,
+      final result = await (
+        sharedIntegrity?.call(verifier).verify(
+              file,
+              expectedBytes: record.expectedBytes,
+            ) ??
+        verifier.verify(file, expectedBytes: record.expectedBytes)
       );
       return result.isValid ? file : null;
     }
@@ -234,12 +240,18 @@ class DownloadedFiles extends _$DownloadedFiles {
     final batch = _pendingChecks;
     _pendingChecks = <String, _FileCheck>{};
     final resolved = <String, File?>{};
+    DownloadCardIntegritySessionV2? integritySession;
     try {
       if (!ref.mounted) return;
       // Share only this batch's read. The next batch sees completions, imports
       // and deletions immediately; playback resolution always reads afresh.
       final records = await ref.read(logicalDownloadStoreV2Provider).all();
       final indexedRecords = _indexBatchCandidates(records, batch.values);
+      // A batch with no matching completed rows never allocates a pool.
+      // Resolve the same verifier the individual card would have used.
+      DownloadCardIntegritySessionV2 batchIntegrity(
+        DownloadIntegrityVerifierV2 verifier,
+      ) => integritySession ??= verifier.cardBatchSession();
       // Relative iOS artifacts all use this app container. Resolve it lazily
       // only when a matching record needs it, once per successful card batch.
       // Playback and the next batch still use a fresh directory and file check.
@@ -255,6 +267,7 @@ class DownloadedFiles extends _$DownloadedFiles {
               key,
               providerId: check.item.provider,
               resolveDestination: resolveDestination,
+              sharedIntegrity: batch.length > 1 ? batchIntegrity : null,
               sharedRecords: indexedRecords == null
                   ? records
                   : indexedRecords[key.trim()] ?? const [],
@@ -278,6 +291,7 @@ class DownloadedFiles extends _$DownloadedFiles {
         if (!check.done.isCompleted) check.done.completeError(error, stack);
       }
     } finally {
+      integritySession?.close();
       for (final entry in batch.entries) {
         final check = entry.value;
         if (identical(_latestChecks[entry.key], check)) {
