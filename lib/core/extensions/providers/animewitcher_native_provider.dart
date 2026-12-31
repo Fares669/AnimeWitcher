@@ -1885,19 +1885,27 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     ]);
     if (primary.isNotEmpty) return primary;
 
-    final anime = _firstText(_readHitMap(source['anime']), const <String>[
-      'anime_id',
-      'animeId',
-      'id',
-      'name',
-    ]);
-    if (anime.isNotEmpty) return anime;
-    final series = _firstText(_readHitMap(source['series']), const <String>[
-      'anime_id',
-      'id',
-      'name',
-    ]);
-    if (series.isNotEmpty) return series;
+    // A missing/null parent cannot supply any nested alias. Keep the
+    // original normalization for every non-null legacy or custom value.
+    final rawAnime = source['anime'];
+    if (rawAnime != null) {
+      final anime = _firstText(_readHitMap(rawAnime), const <String>[
+        'anime_id',
+        'animeId',
+        'id',
+        'name',
+      ]);
+      if (anime.isNotEmpty) return anime;
+    }
+    final rawSeries = source['series'];
+    if (rawSeries != null) {
+      final series = _firstText(_readHitMap(rawSeries), const <String>[
+        'anime_id',
+        'id',
+        'name',
+      ]);
+      if (series.isNotEmpty) return series;
+    }
 
     final docRef = _text(source['doc_ref'] ?? source['docRef']);
     final docId = _lastPathSegment(docRef).trim();

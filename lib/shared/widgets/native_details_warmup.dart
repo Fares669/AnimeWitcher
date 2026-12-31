@@ -42,7 +42,9 @@ String? nativeDetailsWarmupId(MultimediaItem item) {
   if (id == null ||
       id == '.' ||
       id == '..' ||
-      utf8.encode(id).length > 1500 ||
+      // Each UTF-16 unit contributes at most three UTF-8 bytes, including
+      // a replacement character for an unpaired surrogate.
+      (id.length > 500 && utf8.encode(id).length > 1500) ||
       RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id)) {
     return null;
   }

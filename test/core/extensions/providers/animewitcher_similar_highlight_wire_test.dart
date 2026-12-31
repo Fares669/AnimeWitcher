@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -392,6 +393,46 @@ void _expectLegacyParity(_Read plain, _Read legacy) {
   }
 }
 
+class _RouteParentMap<K> extends MapBase<K, dynamic> {
+  _RouteParentMap(this._entries);
+
+  final Map<K, dynamic> _entries;
+  final reads = <Object?>[];
+  int normalizations = 0;
+  Object? failure;
+
+  @override
+  dynamic operator [](Object? key) {
+    reads.add(key);
+    return _entries[key];
+  }
+
+  @override
+  void operator []=(K key, dynamic value) {
+    _entries[key] = value;
+  }
+
+  @override
+  void clear() => _entries.clear();
+
+  @override
+  Iterable<K> get keys => _entries.keys;
+
+  @override
+  dynamic remove(Object? key) => _entries.remove(key);
+
+  @override
+  Map<K2, V2> map<K2, V2>(
+    MapEntry<K2, V2> Function(K key, dynamic value) convert,
+  ) {
+    normalizations++;
+    final error = failure;
+    if (error != null) throw error;
+    return _entries.map<K2, V2>(convert);
+  }
+}
+
+
 void main() {
   test('real Dio Similar preview and ten View All pages need no match envelopes', () async {
     final f = _Fixture();
@@ -551,6 +592,224 @@ void main() {
       'old_sha=${_digest(originalSeed)} new_sha=${_digest(refreshedSeed!.toJson())}',
     );
   });
+
+  test('nested route parents preserve all primary, legacy, null and URL aliases', () async {
+    final f = _Fixture()..hidden = true;
+    addTearDown(f.close);
+
+    Map<String, dynamic> row(
+      int n,
+      String id,
+      Map<String, dynamic> fields, {
+      bool adult = false,
+      bool complete = false,
+    }) => {
+      ..._hit(n, id: id, adult: adult, complete: complete),
+      ...fields,
+    };
+
+    f.overrideHits = [
+      row(101, 'primary-loser', {
+        'anime_id': '  primary-id  ',
+        'animeId': 'ignored-primary',
+        'anime': {'id': 'ignored-nested'},
+        'series': '{broken',
+      }, complete: true),
+      row(102, 'alias-loser', {
+        'anime_id': ' ',
+        'animeId': ' alias-id ',
+        'parent_anime_id': 'ignored-parent',
+        'anime': '{broken',
+      }),
+      row(103, 'parent-loser', {
+        'parentAnimeId': ' parent-id ',
+        'series': false,
+      }),
+      row(104, 'object-only', {'anime': null, 'series': null}),
+      row(105, 'missing-both', {}),
+      row(106, 'nested-loser', {
+        'anime': {'anime_id': ' ', 'animeId': ' nested-id ', 'id': 'wrong-id'},
+        'series': {'id': 'wrong-series'},
+      }),
+      row(107, 'legacy-loser', {
+        'anime': jsonEncode({'anime_id': '', 'id': ' legacy-id '}),
+      }),
+      row(108, 'series-loser', {
+        'anime': '{broken',
+        'series': {'anime_id': '', 'id': ' from-series '},
+      }),
+      row(109, 'serialized-loser', {
+        'anime': false,
+        'series': jsonEncode({'id': ' serialized-series '}),
+      }),
+      row(110, 'name-loser', {
+        'anime': ['not-a-map'],
+        'series': {'name': ' series-name '},
+      }),
+      row(111, 'nested-name-loser', {
+        'anime': {'anime_id': '', 'animeId': '', 'id': '', 'name': ' nested-name '},
+        'series': false,
+      }),
+      row(112, 'doc-loser', {
+        'anime': <String, dynamic>{},
+        'series': false,
+        'doc_ref': 'projects/fixture/documents/anime_list/id%2F عربي///',
+      }),
+      row(113, '', {
+        'anime': null,
+        'series': null,
+        'doc_ref': '',
+        'docRef': 'ignored-by-explicit-blank',
+        'id': ' fallback-id ',
+        'path': 'later-path',
+      }),
+      row(114, 'path-loser', {
+        'anime': null,
+        'series': 'null',
+        'objectID': null,
+        'id': ' ',
+        'path': ' path-id ',
+      }),
+      // A nonempty hit with no resolvable route is still excluded.
+      row(115, '', {}),
+      // Case-folded duplicate route identities remain first-wins.
+      row(116, 'primary-duplicate', {'anime_id': 'PRIMARY-ID'}),
+      row(117, 'nested-duplicate', {'anime': {'id': 'NESTED-ID'}}),
+      row(118, 'hidden', {'anime': null, 'series': null}, adult: true),
+      row(119, 'source-loser', {'anime': {'id': 'similar-source'}}),
+      // All of these have no nonempty normalized hit at all.
+      '{broken',
+      null,
+      <String, dynamic>{},
+    ];
+
+    final first = await _read(
+      f, phase: 'nested_aliases', includeAll: true, pages: const [0],
+    );
+    expect(_ids(first.page), [
+      'primary-id',
+      'alias-id',
+      'parent-id',
+      'object-only',
+      'missing-both',
+      'nested-id',
+      'legacy-id',
+      'from-series',
+      'serialized-series',
+      'series-name',
+      'nested-name',
+      'id%2F عربي',
+      'fallback-id',
+      'path-id',
+    ]);
+    expect(first.page.hasMore, isFalse);
+    expect(first.page.items[11].url,
+        'https://animewitcher.com/watch/${Uri.encodeComponent('id%2F عربي')}');
+    expect(first.page.items.first.title, '<i>Anime & title</i> 101 r1');
+    expect(first.page.items[5].title, '<i>Anime & title</i> 106 r1');
+    final seed = f.provider.cachedDetailsSeed(f.bare('primary-id'));
+    expect(seed?.description, 'Story 101 r1 & detail');
+    expect(seed?.title, '<i>Anime & title</i> 101 r1');
+    expect(f.provider.cachedDetailsSeed(f.bare('hidden')), isNull);
+    expect(first.seeds.first, isNotNull);
+
+    f.forceLegacyHighlights = true;
+    final legacy = await _read(
+      f, phase: 'nested_aliases_legacy', includeAll: true, pages: const [0],
+    );
+    _expectLegacyParity(first, legacy);
+    expect(f.settingsReads, 1);
+    expect(f.sourceReads, 1);
+    expect(f.adapter.requests, hasLength(4));
+  });
+
+  test('nonnull custom route parents preserve the original getter and normalization paths', () async {
+    final f = _Fixture();
+    addTearDown(f.close);
+    final typed = _RouteParentMap<String>({
+      'anime_id': ' ',
+      'animeId': ' typed-route ',
+      'id': 'must-not-read',
+    });
+    final untyped = _RouteParentMap<Object?>({
+      700: 'not-an-id',
+      'id': ' untyped-route ',
+    });
+    final failure = StateError('Injected legacy parent normalization failure');
+    final throwing = _RouteParentMap<Object?>({'id': 'wrong-route'})
+      ..failure = failure;
+    var failSecond = false;
+
+    f.overrideHits = [
+      _hit(510, id: 'typed-probe', adult: false),
+      _hit(511, id: 'untyped-probe', adult: false),
+    ];
+    // This is a post-decode control only; the actual request and raw
+    // synthetic body still travel through the same Dio HTTP adapter.
+    f.dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) {
+      if (response.requestOptions.uri.path.endsWith('/indexes/series_similar/query')) {
+        final payload = response.data as Map<String, dynamic>;
+        final hits = payload['hits'] as List<dynamic>;
+        final first = hits[0] as Map<String, dynamic>;
+        final second = hits[1] as Map<String, dynamic>;
+        first['anime'] = typed;
+        first['series'] = throwing; // Must never be read after anime wins.
+        second['anime'] = null;
+        second['series'] = failSecond ? throwing : untyped;
+      }
+      handler.next(response);
+    }));
+
+    final first = await _read(
+      f, phase: 'nested_custom', includeAll: true, pages: const [0],
+    );
+    expect(_ids(first.page), ['typed-route', 'untyped-route']);
+    expect(typed.reads, ['anime_id', 'animeId', 'anime_id', 'animeId']);
+    expect(typed.normalizations, 0);
+    expect(untyped.normalizations, 2);
+    expect(untyped.reads, isEmpty);
+    expect(throwing.normalizations, 0);
+    expect(throwing.reads, isEmpty);
+
+    failSecond = true;
+    await expectLater(
+      f.provider.getRecommendationsPage(_source, includeAll: true),
+      throwsA(same(failure)),
+    );
+    expect(typed.reads, [
+      'anime_id', 'animeId',
+      'anime_id', 'animeId',
+      'anime_id', 'animeId',
+    ]);
+    expect(typed.normalizations, 0);
+    expect(untyped.normalizations, 2);
+    expect(throwing.normalizations, 1);
+    expect(throwing.reads, isEmpty);
+
+    failSecond = false;
+    final retry = await _read(
+      f, phase: 'nested_custom_retry', includeAll: true, pages: const [0],
+    );
+    expect(_json(retry.page.items), _json(first.page.items));
+    expect(retry.seeds, first.seeds);
+    expect(retry.dtoSha, first.dtoSha);
+    expect(retry.seedSha, first.seedSha);
+    expect(retry.requestSha, first.requestSha);
+    expect(retry.requestBytes, first.requestBytes);
+    expect(retry.responseBytes, first.responseBytes);
+    expect(typed.reads, [
+      for (var i = 0; i < 5; i++) ...['anime_id', 'animeId'],
+    ]);
+    expect(typed.normalizations, 0);
+    expect(untyped.normalizations, 4);
+    expect(untyped.reads, isEmpty);
+    expect(throwing.normalizations, 1);
+    expect(throwing.reads, isEmpty);
+    expect(f.settingsReads, 1);
+    expect(f.sourceReads, 1);
+    expect(f.adapter.requests, hasLength(5));
+  });
+
 
   test('disabled search or source with no tags never requests similar index', () async {
     final disabled = _Fixture(searchActive: false);
