@@ -5691,6 +5691,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final pending = _nativeFranchiseRequests[franchiseId];
     if (pending != null) return pending;
     final request = _firestoreRestRunQueryOrThrow({
+      // Franchise tiles and their detail seeds consume the same card fields
+      // as rankings, plus the exact group identifier for result validation.
+      'select': <String, dynamic>{
+        'fields': <Map<String, dynamic>>[
+          for (final path in _rankingCardFieldPaths)
+            <String, dynamic>{'fieldPath': path},
+          <String, dynamic>{'fieldPath': 'franchise_id'},
+        ],
+      },
       'from': [
         {'collectionId': 'anime_list'},
       ],

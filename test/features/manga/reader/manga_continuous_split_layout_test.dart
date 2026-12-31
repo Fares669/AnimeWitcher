@@ -1,6 +1,8 @@
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_reader.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_plain_layout.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_paged_split_layout.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -61,6 +63,53 @@ Future<void> _flushReader(WidgetTester tester) async {
 }
 
 void main() {
+  test('virtual split spread plus chapter seams matches eager rows and anchors', () {
+    for (final count in [0, 1, 2, 17, 127, 128, 240, 1800]) {
+      for (final stride in [1, 2, 17, 138]) {
+        final wide = <int>{-1, count, count + 1};
+        final dividers = <int>{-2, count, count + 2};
+        for (var page = 0; page < count; page += stride) {
+          wide.add(page);
+        }
+        // Nonmonotonic, overlapping and consecutive seam/half positions.
+        for (var page = count - 1; page >= 0; page -= stride + 1) {
+          dividers.add(page);
+        }
+        if (count > 1) dividers.addAll([0, 1, count - 1]);
+        final expected = <({int page, int part, bool divider})>[
+          for (var page = 0; page < count; page++) ...[
+            if (dividers.contains(page))
+              (page: page, part: 0, divider: true),
+            (page: page, part: wide.contains(page) ? 1 : 0, divider: false),
+            if (wide.contains(page))
+              (page: page, part: 2, divider: false),
+          ],
+        ];
+        final split = MangaPagedSplitLayout(pageCount: count, widePages: wide);
+        final rows = MangaContinuousPlainLayout(split.length, [
+          for (final page in dividers)
+            if (page >= 0 && page < count) split.spreadForPage(page),
+        ]);
+        // Embedding inputs may mutate after snapshot creation. Neither
+        // existing projection may observe those later mutations.
+        wide.clear();
+        dividers.clear();
+        expect(rows.length, expected.length);
+        for (var row = 0; row < expected.length; row++) {
+          final spread = rows.pageOrDividerAt(row);
+          final divider = spread < 0;
+          final part = split.at(divider ? ~spread : spread);
+          expect(
+            (page: part.page, part: divider ? 0 : part.part, divider: divider),
+            expected[row],
+          );
+          if (!divider && part.part != 2) {
+            expect(rows.rowForPage(split.spreadForPage(part.page)), row);
+          }
+        }
+      }
+    }
+  });
   _readerTest('long split reader resumes and appends at the same seam', (
     tester,
   ) async {

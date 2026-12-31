@@ -9,6 +9,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
@@ -683,6 +684,7 @@ class DetailsDesktopHero extends HookConsumerWidget {
         name,
         _rightAlignedHeader,
         dpr,
+        defaultTargetPlatform,
       ]);
     },
   );
@@ -691,7 +693,9 @@ class DetailsDesktopHero extends HookConsumerWidget {
     final height = compact ? 56.0 : 96.0;
     final decodeHeight = (height * dpr * 1.25).ceil();
     return OctoImage(
-      image: CachedNetworkImageProvider(url),
+      image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows
+          ? QueuedPosterImageProvider.defaultCacheDisk(url)
+          : CachedNetworkImageProvider(url),
       // A contain-fit logo cannot paint taller than this. Keep 25% physical
       // pixel headroom and its aspect ratio, including unusually wide logos.
       height: height,

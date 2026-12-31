@@ -2,7 +2,7 @@ import 'dart:math' as math;
 
 import 'home_hero_layout.dart';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -11,10 +11,12 @@ import 'package:flutter/services.dart';
 import '../../../../core/router/app_router.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../../core/network/poster_cache.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
@@ -1302,16 +1304,18 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       // The finite contain-fit logo already has display-width headroom in
       // High; avoid decoding the full raster on smaller native displays.
       sizeHighQualityToDisplay: !kIsWeb,
-      builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-        imageUrl: logoUrl,
+      builder: (BuildContext context, int? decodeWidth) => OctoImage(
+        image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+            ? QueuedPosterImageProvider.defaultCacheDisk(logoUrl)
+            : CachedNetworkImageProvider(logoUrl),
         height: logoHeight,
         width: logoWidth,
         memCacheWidth: decodeWidth,
         fit: BoxFit.contain,
         alignment: Alignment.bottomCenter,
-        placeholder: (context, url) =>
+        placeholderBuilder: (context) =>
             SizedBox(height: logoHeight, width: logoWidth),
-        errorWidget: (context, url, error) => _buildTitleFallback(
+        errorBuilder: (context, error, stackTrace) => _buildTitleFallback(
           context,
           title,
           isDesktop: isDesktop,

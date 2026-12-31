@@ -2857,6 +2857,25 @@ class AnimeWitcherAccountService {
         );
       });
       if (!isCurrent()) return;
+      // Every title still reads the current pending-delete journal. This
+      // synchronous batch can reuse its decoded rows only while the exact
+      // text stays unchanged, without retaining them across requests.
+      String? lastJournalRaw;
+      Map<String, Map<String, dynamic>>? lastJournalRows;
+      Map<String, Map<String, dynamic>> readPendingRows() {
+        final raw = _storage.getString(_pendingLibraryDeletesKey);
+        if (raw == lastJournalRaw) {
+          final cached = lastJournalRows;
+          if (cached != null) return cached;
+        }
+        lastJournalRows = null;
+        lastJournalRaw = null;
+        final rows = _tryDecodePendingMutations(raw) ??
+            <String, Map<String, dynamic>>{};
+        lastJournalRaw = raw;
+        return lastJournalRows = rows;
+      }
+
       for (final id in missing) {
         final fields = documents['$prefix$id'];
         if (fields == null) continue;
@@ -2866,6 +2885,7 @@ class AnimeWitcherAccountService {
           manga: false,
           categoryFields: FirestoreValueCodec.decodeFields(fields),
           favoriteExists: false,
+          readPendingRows: readPendingRows,
         );
         addWatching(id, answer.category);
       }
@@ -3584,10 +3604,12 @@ class AnimeWitcherAccountService {
     required bool manga,
     required Map<String, dynamic>? categoryFields,
     required bool favoriteExists,
+    Map<String, Map<String, dynamic>> Function()? readPendingRows,
   }) {
-    final pending = _readPendingMutations(
-      manga ? _pendingMangaLibraryDeletesKey : _pendingLibraryDeletesKey,
-    )[_pendingMutationId(id)];
+    final pending = (readPendingRows?.call() ??
+        _readPendingMutations(
+          manga ? _pendingMangaLibraryDeletesKey : _pendingLibraryDeletesKey,
+        ))[_pendingMutationId(id)];
     final deleting =
         pending != null && _mutationBelongsToProfile(pending, profile);
     return (

@@ -287,7 +287,16 @@ void main() {
       isTrue,
     );
     expect(f.documentReads, 1);
-    expect(f.queries.single['structuredQuery'], {
+    final structuredQuery = Map<String, dynamic>.from(
+      f.queries.single['structuredQuery'] as Map,
+    );
+    final select = structuredQuery.remove('select') as Map<String, dynamic>;
+    expect(
+      (select['fields'] as List<dynamic>).map((row) =>
+          (row as Map<String, dynamic>)['fieldPath']),
+      containsAll(['franchise_id', 'details', 'rating', 'poster']),
+    );
+    expect(structuredQuery, {
       'from': [
         {'collectionId': 'anime_list'},
       ],

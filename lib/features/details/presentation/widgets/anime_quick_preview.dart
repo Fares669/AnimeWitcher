@@ -117,8 +117,12 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final seed = ref.watch(nativeQuickPreviewSeedProvider(item));
-    final shown = seed.asData?.value ?? item;
+    // Placement depends on the source item's content type, viewport and
+    // inherited styles, not the asynchronously filled metadata. Keep the
+    // original watch for subclasses with potentially virtual source getters.
+    final rootSeed = item.runtimeType != MultimediaItem
+        ? ref.watch(nativeQuickPreviewSeedProvider(item))
+        : null;
     final blur = InterfaceEffectsScope.blurEnabledOf(context);
     return Stack(
       fit: StackFit.expand,
@@ -161,6 +165,7 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                 sourceY: sourceY,
               );
               void dismiss() => Navigator.of(context).pop(false);
+              final reduceMotion = MediaQuery.disableAnimationsOf(context);
               return Padding(
                 padding: EdgeInsets.fromLTRB(
                   margin,
@@ -180,54 +185,61 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                         child: SizedBox(
                           key: const ValueKey('anime-quick-preview'),
                           width: width,
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              CardFlightPreviewTarget(
-                                child: AnimatedSize(
-                                  duration: MediaQuery.disableAnimationsOf(context)
-                                      ? Duration.zero
-                                      : const Duration(milliseconds: 180),
-                                  alignment: Alignment.topCenter,
-                                  child: _PreviewSummary(
-                                    key: const ValueKey('quick-preview-summary'),
-                                    item: shown,
-                                    width: width,
-                                    bannerHeight: placement.bannerHeight,
-                                    loading: seed.isLoading,
-                                    confirmedArtwork: !seed.isLoading &&
-                                        (seed.asData?.value != null ||
-                                            shown.contentType ==
-                                                MultimediaContentType.manga),
-                                  ),
-                                ),
-                              ),
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                excludeFromSemantics: true,
-                                onTap: dismiss,
-                                child: const SizedBox(height: _actionGap),
-                              ),
-                              CardFlightPreviewReveal(
-                                child: Stack(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  children: [
-                                    Positioned.fill(
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        excludeFromSemantics: true,
-                                        onTap: dismiss,
+                          child: Consumer(
+                            builder: (context, ref, _) {
+                              final seed = rootSeed ??
+                                  ref.watch(nativeQuickPreviewSeedProvider(item));
+                              final shown = seed.asData?.value ?? item;
+                              return Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  CardFlightPreviewTarget(
+                                    child: AnimatedSize(
+                                      duration: reduceMotion
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 180),
+                                      alignment: Alignment.topCenter,
+                                      child: _PreviewSummary(
+                                        key: const ValueKey('quick-preview-summary'),
+                                        item: shown,
+                                        width: width,
+                                        bannerHeight: placement.bannerHeight,
+                                        loading: seed.isLoading,
+                                        confirmedArtwork: !seed.isLoading &&
+                                            (seed.asData?.value != null ||
+                                                shown.contentType ==
+                                                    MultimediaContentType.manga),
                                       ),
                                     ),
-                                    // The pill and heart paint their own
-                                    // theme surfaces, as on full Details.
-                                    // The inline chooser owns its panel too.
-                                    AnimePreviewActions(item: shown),
-                                  ],
-                                ),
-                              ),
-                            ],
+                                  ),
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    excludeFromSemantics: true,
+                                    onTap: dismiss,
+                                    child: const SizedBox(height: _actionGap),
+                                  ),
+                                  CardFlightPreviewReveal(
+                                    child: Stack(
+                                      alignment: AlignmentDirectional.centerStart,
+                                      children: [
+                                        Positioned.fill(
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            excludeFromSemantics: true,
+                                            onTap: dismiss,
+                                          ),
+                                        ),
+                                        // The pill and heart paint their own
+                                        // theme surfaces, as on full Details.
+                                        // The inline chooser owns its panel too.
+                                        AnimePreviewActions(item: shown),
+                                      ],
+                                      ),
+                                  ),
+                                ],
+                              );
+                            },
                           ),
                         ),
                       ),

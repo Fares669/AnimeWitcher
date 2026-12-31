@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
@@ -16,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -108,7 +110,11 @@ void main() {
           builder: (context, ratio, _) => MediaQuery(data: MediaQuery.of(context).copyWith(devicePixelRatio: ratio ?? MediaQuery.devicePixelRatioOf(context)), child: HomeHeroCarousel(movies: [item], onTap: (_) {}, onPlay: (_) {})),
         )),
       )));
-      final logo = find.byWidgetPredicate((w) => w is CachedNetworkImage && w.imageUrl == url);
+      final logo = find.byWidgetPredicate((w) {
+        if (w is! OctoImage) return false;
+        final provider = w.image is ResizeImage ? (w.image as ResizeImage).imageProvider : w.image;
+        return provider is CachedNetworkImageProvider && provider.url == url;
+      });
       final raw = find.descendant(of: logo, matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null));
       Future<void> waitFor(int width, Object key) async {
         bool ready() => tester.widgetList<RawImage>(raw).any((widget) => widget.image?.width == width) && cache.statusForKey(key).keepAlive;
@@ -125,8 +131,15 @@ void main() {
         highQualityArtwork.value = high;
         await tester.pump();
         final budget = high ? highBudget : standardBudget;
-        expect(tester.widget<CachedNetworkImage>(logo).memCacheWidth, budget);
+        final leaf = tester.widget<OctoImage>(logo);
+        final resized = leaf.image as ResizeImage;
+        expect(resized.width, budget);
+        final source = resized.imageProvider as QueuedPosterImageProvider;
+        expect(source, original);
+        expect(source.cacheManager, isNull);
+        expect(source.reportProgress, isTrue);
         final key = await ResizeImage.resizeIfNeeded(budget, null, original).obtainKey(ImageConfiguration.empty);
+        expect(await leaf.image.obtainKey(ImageConfiguration.empty), key);
         final width = sourceWidth < budget ? sourceWidth : budget;
         await waitFor(width, key);
         final widget = tester.widget<RawImage>(raw.first);
@@ -158,7 +171,9 @@ void main() {
         highQualityArtwork.value = true;
         ratioOverride.value = 7;
         await tester.pump();
-        expect(tester.widget<CachedNetworkImage>(logo).memCacheWidth, isNull);
+        final source = tester.widget<OctoImage>(logo).image;
+        expect(source, isA<CachedNetworkImageProvider>());
+        expect(source, isNot(isA<QueuedPosterImageProvider>()));
         await waitFor(sourceWidth, original);
         expect(tester.widget<RawImage>(raw.first).image!.height, sourceHeight);
         expect(tester.getSize(raw.first), slot);

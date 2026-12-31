@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -426,3 +426,37 @@ jobs:
           cp test/tools/gopeed_point_filter_probe.py "$stock/test/tools/"
           (cd "$stock" && python3 test/tools/gopeed_point_filter_probe.py --stock --upstream "$UP") | tee "$stocklog"
           diff <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$stocklog") <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$candidate")
+
+
+  cycle36-gopeed-speed-window-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle36-native]')
+    name: Compare original and current native Gopeed speed sample window
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native speed-window race, allocation and capacity witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c36-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c36-candidate.log"
+          stocklog="$RUNNER_TEMP/c36-stock.log"
+          python3 test/tools/gopeed_speed_window_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 752f7f14f90d3ebccf23791c67ab805d82b0268d
+          stock="$RUNNER_TEMP/c36-stock"
+          git worktree add --detach "$stock" 752f7f14f90d3ebccf23791c67ab805d82b0268d
+          cp native/gopeed/slim/pkg/slim/speed_sample_window_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_speed_window_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_speed_window_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$stocklog") <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$candidate")

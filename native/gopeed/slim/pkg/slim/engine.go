@@ -660,7 +660,7 @@ func (e *Engine) startTask(task *Task) {
 	tickDone := make(chan struct{})
 	task.stopTick = stopTick
 	task.tickDone = tickDone
-	task.speedSamples = nil
+	task.speedSamples = speedSampleWindow{}
 	task.lastSampleTime = time.Now()
 	task.lastSampleBytes = task.Progress.Downloaded
 	task.statusMu.Unlock()
@@ -857,13 +857,14 @@ func (e *Engine) sampleProgress(task *Task, f fetcher.Fetcher, now time.Time) {
 		task.Progress.Used += elapsed.Nanoseconds()
 	}
 	task.Progress.Downloaded = total
-	task.speedSamples = append(task.speedSamples, speedSample{at: now, bytes: total})
+	task.speedSamples.push(speedSample{at: now, bytes: total})
 	cutoff := now.Add(-speedWindow)
-	for len(task.speedSamples) > 2 && task.speedSamples[0].at.Before(cutoff) {
-		task.speedSamples = task.speedSamples[1:]
+	for task.speedSamples.len() > 2 && task.speedSamples.first().at.Before(cutoff) {
+		task.speedSamples.popFirst()
 	}
-	if len(task.speedSamples) >= 2 {
-		first := task.speedSamples[0]
+	task.speedSamples.shrinkIfSparse()
+	if task.speedSamples.len() >= 2 {
+		first := task.speedSamples.first()
 		dt := now.Sub(first.at).Seconds()
 		if dt > 0 && total >= first.bytes {
 			task.Progress.Speed = int64(float64(total-first.bytes) / dt)

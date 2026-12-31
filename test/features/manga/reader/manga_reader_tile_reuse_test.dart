@@ -8,13 +8,17 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_image_painter.dart';
 import 'package:animewitcher/features/manga/reader/subsampling/subsampling_scale_image_view.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_reader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as pixel;
+import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 const _capture = ValueKey<String>('tile-reuse-capture');
 const _red = [212, 40, 56, 255];
@@ -29,6 +33,191 @@ void main() {
     tearDown(() async {
       await ffiImageDecoder.stop();
       temp.deleteSync(recursive: true);
+    });
+
+    testWidgets('C36 native continuous sparse splits keep crop, seams and progress', (tester) async {
+      final visibility = VisibilityDetectorController.instance;
+      final previousInterval = visibility.updateInterval;
+      visibility.updateInterval = Duration.zero;
+      tester.view.physicalSize = const Size(320, 240);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final wide = _source(temp, 200, 100);
+      List<MangaPage> pages(int count) => [
+        for (var i = 0; i < count; i++)
+          MangaPage(
+            index: i,
+            imageUrl: i == 144
+                ? wide.uri.toString()
+                : File('${temp.path}/missing-$i.png').uri.toString(),
+          ),
+      ];
+      final initial = pages(1800);
+      final dividers = <int, Widget>{
+        0: const SizedBox(width: 48, child: Text('opening')),
+        143: const SizedBox(width: 48, child: Text('seam-143')),
+        144: const SizedBox(width: 48, child: Text('seam-144')),
+      };
+      final reports = <int>[];
+      Widget reader(List<MangaPage> content) => _scene(
+        const Size(320, 240),
+        MangaContinuousReader(
+          pages: content,
+          initialPage: 143,
+          scrollDirection: Axis.horizontal,
+          reverse: false,
+          controller: scroll,
+          settings: const MangaReaderSettings(
+            splitWidePages: true,
+            showPageGaps: false,
+            pagePreloadAmount: 4,
+          ),
+          sectionDividers: dividers,
+          trailingPage: const SizedBox(width: 80, child: Text('tail')),
+          onPageChanged: reports.add,
+        ),
+      );
+      final listFinder = find.byType(SuperListView);
+      SuperListView list() => tester.widget<SuperListView>(listFinder);
+      int rows() => list().childrenDelegate.estimatedChildCount!;
+      Finder row(int page, [String slice = 'full']) => find.byKey(
+        ValueKey<String>('manga-continuous-$page-$page:$slice'),
+      );
+      Future<void> frames() async {
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          visibility.notifyNow();
+        }
+        await tester.pump();
+      }
+      Future<void> waitFor(bool Function() ready, String phase) async {
+        for (var i = 0; i < 240; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          visibility.notifyNow();
+          await tester.pump();
+          if (ready()) return;
+        }
+        fail('C36 reader did not settle: $phase');
+      }
+      Future<void> jump(int index) async {
+        list().listController!.jumpToItem(
+          index: index,
+          scrollController: scroll,
+          alignment: 0,
+        );
+        await frames();
+      }
+      Future<String> half(
+        int index,
+        String slice,
+        Rect crop,
+        List<int> expected,
+      ) async {
+        await jump(index);
+        final art = find.descendant(
+          of: row(144, slice),
+          matching: find.byType(MangaPageImage),
+        );
+        final paint = find.descendant(
+          of: row(144, slice),
+          matching: find.byType(SubsamplingImageRenderWidget),
+        );
+        await waitFor(() {
+          if (art.evaluate().length != 1 ||
+              paint.evaluate().length != 1) return false;
+          if (tester.widget<MangaPageImage>(art).sourceRect != crop) {
+            return false;
+          }
+          final renderer = tester.renderObject<RenderSubsamplingImage>(paint);
+          return renderer.tilingEngine.tileMap.values
+              .expand((grid) => grid)
+              .any((tile) =>
+                  tile.image?.width == 100 && tile.image?.height == 100);
+        }, slice);
+        await frames();
+        expect(tester.getRect(art).overlaps(tester.getRect(listFinder)), isTrue);
+        expect(tester.widget<MangaPageImage>(art).sourceRect, crop);
+        final shot = await _shot(tester);
+        _expectPixel(shot, 160, 120, expected);
+        final bytes = shot.$2;
+        return sha256.convert(bytes.buffer.asUint8List(
+          bytes.offsetInBytes,
+          bytes.lengthInBytes,
+        )).toString();
+      }
+      try {
+        await tester.pumpWidget(reader(initial));
+        await waitFor(
+          () => row(143).evaluate().length == 1 &&
+              tester.getRect(row(143)).overlaps(tester.getRect(listFinder)),
+          'physical resume',
+        );
+        if (rows() == 1804) {
+          // If the native neighbour wasn't decoded in the preload region,
+          // physically move onto its original, unsplit page.
+          await jump(147);
+        }
+        await waitFor(() => rows() == 1805, 'native wide projection');
+        await jump(145);
+        expect(row(143), findsOneWidget);
+        final warmLeft = await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        );
+        final warmRight = await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        );
+        expect(warmLeft, isNot(warmRight));
+        // Both decoder views are now warm. Compare actual progress without
+        // depending on the asynchronous ordering of cold tile completion.
+        await jump(145);
+        reports.clear();
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        expect(await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        ), warmRight);
+        await jump(149);
+        expect(row(145), findsOneWidget);
+        expect(reports.last, 145);
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        final warmProgress = List<int>.of(reports);
+        expect(warmProgress, contains(144));
+        expect(warmProgress, contains(145));
+
+        dividers[144] = const SizedBox(width: 48, child: Text('updated-144'));
+        dividers[1800] = const SizedBox(width: 48, child: Text('appended-1800'));
+        await tester.pumpWidget(reader([...initial, ...pages(1840).skip(1800)]));
+        await frames();
+        expect(rows(), 1846);
+        await jump(146);
+        expect(find.text('updated-144'), findsOneWidget);
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        expect(await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        ), warmRight);
+        // ignore: avoid_print
+        print('C36_NATIVE_FRAME left=$warmLeft right=$warmRight progress=$warmProgress');
+        expect(tester.takeException(), isNull);
+      } finally {
+        try {
+          await tester.pumpWidget(const SizedBox.shrink());
+          visibility.notifyNow();
+          await tester.pump();
+        } finally {
+          visibility.updateInterval = previousInterval;
+        }
+      }
     });
 
     testWidgets('paged image keeps its decoded tile across resize and fit', (
