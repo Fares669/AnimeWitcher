@@ -18,7 +18,8 @@ import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -373,13 +374,56 @@ void main() {
         final provider = detailsControllerProvider(f.item.url);
         expect(f.container.read(provider).selectedEpisodeKeys, {episodeSelectionKey(f.episodes[index])});
         expect(f.inRow(index, find.byIcon(Icons.check_circle_rounded)), findsOneWidget);
-        expect(t.getSemantics(f.title(index)).flagsCollection.isSelected, ui.Tristate.isTrue);
+        // The card's outer Semantics owns selection. The nested Focus/ink
+        // has its own label node; asking that Text node for selected would
+        // incorrectly require an additional flag on the caption itself.
+        final selectedSurface = find.ancestor(
+          of: f.title(index),
+          matching: find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.selected == true,
+          ),
+        );
+        expect(selectedSurface, findsOneWidget);
+        final selectedNode = t.getSemantics(selectedSurface);
+        expect(selectedNode.flagsCollection.isSelected, ui.Tristate.isTrue);
+        final semanticsNodes = <SemanticsNode>[];
+        void collect(SemanticsNode node) {
+          semanticsNodes.add(node);
+          node.visitChildren((child) {
+            collect(child);
+            return true;
+          });
+        }
+        collect(selectedNode);
+        final titleNodes = semanticsNodes.where(
+          (node) => node.getSemanticsData().label.contains(f.episodes[index].name),
+        );
+        expect(titleNodes, hasLength(1));
+        // Bind the action to the title's semantic path, not to another
+        // command that might also be exposed somewhere in the row.
+        var titleActivates = false;
+        for (SemanticsNode? node = titleNodes.single; node != null;) {
+          if (node.getSemanticsData().hasAction(ui.SemanticsAction.tap)) {
+            titleActivates = true;
+            break;
+          }
+          if (identical(node, selectedNode)) break;
+          node = node.parent;
+        }
+        expect(titleActivates, isTrue);
         expect(f.details.plays, isEmpty);
         await f.capture(t, index);
         await t.sendKeyEvent(LogicalKeyboardKey.enter);
         await f.settle(t);
         expect(f.container.read(provider).selectedEpisodeKeys, isEmpty);
         expect(f.inRow(index, find.byIcon(Icons.check_circle_rounded)), findsNothing);
+        expect(selectedSurface, findsNothing);
+        final downloadLabel = language == 'ar' ? 'تنزيل الحلقة' : 'Download episode';
+        final downloadSemantics = f.inRow(index, find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == downloadLabel && w.properties.button == true,
+        ));
+        expect(downloadSemantics, findsOneWidget);
+        expect(t.getSemantics(downloadSemantics).flagsCollection.isButton, isTrue);
         expect(f.details.plays, isEmpty);
         await f.capture(t, index);
         await t.sendKeyEvent(LogicalKeyboardKey.enter);

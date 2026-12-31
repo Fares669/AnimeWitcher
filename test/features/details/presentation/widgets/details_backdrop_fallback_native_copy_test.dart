@@ -246,16 +246,47 @@ void main() {
         expect(reads, copies); expect(actualBytes, copies * bytes.length);
       }
       try {
-        await t.pumpWidget(ProviderScope(overrides: [artworkFallbackServiceProvider.overrideWithValue(service)], child: MaterialApp(
-          debugShowCheckedModeBanner: false, locale: const Locale('ar'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates, supportedLocales: AppLocalizations.supportedLocales,
-          theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
-          builder: (context, child) => RepaintBoundary(key: _frame, child: MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: true), child: child!)),
-          home: Scaffold(body: ValueListenableBuilder(builder: (_, value, _) {
-            final current = value.item;
-            return DetailsDesktopHero(key: ValueKey(current.url), displayItem: current, details: value.loading ? null : current, detailsState: value.loading ? const AsyncLoading<MultimediaItem?>() : AsyncData<MultimediaItem?>(current), isMovie: false, itemUrl: current.url, manga: true, showPoster: true, compact: !desktop, onRefresh: () async {});
-          }, valueListenable: state)),
-        ))));
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [artworkFallbackServiceProvider.overrideWithValue(service)],
+            child: MaterialApp(
+              debugShowCheckedModeBanner: false,
+              locale: const Locale('ar'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+              builder: (context, child) => RepaintBoundary(
+                key: _frame,
+                child: MediaQuery(
+                  data: MediaQuery.of(context).copyWith(disableAnimations: true),
+                  child: child!,
+                ),
+              ),
+              home: Scaffold(
+                body: ValueListenableBuilder<({MultimediaItem item, bool loading})>(
+                  valueListenable: state,
+                  builder: (_, value, _) {
+                    final current = value.item;
+                    return DetailsDesktopHero(
+                      key: ValueKey(current.url),
+                      displayItem: current,
+                      details: value.loading ? null : current,
+                      detailsState: value.loading
+                          ? const AsyncLoading<MultimediaItem?>()
+                          : AsyncData<MultimediaItem?>(current),
+                      isMovie: false,
+                      itemUrl: current.url,
+                      manga: true,
+                      showPoster: true,
+                      compact: !desktop,
+                      onRefresh: () async {},
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
         expect(service.lookups, 0);
         expect(find.byKey(const ValueKey('details-banner-loading')), findsOneWidget);
         expect(find.byKey(const ValueKey('details-poster-loading')), findsOneWidget);
