@@ -5490,6 +5490,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   }
 
   int _positiveInt(dynamic raw) {
+    if (raw == null) return 0;
+    // Native ints already represent the exact result of the decimal digit
+    // parse below. Keep the web and every non-int/negative legacy path intact.
+    if (!kIsWeb && raw is int && raw >= 0) return raw;
     final match = RegExp(r'\d+')
         .firstMatch(normalizeLocalizedDigits(_text(raw)));
     final value = match == null ? 0 : int.tryParse(match.group(0)!) ?? 0;

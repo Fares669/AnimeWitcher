@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -643,4 +643,55 @@ jobs:
           s, c = map(metrics, sys.argv[1:])
           assert c[0] < s[0] and c[1] < s[1], (s, c)
           print("C39 native optimized allocation gate passed:", s, c)
+          PY_ALLOC
+
+
+  cycle42-gopeed-event-literal-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle42-native]')
+    name: Compare original and current native Gopeed event allocations
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native event race, allocation and wire witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c42-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c42-candidate.log"
+          stocklog="$RUNNER_TEMP/c42-stock.log"
+          python3 test/tools/gopeed_event_literal_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 2ac4b46c7f1950bb21a61da82ddd2aed035276b0
+          stock="$RUNNER_TEMP/c42-stock"
+          git worktree add --detach "$stock" 2ac4b46c7f1950bb21a61da82ddd2aed035276b0
+          cp native/gopeed/slim/pkg/slim/event_literal_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_event_literal_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_event_literal_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C42_EVENT_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$stocklog") <(grep -E '^C42_EVENT_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C42_EVENT_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"video", "manga", "ignored"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          for kind in ("video", "manga"):
+              assert c[kind][0] < s[kind][0] and c[kind][1] < s[kind][1], (kind, s, c)
+          assert s["ignored"] == c["ignored"] == (0, 0), (s, c)
+          print("C42 native optimized allocation gate passed:", s, c)
           PY_ALLOC

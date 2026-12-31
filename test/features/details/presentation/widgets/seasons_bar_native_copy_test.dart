@@ -36,6 +36,7 @@ import 'package:animewitcher/core/utils/anilist_synopsis.dart';
 import '../../../../support/memory_storage_service.dart';
 
 const _stock=bool.fromEnvironment('STOCK_SEASONS_DISK_COPY');
+const _stockFallback=bool.fromEnvironment('STOCK_SEASON_FALLBACK_COPY');
 const _root=ValueKey('season-art-frame');
 const _origin='https://season-art.fixture.invalid';
 const _page='$_origin/page.jpg', _shared='$_origin/shared.jpg', _bad='$_origin/bad.jpg', _far='$_origin/far.jpg';
@@ -150,11 +151,13 @@ void _assertLeaf(OctoImage leaf,String url,{required bool primary,required bool 
   final provider=_source(leaf)!;
   final stock=CachedNetworkImageProvider(url,cacheManager:primary?posterCacheManager:null);
   expect(provider,stock);expect(stock,provider);expect(provider.hashCode,stock.hashCode);
-  expect(provider.cacheManager,primary?same(posterCacheManager):isNull);expect(provider.cacheKey,isNull);expect(provider.headers,isNull);expect(provider is QueuedPosterImageProvider,primary&&native);
-  if(provider is QueuedPosterImageProvider) expect(provider.reportProgress,isFalse);
+  expect(provider.cacheManager,primary?same(posterCacheManager):isNull);expect(provider.cacheKey,isNull);expect(provider.headers,isNull);expect(provider is QueuedPosterImageProvider,native);
+  expect(provider.maxWidth,isNull);expect(provider.maxHeight,isNull);
+  if(provider is QueuedPosterImageProvider) expect(provider.reportProgress,!primary);
   expect((leaf.image as ResizeImage).width,_budget);expect(leaf.fit,BoxFit.cover);
   expect(leaf.filterQuality,primary?FilterQuality.medium:FilterQuality.low);
   expect(leaf.fadeInDuration,Duration(milliseconds:primary?120:500));expect(leaf.fadeOutDuration,Duration(milliseconds:primary?0:1000));expect(leaf.gaplessPlayback,primary);
+  expect(leaf.fadeInCurve,Curves.easeIn);expect(leaf.fadeOutCurve,Curves.easeOut);
   expect(leaf.progressIndicatorBuilder,isNull);expect(leaf.placeholderBuilder,isNotNull);expect(leaf.errorBuilder,isNotNull);
   if(!primary) expect(leaf.alignment,Alignment.center);
 }
@@ -187,6 +190,7 @@ void main() {
   for(final platform in const [TargetPlatform.android,TargetPlatform.iOS,TargetPlatform.windows]) {
     testWidgets('Actual season cards retain decode/cache/scroll/fallback parity ($platform)',(t) async {
       final tag=platform.name;final native=!_stock&&platform!=TargetPlatform.windows;
+      final nativeFallback=native&&!_stockFallback;
       final posterCopies=native?0:1;
       final oldPosterFiles=posterCacheManager.store.fileSystem,oldDefaultFiles=defaultCache.store.fileSystem;
       final badGate=Completer<void>(),coldGate=Completer<void>();
@@ -203,14 +207,26 @@ void main() {
       final container=ProviderContainer(overrides:[itemSourceProvider(animeWitcherNativeProviderId).overrideWithValue(catalog),storageServiceProvider.overrideWithValue(store),aniListFranchiseServiceProvider.overrideWithValue(graph),seasonsBarAniZipProvider.overrideWithValue(labels),artworkFallbackServiceProvider.overrideWithValue(service)]);
       ui.Image? pageBacking;ImageStream? badStream;ImageStreamListener? badListener;var errors=0,invalidFrames=0;
       void expectPoster(String url){final name=posterNames[url]!;expect(work.opened,contains(name));expect(work.reads[name]??0,posterCopies,reason:'$tag poster $url');expect(work.bytes[name]??0,posterCopies*art[url]!.length);}
-      void expectDefault(String url,int copies){final name=defaultNames[url]!;expect(defaultWork.opened.contains(name),copies>0);expect(defaultWork.reads[name]??0,copies,reason:'$tag default $url');expect(defaultWork.bytes[name]??0,copies*art[url]!.length);}
+      int defaultOpens(String url)=>defaultWork.opened.where((name)=>name==defaultNames[url]).length;
+      void expectDefault(String url,int decodes){
+        final name=defaultNames[url]!;
+        // Opening cache metadata/file and copying its encoded bytes are
+        // distinct: a cold native decode must still access the same file.
+        expect(defaultOpens(url)>0,decodes>0);
+        final copies=nativeFallback?0:decodes;
+        expect(defaultWork.reads[name]??0,copies,reason:'$tag default $url');
+        expect(defaultWork.bytes[name]??0,copies*art[url]!.length);
+      }
       String witness()=>[..._healthy,_bad].map((url)=>'${url.split('/').last}:primary=${_leaf(url,primary:true).evaluate().length},default=${_leaf(url,primary:false).evaluate().length},decodedPrimary=${_raw(url,primary:true).evaluate().length},decodedDefault=${_raw(url,primary:false).evaluate().length},posterReads=${work.reads[posterNames[url]]??0},defaultReads=${defaultWork.reads[defaultNames[url]]??0}').join(' ');
-      Future<String> verify(String phase,String url,{bool primary=true,int count=1,int defaultReads=0}) async {
-        final hash=await _verify(t,url,art[url]!,primary:primary,native:native,copies:count);
+      Future<String> verify(String phase,String url,{bool primary=true,int count=1,int defaultDecodes=0}) async {
+        final hash=await _verify(t,url,art[url]!,primary:primary,native:primary?native:nativeFallback,copies:count);
         final frame=t.widget<RawImage>(_raw(url,primary:primary).first).image!;
         final reads=primary?work:defaultWork,name=primary?posterNames[url]!:defaultNames[url]!;
         debugPrintSynchronously('SEASON_ART_COPY $tag $phase $url cache=${primary?'poster':'default'} decoded=${frame.width}x${frame.height} reads=${reads.reads[name]??0} bytes=${reads.bytes[name]??0} rgba=$hash');
-        if(primary) {expectPoster(url);}else{expectDefault(url,defaultReads);}return hash;
+        if(primary) {expectPoster(url);}else{
+          expectDefault(url,defaultDecodes);
+          debugPrintSynchronously('C42_SEASON_FALLBACK $tag $phase $url cards=$count opens=${defaultOpens(url)} reads=${reads.reads[name]??0} bytes=${reads.bytes[name]??0} rgba=$hash');
+        }return hash;
       }
       Future<void> paint(String phase) async=>debugPrintSynchronously('SEASON_ART_FRAME $tag $phase ${await _paint(t)}');
       void verifyMetadata(){expect(graph.calls,[1,2,3,4,5,6]);expect(catalog.calls,[[2,3,4,5,6]]);expect(labels.calls,[1,2,3,4,5,6]);}
@@ -240,25 +256,38 @@ void main() {
         expectDefault(_page,0);await paint('far-warm-fallback');
         final fifth=find.text('الموسم 5');expect(fifth.hitTestable(),findsOneWidget);await t.tap(fifth.hitTestable());expect(opened,[catalog.items[5]!]);
         await move('المواسم السابقة',1);expect(await verify('back-shared',_shared,count:2),sharedHash);expect(await verify('back-current',_page),pageHash);await paint('back');
-        service.currentOverride=_alternate;current.value=(1,_show(1,local:true,banner:_coldPage));await t.pump();expect(t.widget<DetailsSeasonsBar>(find.byType(DetailsSeasonsBar)).current.bannerUrl,_coldPage);
+        final retainedBar=t.element(find.byType(DetailsSeasonsBar));
+        final revised=_show(1,local:true,banner:_coldPage);
+        expect(revised,current.value.$2,reason:'Banner-only metadata retains the catalogue identity.');
+        service.currentOverride=_alternate;current.value=(current.value.$1+1,revised);await t.pump();
+        expect(t.element(find.byType(DetailsSeasonsBar)),same(retainedBar));
+        expect(t.widget<DetailsSeasonsBar>(find.byType(DetailsSeasonsBar)).current.bannerUrl,_coldPage);
         await _wait(t,()=>_raw(_alternate,primary:true).evaluate().length==1,'$tag revised current cached art',witness);
         await _settleArtwork(t);verifyOwner(1,_coldPage,Alignment.center,displaying:_alternate);await verify('revised-current',_alternate);verifyMetadata();expect(service.calls,isEmpty);expect(_leaf(_coldPage,primary:true),findsNothing);expect(work.opened,isNot(contains(posterNames[_coldPage]!)));await paint('revised');
         await move('المواسم التالية',6);
         await _wait(t,()=>defaultWork.opened.contains(defaultNames[_coldPage]!),'$tag held cold page fallback',witness);
         expect(_leaf(_coldPage,primary:false),findsOneWidget);expect(_raw(_coldPage,primary:false),findsNothing);expect(defaultWork.reads[defaultNames[_coldPage]]??0,0);
-        _assertLeaf(t.widget<OctoImage>(_leaf(_coldPage,primary:false)),_coldPage,primary:false,native:native);await paint('cold-fallback-held');
-        coldGate.complete();await _wait(t,()=>_raw(_coldPage,primary:false).evaluate().length==1,'$tag native unchanged default loader frame',witness);await t.pump(const Duration(milliseconds:1050));await t.pump();
-        final coldHash=await verify('cold-default',_coldPage,primary:false,defaultReads:1);expectDefault(_page,0);await paint('cold-fallback');
+        _assertLeaf(t.widget<OctoImage>(_leaf(_coldPage,primary:false)),_coldPage,primary:false,native:nativeFallback);await paint('cold-fallback-held');
+        coldGate.complete();await _wait(t,()=>_raw(_coldPage,primary:false).evaluate().length==1,'$tag actual cold default loader frame',witness);await t.pump(const Duration(milliseconds:1050));await t.pump();
+        final coldHash=await verify('cold-default',_coldPage,primary:false,defaultDecodes:1);expectDefault(_page,0);
+        final coldOpens=defaultOpens(_coldPage);
+        final coldBacking=t.widget<RawImage>(_raw(_coldPage,primary:false)).image!.clone();
+        pageBacking=coldBacking;
+        await paint('cold-fallback');
         final leaf=t.widget<OctoImage>(_leaf(_bad,primary:true));final configuration=createLocalImageConfiguration(t.element(_leaf(_bad,primary:true)));final stream=leaf.image.resolve(configuration);
         final listener=ImageStreamListener((info,_) {invalidFrames++;info.dispose();},onError:(Object e,StackTrace? _){errors++;});badStream=stream;badListener=listener;stream.addListener(listener);expect(leaf.image.resolve(configuration).completer,same(stream.completer));
         badGate.complete();await _wait(t,()=>errors>0&&service.calls.length==1&&_raw(_coldPage,primary:false).evaluate().length==2,'$tag malformed season reaches page fallback',witness);
         expect(errors,1);expect(invalidFrames,0);expect(service.calls,[4]);expect(_raw(_bad,primary:true),findsNothing);
         expect(find.descendant(of:_owner(4),matching:_raw(_coldPage,primary:false),skipOffstage:false),findsOneWidget);expect(find.descendant(of:_owner(6),matching:_raw(_coldPage,primary:false),skipOffstage:false),findsOneWidget);
         stream.removeListener(listener);badStream=null;badListener=null;expectPoster(_bad);
-        await t.pump(const Duration(milliseconds:1050));await t.pump();expect(await verify('error-default',_coldPage,primary:false,count:2,defaultReads:1),coldHash);await paint('error-fallback');
+        await t.pump(const Duration(milliseconds:1050));await t.pump();expect(await verify('error-default',_coldPage,primary:false,count:2,defaultDecodes:1),coldHash);
+        expect(defaultOpens(_coldPage),coldOpens,reason:'Second fallback must reuse the existing decoded default-cache file.');
+        for(final frame in t.widgetList<RawImage>(_raw(_coldPage,primary:false))){expect(frame.image!.isCloneOf(coldBacking),isTrue);}
+        coldBacking.dispose();pageBacking=null;
+        await paint('error-fallback');
         container.read(seasonsBarStyleProvider.notifier).select(SeasonsBarStyle.pills);await t.pumpAndSettle();expect(find.byType(FallbackPosterImage),findsNothing);expect(find.byType(OctoImage),findsNothing);expect(store.settings[SeasonsBarStyleNotifier.storageKey],'pills');
         verifyMetadata();expect(service.calls,[4]);expect(opened,[catalog.items[5]!]);
-        for(final url in [_page,_shared,_far,_alternate,_bad]) {expectPoster(url);}expect(work.opened,isNot(contains(posterNames[_coldPage]!)));expectDefault(_page,0);expectDefault(_coldPage,1);await paint('pills-retired');expect(t.takeException(),isNull);
+        for(final url in [_page,_shared,_far,_alternate,_bad]) {expectPoster(url);}expect(work.opened,isNot(contains(posterNames[_coldPage]!)));expectDefault(_page,0);expectDefault(_coldPage,1);expect(defaultOpens(_coldPage),coldOpens);await paint('pills-retired');expect(t.takeException(),isNull);
       } finally {
         if(!badGate.isCompleted) badGate.complete();if(!coldGate.isCompleted) coldGate.complete();if(badStream!=null&&badListener!=null) badStream!.removeListener(badListener!);pageBacking?.dispose();
         await t.pumpWidget(const SizedBox.shrink());await t.pump();container.dispose();current.dispose();posterCacheManager.store.fileSystem=oldPosterFiles;defaultCache.store.fileSystem=oldDefaultFiles;artworkFallbackEnabled.value=oldFallback;malArtworkUnreachable.value=oldReachability;imageCache..clear()..clearLiveImages();t.view.reset();

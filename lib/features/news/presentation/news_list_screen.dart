@@ -173,10 +173,16 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
-    if (_scrollController.position.extentAfter < 500) {
+    if (_scrollController.position.extentAfter < 500 && _canLoadMore()) {
       _loadMore();
     }
   }
+
+  // Near the end, a fling can notify on every frame even when the current
+  // cursor is held, exhausted or waiting for an explicit retry. Reject those
+  // events before entering the async loader, using its same admission rule.
+  bool _canLoadMore({bool retry = false}) =>
+      mounted && !_isLoading && _hasMore && (!_pageLoadFailed || retry);
 
   Future<ProviderNewsPage> _requestPage(int offset) async {
     final loadPage = widget.loadPage;
@@ -206,9 +212,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   Future<void> _loadMore({bool retry = false}) async {
     // A scroll notification can fire again when the footer changes size.
     // After an error only an explicit retry or refresh may issue another call.
-    if (!mounted || _isLoading || !_hasMore || (_pageLoadFailed && !retry)) {
-      return;
-    }
+    if (!_canLoadMore(retry: retry)) return;
     final generation = _sourceGeneration;
     final offset = _nextOffset;
     final snapshotAppend = widget.refreshReplacesPagination && offset > 0;

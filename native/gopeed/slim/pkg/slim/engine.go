@@ -1140,26 +1140,28 @@ func (e *Engine) emitEvent(mask TaskEventMask, task *Task, err error) {
 	listener := e.eventListener
 	e.eventMu.RUnlock()
 
-	var key string
+	// Select the complete wire literal; every progress event uses the same
+	// static type, so no new concatenated string is necessary.
+	var eventType string
 	switch mask {
 	case TaskEventDone:
-		key = "done"
+		eventType = "task.done"
 	case TaskEventError:
-		key = "error"
+		eventType = "task.error"
 	case TaskEventStart:
-		key = "start"
+		eventType = "task.start"
 	case TaskEventProgress:
-		key = "progress"
+		eventType = "task.progress"
 	case TaskEventPause:
-		key = "pause"
+		eventType = "task.pause"
 	case TaskEventDelete:
-		key = "delete"
+		eventType = "task.delete"
 	default:
 		return
 	}
 
 	ev := TaskEvent{
-		Type:   "task." + key,
+		Type:   eventType,
 		TaskID: task.ID,
 	}
 	populateEventMetadata(&ev, task)

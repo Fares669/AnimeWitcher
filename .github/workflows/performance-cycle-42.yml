@@ -1,0 +1,91 @@
+name: Cycle 42 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle42-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle42-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '2ac4b46c7f1950bb21a61da82ddd2aed035276b0' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 42 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/account/animewitcher_sync_ids_test.dart test/core/account/animewitcher_watched_snapshot_reuse_test.dart test/core/extensions/providers/animewitcher_positive_int_work_test.dart test/features/details/presentation/widgets/seasons_bar_native_copy_test.dart test/features/news/presentation/news_scroll_async_admission_work_test.dart test/tools/cycle42_instrument.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure real season fallback copy, shared image and full frames
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then
+            flags+=(--dart-define=STOCK_SEASON_FALLBACK_COPY=true)
+          fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${flags[@]}" test/features/details/presentation/widgets/seasons_bar_native_copy_test.dart --reporter expanded
+      - name: Measure actual route lists, integer parser and News async admission
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          paths=(lib/core/account/animewitcher_sync_ids.dart lib/core/extensions/providers/animewitcher_native_provider.dart lib/features/news/presentation/news_list_screen.dart test/core/account/animewitcher_watched_snapshot_reuse_test.dart test/core/extensions/providers/animewitcher_positive_int_work_test.dart)
+          backup="$RUNNER_TEMP/c42-probe-backup"
+          for path in "${paths[@]}"; do
+            mkdir -p "$backup/$(dirname "$path")"
+            cp "$path" "$backup/$path"
+          done
+          restore() { for path in "${paths[@]}"; do cp "$backup/$path" "$path"; done; }
+          trap restore EXIT
+          python3 test/tools/cycle42_instrument.py "$MODE"
+          storage=()
+          network=()
+          news=(--dart-define=NEWS_SCROLL_ASYNC_PROBE=true)
+          if [[ "$MODE" == stock ]]; then
+            storage+=(--dart-define=EPISODE_ROUTE_SPLIT_STOCK=true)
+            network+=(--dart-define=AW_POSITIVE_INT_STOCK=true)
+            news+=(--dart-define=NEWS_SCROLL_ASYNC_BASELINE=true)
+          fi
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${storage[@]}" test/core/account/animewitcher_watched_snapshot_reuse_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${network[@]}" test/core/extensions/providers/animewitcher_positive_int_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${news[@]}" test/features/news/presentation/news_scroll_async_admission_work_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Verify adjacent real account, catalogue, seasons and News regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/animewitcher_sync_ids_test.dart test/core/account/animewitcher_watched_snapshot_reuse_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_positive_int_work_test.dart test/core/extensions/providers/animewitcher_episode_catalog_projection_test.dart test/core/extensions/providers/animewitcher_episode_map_copy_work_test.dart test/core/extensions/providers/animewitcher_firestore_composite_work_test.dart test/core/extensions/providers/animewitcher_cast_batch_test.dart test/core/extensions/providers/animewitcher_cast_hydrate_work_test.dart test/core/extensions/providers/animewitcher_characters_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/details/presentation/widgets/seasons_bar_native_copy_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/news/presentation/news_scroll_async_admission_work_test.dart test/features/news/presentation/news_pagination_merge_test.dart test/features/news/presentation/news_first_page_scope_test.dart test/features/news/presentation/news_list_screen_test.dart --reporter expanded || rc=1
+          exit "$rc"

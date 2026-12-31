@@ -1,6 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/utils/safe_uri.dart';
+
+String? _previousEpisodeId(String rawUrl) {
+  final parts = rawUrl.trim().split('|');
+  if (parts.length < 2) return null;
+  final encoded = parts.sublist(1).join('|').trim();
+  if (encoded.isEmpty) return null;
+  try {
+    final decoded = safeDecodeUriComponent(encoded).trim();
+    return decoded.isEmpty ? null : decoded;
+  } catch (_) {
+    return encoded;
+  }
+}
 
 void main() {
   group('AnimeWitcherSyncIds', () {
@@ -109,6 +123,32 @@ void main() {
         AnimeWitcherSyncIds.episodeIdFromUrl('https://cdn.test/video.mp4'),
         isNull,
       );
+    });
+
+    test('first-delimiter extraction preserves the complete previous ID decoder', () {
+      final inputs = <String>[
+        '', ' ', '|', '||', '|||', 'a|', 'a||', '|one', 'a| |',
+        'a|one|two|', 'a||one||two||', '|a|b|', ' a |  one  | two \t',
+        'a|%20', 'a|%2520', 'a|%7C', 'a|%7C%7C', 'a|100%',
+        'a|bad%zz|next', 'a|%FF', 'a|%00', 'a|%C0%AF',
+        'a|%E2%98%83|☃', 'a|حلقة 😀 | 日本',
+        'a|literal%20%zz|trailing|', 'a|+%2B', 'a|/?#',
+        'a|\uFEFFone\uFEFF ',
+        'a|${String.fromCharCode(0xd800)}|tail',
+        'https://cdn.example.invalid/video.mp4',
+      ];
+      const atoms = ['', '|', 'x', ' ', '\t', '%7C', '%zz', 'عربي', '😀'];
+      for (final first in atoms) {
+        for (final second in atoms) {
+          for (final third in atoms) {
+            inputs.add('$first|$second|$third');
+          }
+        }
+      }
+      for (final input in inputs) {
+        expect(AnimeWitcherSyncIds.episodeIdFromUrl(input),
+          _previousEpisodeId(input), reason: input);
+      }
     });
   });
 }

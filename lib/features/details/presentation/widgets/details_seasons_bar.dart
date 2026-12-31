@@ -2,13 +2,17 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:octo_image/octo_image.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/services/anilist_franchise_service.dart';
 import 'package:animewitcher/core/services/anizip_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -1128,11 +1132,16 @@ class _SeasonCard extends StatelessWidget {
                       // card is still a picture of this show.
                       errorWidget: (_) => fallbackImage.isEmpty
                           ? const SizedBox.shrink()
-                          : CachedNetworkImage(
-                              imageUrl: fallbackImage,
+                          : OctoImage(
+                              // Keep the original default-cache fallback and
+                              // fixed decode budget; open its local file directly.
+                              image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows
+                                  ? QueuedPosterImageProvider.defaultCacheDisk(fallbackImage)
+                                  : CachedNetworkImageProvider(fallbackImage),
                               fit: BoxFit.cover,
                               memCacheWidth: 400,
-                              errorWidget: (_, _, _) => const SizedBox.shrink(),
+                              placeholderBuilder: (_) => Container(),
+                              errorBuilder: (_, _, _) => const SizedBox.shrink(),
                             ),
                     ),
                     DecoratedBox(

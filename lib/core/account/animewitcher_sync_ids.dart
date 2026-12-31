@@ -103,9 +103,12 @@ class AnimeWitcherSyncIds {
   }
 
   static String? episodeIdFromUrl(String rawUrl) {
-    final parts = rawUrl.trim().split('|');
-    if (parts.length < 2) return null;
-    final encoded = parts.sublist(1).join('|').trim();
+    final value = rawUrl.trim();
+    final separator = value.indexOf('|');
+    if (separator < 0) return null;
+    // Everything after the first delimiter is the ID, including any
+    // subsequent literal delimiters. No split/tail lists are needed.
+    final encoded = value.substring(separator + 1).trim();
     if (encoded.isEmpty) return null;
     try {
       final decoded = safeDecodeUriComponent(encoded).trim();
