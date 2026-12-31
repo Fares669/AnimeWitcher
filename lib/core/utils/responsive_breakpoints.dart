@@ -83,12 +83,28 @@ class ResponsiveBreakpoints {
     return bestColumns;
   }
 
+  // A rail and each of its mounted cards use the same viewport and fixed
+  // reference spacing. Retain only the most recent width/result, never a
+  // context or an inventory of viewport sizes.
+  static double _lastReferenceWidth = double.nan;
+  static int _lastReferenceColumns = desktopAnimeMinColumns;
+
   static int desktopLandscapeColumnsForViewport(BuildContext context) {
-    return desktopLandscapeColumnsFor(
-      MediaQuery.sizeOf(context).width -
-          (desktopReferenceHorizontalPadding * 2),
+    // Always depend on the actual local MediaQuery, including nested pages
+    // and window resizes. Only the pure column calculation is memoized.
+    final width =
+        MediaQuery.sizeOf(context).width -
+        (desktopReferenceHorizontalPadding * 2);
+    if (width == _lastReferenceWidth) return _lastReferenceColumns;
+    final columns = desktopLandscapeColumnsFor(
+      width,
       spacing: desktopReferenceSpacing,
     );
+    if (width.isFinite && width > 0) {
+      _lastReferenceWidth = width;
+      _lastReferenceColumns = columns;
+    }
+    return columns;
   }
 
   static bool isHandset(BuildContext context) {

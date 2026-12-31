@@ -204,6 +204,196 @@ Future<Box<dynamic>> _temporaryHive() async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('cold reopened watch-state rows keep owner coercion and exact durable behavior', () async {
+    var box = await _temporaryHive();
+    const count = 2000;
+    final episodes = List<Episode>.generate(count, _episode);
+    final keys = [
+      for (var i = 0; i < count; i++)
+        i % 17 == 0 ? _legacyKey(episodes[i]) : _key(episodes[i]),
+    ];
+    expect(keys.toSet(), hasLength(count));
+    final seed = <String, dynamic>{};
+    final normalized = <String, Map<String, dynamic>>{};
+    for (var i = 0; i < count; i++) {
+      final Object? owner = switch (i % 20) {
+        0 => 47,
+        1 => true,
+        2 => {'legacy': 'map'},
+        3 => ['legacy', 'list'],
+        4 => '  ',
+        5 || 6 => null,
+        7 => ' owner-a ',
+        8 => 'owner "quoted"\nعربي',
+        _ => i.isEven ? 'owner-a' : 'owner-b',
+      };
+      final Object? watched = switch (i % 13) {
+        0 => 'true',
+        1 => 1,
+        2 => null,
+        _ => i.isEven,
+      };
+      seed[keys[i]] = <String, dynamic>{
+        'watched': watched,
+        if (i % 20 != 6) 'owner_uid': owner,
+        if (i % 20 == 0) 'ignored_legacy': {
+          'index': i,
+          'nested': [1, {'old': true}],
+        },
+      };
+      final uid = owner?.toString().trim();
+      normalized[keys[i]] = _row(watched == true,
+        uid == null || uid.isEmpty ? null : uid);
+    }
+    // A valid V2 document remains authoritative even if some unrelated
+    // rows are malformed, or V1 contains an otherwise matching episode.
+    final legacyOnly = _episode(count + 1);
+    final legacy = jsonEncode({_legacyKey(legacyOnly): true});
+    seed.addAll({
+      'ignored-null': null,
+      'ignored-list': [1, 2],
+      'ignored-string': 'old scalar',
+      'ignored-number': 17,
+    });
+    final original = jsonEncode(seed);
+    await box.putAll({_v2: original, _v1: legacy});
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _Account(storage);
+    final repo = _repository(storage, account);
+
+    bool? expectedFor(int i, String? owner) {
+      final row = normalized[keys[i]]!;
+      final rowOwner = row['owner_uid'] as String?;
+      return owner == null || rowOwner == null || owner == rowOwner
+          ? row['watched'] as bool
+          : null;
+    }
+
+    final observed = <bool?>[];
+    storage.reads.clear();
+    // WATCH_RESTORE_OWNED_ROWS_TRACE_BEGIN
+    for (var i = 0; i < count; i++) {
+      final state = repo.getExplicitState(_searchTitle, episodes[i]);
+      expect(state, expectedFor(i, account.owner));
+      observed.add(state);
+    }
+    // WATCH_RESTORE_OWNED_ROWS_TRACE_END
+    expect(storage.reads, [_v2]);
+    expect(events, isEmpty);
+    expect(box.get(_v2), original);
+    expect(box.get(_v1), legacy);
+
+    // Warm lookups retain only normalized scalar state. Verify mixed account
+    // visibility, including the exact old coercions of malformed owner fields.
+    for (final owner in ['owner-b', null]) {
+      account.owner = owner;
+      for (var i = 0; i < count; i++) {
+        final state = repo.getExplicitState(_title, episodes[i]);
+        expect(state, expectedFor(i, owner));
+        observed.add(state);
+      }
+    }
+    for (final owner in ['47', 'true', '{legacy: map}', '[legacy, list]',
+      'owner "quoted"\nعربي', 'owner-a']) {
+      account.owner = owner;
+      for (var i = 0; i < 20; i++) {
+        final state = repo.getExplicitState(_searchTitle, episodes[i]);
+        expect(state, expectedFor(i, owner));
+        observed.add(state);
+      }
+    }
+    expect(repo.getExplicitState(_title, legacyOnly), isNull);
+    expect(storage.reads, [_v2]);
+    expect(events, isEmpty);
+    debugPrint('WATCH_RESTORE_OWNED_ROWS_WIRE rows=$count '
+      'reads=${storage.reads.length} states=${observed.length} '
+      'v2Sha=${_digest(box.get(_v2) as String)} '
+      'v1Sha=${_digest(box.get(_v1) as String)} '
+      'visibleSha=${_digest(jsonEncode(observed))}');
+
+    // An already loaded repository retains its existing state cache; an
+    // independently opened repository must see the actual durable edits.
+    account.owner = 'owner-a';
+    const editedIndex = 0; // Previously a legacy key for owner 47.
+    const deletedIndex = 10; // An owner-a V2 key with watched=true.
+    expect(repo.getExplicitState(_title, episodes[editedIndex]), isNull);
+    expect(repo.getExplicitState(_title, episodes[deletedIndex]), isTrue);
+    final edited = <String, dynamic>{
+      ...seed,
+      keys[editedIndex]: _row(true, 'owner-a'),
+    }..remove(keys[deletedIndex]);
+    await box.put(_v2, jsonEncode(edited));
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    storage.debugBindSettingsBox(box);
+    final fresh = _repository(storage, account);
+    expect(fresh.getExplicitState(_title, episodes[editedIndex]), isTrue);
+    expect(fresh.getExplicitState(_title, episodes[deletedIndex]), isNull);
+    expect(repo.getExplicitState(_title, episodes[editedIndex]), isNull);
+    expect(repo.getExplicitState(_title, episodes[deletedIndex]), isTrue);
+    expect(storage.reads, [_v2, _v2]);
+
+    // The normal writer must continue emitting only understood row fields,
+    // preserving insertion order and legacy-key fallback across migration.
+    final expectedWrite = <String, Map<String, dynamic>>{
+      ...normalized,
+      keys[editedIndex]: _row(true, 'owner-a'),
+    }..remove(keys[deletedIndex]);
+    expectedWrite[_key(episodes[editedIndex])] = _row(false, 'owner-a');
+    await fresh.setWatched(_searchTitle, episodes[editedIndex], false);
+    final written = box.get(_v2) as String;
+    expect(written, jsonEncode(expectedWrite));
+    expect(box.containsKey(_v1), isFalse);
+    expect(events, [
+      'set:$_v2', 'remove:$_v1', 'notify',
+      'cloud:$_searchTitle:${episodes[editedIndex].url}:false:owner-a:anime',
+    ]);
+    expect(fresh.getExplicitState(_title, episodes[editedIndex]), isFalse);
+    debugPrint('WATCH_RESTORE_OWNED_ROWS_WRITE_WIRE '
+      'writtenSha=${_digest(written)} eventsSha=${_digest(jsonEncode(events))}');
+
+    // Missing or malformed V2 still uses the original V1 bool coercion.
+    // A valid but empty/ignored-row V2 does not backfill legacy rows.
+    final old = jsonEncode({
+      _legacyKey(episodes[0]): true,
+      _legacyKey(episodes[1]): false,
+      _legacyKey(episodes[2]): 'true',
+    });
+    for (final raw in <String?>[null, '', '{"incomplete":', '[]', 'null']) {
+      if (raw == null) {
+        await box.delete(_v2);
+      } else {
+        await box.put(_v2, raw);
+      }
+      await box.put(_v1, old);
+      await box.close();
+      box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+      storage.debugBindSettingsBox(box);
+      storage.reads.clear();
+      events.clear();
+      final fallback = _repository(storage, account);
+      expect(fallback.getExplicitState(_searchTitle, episodes[0]), isTrue);
+      expect(fallback.getExplicitState(_searchTitle, episodes[1]), isFalse);
+      expect(fallback.getExplicitState(_searchTitle, episodes[2]), isFalse);
+      expect(storage.reads, [_v2, _v1]);
+      expect(events, isEmpty);
+      expect(box.get(_v2), raw);
+      expect(box.get(_v1), old);
+    }
+    for (final raw in ['{}', '{"ignored":null,"list":[]}']) {
+      await box.put(_v2, raw);
+      storage.reads.clear();
+      final authoritative = _repository(storage, account);
+      expect(authoritative.getExplicitState(_title, episodes[0]), isNull);
+      expect(storage.reads, [_v2]);
+      expect(box.get(_v1), old);
+      expect(events, isEmpty);
+    }
+  });
+
   test('reopened detailed episode reconciliation preserves all legacy and owner outcomes', () async {
     var box = await _temporaryHive();
     const count = 1100;

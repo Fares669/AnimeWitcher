@@ -942,6 +942,26 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   bool _focused = false;
   bool _hovered = false;
   bool _deletingDownload = false;
+  final _highlight = ValueNotifier<int>(0);
+
+  void _updateHighlight(VoidCallback update) {
+    // Keep the original refresh for virtual catalogue getters. Ordinary
+    // rows have fixed label inputs and live download subscriptions; a local
+    // hover/focus edge only needs to retarget the existing decoration.
+    if (widget.episode.runtimeType != Episode ||
+        widget.parentItem.runtimeType != MultimediaItem) {
+      setState(update);
+      return;
+    }
+    update();
+    _highlight.value++;
+  }
+
+  @override
+  void dispose() {
+    _highlight.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -1174,9 +1194,10 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       }
     }
 
-    final showHighlight = _focused || _hovered;
-    final ring = _focused && widget.isTv;
     final accent = Theme.of(context).colorScheme.primary;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : HotstarPlayerStyle.fastMotionDuration;
 
     const rowDirection = TextDirection.rtl;
     final label = localizedEpisodeLabel(
@@ -1276,29 +1297,31 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       selected: widget.isCurrent,
       child: Focus(
         focusNode: widget.focusNode,
-        onFocusChange: (v) => setState(() => _focused = v),
+        onFocusChange: (v) => _updateHighlight(() => _focused = v),
         // Enter on a nested download action must not also select its episode.
         onKeyEvent: (node, event) => node.hasPrimaryFocus
             ? handlePlayerActivationKey(event, widget.onTap)
             : KeyEventResult.ignored,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
+          onEnter: (_) => _updateHighlight(() => _hovered = true),
+          onExit: (_) => _updateHighlight(() => _hovered = false),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : HotstarPlayerStyle.fastMotionDuration,
-              margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: _panelRowDecoration(
-                accent: accent,
-                focusedOnTv: ring,
-                selected: widget.isCurrent,
-                hovered: showHighlight,
+            child: ValueListenableBuilder<int>(
+              valueListenable: _highlight,
+              builder: (context, _, child) => AnimatedContainer(
+                duration: duration,
+                margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                decoration: _panelRowDecoration(
+                  accent: accent,
+                  focusedOnTv: _focused && widget.isTv,
+                  selected: widget.isCurrent,
+                  hovered: _focused || _hovered,
+                ),
+                child: child,
               ),
               child: Directionality(
                 textDirection: rowDirection,

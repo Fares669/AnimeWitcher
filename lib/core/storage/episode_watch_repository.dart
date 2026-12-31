@@ -180,8 +180,12 @@ class EpisodeWatchRepository {
           final states = <String, _EpisodeWatchState>{};
           decoded.forEach((dynamic key, dynamic value) {
             if (value is Map) {
+              // The default JSON decoder owns these newly decoded rows.
+              // Hydration only reads scalars and retains no source map.
               states[key.toString()] = _EpisodeWatchState.fromJson(
-                Map<String, dynamic>.from(value),
+                value is Map<String, dynamic>
+                    ? value
+                    : Map<String, dynamic>.from(value),
               );
             }
           });
