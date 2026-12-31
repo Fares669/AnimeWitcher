@@ -23,13 +23,35 @@ Widget buildListControlsReveal({
   );
 }
 
+/// One mounted list's reveal projection. Every row observes the same
+/// parent/tween, but still owns its own paint, hit testing and listeners.
+/// The projection is lazy so an empty or pending list does not create it.
+final class ListRowRevealMotion {
+  ListRowRevealMotion(this._animation, this._begin);
+
+  final Animation<double> _animation;
+  final Offset _begin;
+  late final Animation<Offset> _position =
+      Tween<Offset>(begin: _begin, end: Offset.zero).animate(_animation);
+
+  Widget wrap(Widget child) => ListRowReveal._(
+    _position,
+    resampleOnReuse: true,
+    child: FadeTransition(opacity: _animation, child: child),
+  );
+}
+
 /// Reveals a row inside an already repaint-isolated sliver child.
 ///
 /// Slide the existing opacity layer rather than repainting its text and art
 /// at each new offset. The translation drives paint, hit testing and semantics
 /// directly, without rebuilding every mounted row for each controller tick.
 class ListRowReveal extends SingleChildRenderObjectWidget {
-  const ListRowReveal._(this._position, {required super.child});
+  const ListRowReveal._(
+    this._position, {
+    bool resampleOnReuse = false,
+    required super.child,
+  }) : _resampleOnReuse = resampleOnReuse;
 
   static Widget wrap({
     required Animation<double>? animation,
@@ -44,6 +66,7 @@ class ListRowReveal extends SingleChildRenderObjectWidget {
   }
 
   final Animation<Offset> _position;
+  final bool _resampleOnReuse;
 
   @override
   RenderListRowSlide createRenderObject(BuildContext context) =>
@@ -54,7 +77,11 @@ class ListRowReveal extends SingleChildRenderObjectWidget {
     BuildContext context,
     RenderListRowSlide renderObject,
   ) {
-    renderObject.position = _position;
+    if (_resampleOnReuse) {
+      renderObject._updateSharedMotion(_position);
+    } else {
+      renderObject.position = _position;
+    }
   }
 }
 
@@ -69,6 +96,17 @@ class RenderListRowSlide extends RenderFractionalTranslation {
     _position = value;
     if (attached) _position.addListener(_slide);
     _slide();
+  }
+
+  void _updateSharedMotion(Animation<Offset> value) {
+    if (identical(value, _position)) {
+      // The previous per-row projection was recreated on each config
+      // update, which also resampled its value. Preserve that read without
+      // removing and re-adding a listener to the same parent.
+      _slide();
+    } else {
+      position = value;
+    }
   }
 
   void _slide() => translation = _position.value;

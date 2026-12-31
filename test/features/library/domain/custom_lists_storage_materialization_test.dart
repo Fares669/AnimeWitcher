@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/utils/safe_uri.dart';
 import 'package:animewitcher/features/library/domain/custom_library_list.dart';
 import 'package:animewitcher/features/library/presentation/custom_lists_provider.dart';
 import 'package:crypto/crypto.dart';
@@ -96,6 +97,45 @@ Map<String, Object?> _singleList(Iterable<Object?> items) => {
 
 Matcher _format(String message) => isA<FormatException>()
     .having((error) => error.message, 'message', message);
+
+// The exact prior URL parser, independently exercised against the public
+// helper and the stored-row hydration path. All legacy separators and URI
+// decoding behavior (including errors) belong to this oracle.
+String? _previousCustomListRoute(String url) {
+  final uri = safeTryParseUri(url);
+  if (uri == null ||
+      (uri.scheme != 'https' && uri.scheme != 'http') ||
+      uri.userInfo.isNotEmpty ||
+      (uri.host != 'animewitcher.com' && uri.host != 'www.animewitcher.com')) {
+    return null;
+  }
+  final segments = uri.pathSegments.where((value) => value.isNotEmpty).toList();
+  if (segments.length != 2 || segments.first.toLowerCase() != 'watch') {
+    return null;
+  }
+  final id = segments.last.trim();
+  if (id.isEmpty ||
+      id == '.' ||
+      id == '..' ||
+      RegExp(r'[/\\\x00-\x1F\x7F]').hasMatch(id)) {
+    return null;
+  }
+  return id;
+}
+
+String _previousCustomListKey(String id) => Uri(
+  scheme: 'https',
+  host: 'animewitcher.com',
+  pathSegments: ['watch', id],
+).toString();
+
+Object? _outcome(Object? Function() read) {
+  try {
+    return read();
+  } catch (error) {
+    return (error.runtimeType, error.toString());
+  }
+}
 
 // fromJson is also public: preserve the existing validation/getter order even
 // for an unusual Map that does not behave like a freshly decoded JSON row.
@@ -298,6 +338,84 @@ void main() {
     final legacy = _ObservedRow({...good, 'type': 'manga', 'year': 2020});
     expect(read(legacy).items, isEmpty);
     expect(legacy.reads, ['title', 'url', 'posterUrl', 'type', 'year', 'year', 'type']);
+  });
+
+  test('native custom list route scan preserves previous decoded segment and error behavior', () {
+    final accepted = <String, String>{
+      'https://animewitcher.com/watch/id': 'id',
+      ' http://www.animewitcher.com/WATCH/id/?unused=1 ': 'id',
+      'https://animewitcher.com///watch//id///?unused=1#anchor': 'id',
+      'https://animewitcher.com:8443/watch/id': 'id',
+      'https://animewitcher.com/watch/%20id%20': 'id',
+      'https://animewitcher.com/watch/id%20with%20spaces': 'id with spaces',
+      'https://animewitcher.com/watch/literal%2520': 'literal%20',
+      'https://animewitcher.com/watch/bad%zz': 'bad%zz',
+      'https://animewitcher.com/watch/%25': '%',
+      'https://animewitcher.com/watch/%E6%97%A5%E6%9C%AC': '日本',
+      'https://animewitcher.com/watch/%F0%9F%98%80': '😀',
+    };
+    final variants = <String>[
+      ...accepted.keys,
+      '',
+      ' ',
+      'watch/id',
+      'https://animewitcher.com',
+      'https://animewitcher.com/watch',
+      'https://animewitcher.com//watch///',
+      'https://animewitcher.com/id/watch',
+      'https://animewitcher.com/manga/id',
+      'https://animewitcher.com/watch/id/extra',
+      'https://animewitcher.com/watch//id//extra//',
+      'https://animewitcher.com/watch/id/extra/%FF',
+      'https://animewitcher.com/watch/%2e',
+      'https://animewitcher.com/watch/%2e%2e',
+      'https://animewitcher.com/watch/%20',
+      'https://animewitcher.com/watch/a%2Fb',
+      'https://animewitcher.com/watch/a%5Cb',
+      'https://animewitcher.com/watch/a%00b',
+      'https://animewitcher.com/watch/a%1Fb',
+      'https://animewitcher.com/watch/a%7Fb',
+      'https://animewitcher.com/watch/%FF',
+      'https://animewitcher.com/watch/%ED%A0%80',
+      'https://animewitcher.com/watch/%E2%82',
+      'https://animewitcher.com/watch/${String.fromCharCode(0xd800)}',
+      'https://user@animewitcher.com/watch/id',
+      'https://animewitcher.com.invalid/watch/id',
+      'ftp://animewitcher.com/watch/id',
+      '//animewitcher.com/watch/id',
+    ];
+    // Exercise an ordinary range of legacy separator positions as well as
+    // the explicit URI edge cases. Do not normalize the URL before testing.
+    for (var prefix = 1; prefix <= 3; prefix++) {
+      for (var middle = 1; middle <= 3; middle++) {
+        for (var suffix = 0; suffix <= 3; suffix++) {
+          variants.add(
+            'https://animewitcher.com${'/' * prefix}WATCH${'/' * middle}id${'/' * suffix}',
+          );
+        }
+      }
+    }
+    final good = _item(0, 1, canonical: false);
+    for (final raw in variants) {
+      final old = _outcome(() => _previousCustomListRoute(raw));
+      if (accepted.containsKey(raw)) expect(old, accepted[raw]);
+      final item = _ObservedItem(url: raw);
+      expect(_outcome(() => customListAnimeId(item)), old, reason: raw);
+      expect(item.reads, ['provider', 'type', 'url'], reason: raw);
+      final title = _ObservedItem(url: raw);
+      final expectedKey = old is String
+          ? _outcome(() => _previousCustomListKey(old))
+          : old;
+      expect(_outcome(() => customListTitleKey(title)), expectedKey, reason: raw);
+      expect(title.reads, ['provider', 'type', 'url'], reason: raw);
+      final row = {...good, 'url': raw};
+      final hydrated = _outcome(() =>
+          CustomLibraryList.fromJson(_singleList([row])).items.single.url);
+      final expectedHydration = old == null
+          ? _outcome(() => throw const FormatException('Invalid native list item'))
+          : expectedKey;
+      expect(hydrated, expectedHydration, reason: raw);
+    }
   });
 
   test('public native title validation retains provider, type and getter ordering', () {

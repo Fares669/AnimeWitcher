@@ -6194,7 +6194,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     // Non-map aliases (typically absent) cannot produce a localized title.
     // Avoid allocating an empty map and decoding eight null locale values.
     if (raw is! Map) return '';
-    final source = _map(raw);
+    // Ordinary decoded locale maps containing only strings/null need no
+    // second normalization. Keep the original copying/string-key semantics
+    // for custom maps and complex/non-string legacy locale values.
+    final source =
+        raw is Map<String, dynamic> &&
+            raw.runtimeType == _plainEpisodeMapType &&
+            raw.values.every((value) => value == null || value is String)
+        ? raw
+        : _map(raw);
     if (source.isEmpty) return '';
     for (final key in const <String>[
       'ar',

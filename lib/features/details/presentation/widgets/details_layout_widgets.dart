@@ -710,6 +710,17 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
           );
     final episodes = inputs.episodes;
     final presentation = _useEpisodePresentation(episodes, inputs);
+    // All lazy rows use one reveal clock and offset for the lifetime of
+    // this mounted list. Share only that projection, not their render
+    // objects, opacity layers, or listeners.
+    final animation = transition;
+    final readyRows = !isMovie && bodyPlaceholder == null && episodes.isNotEmpty;
+    final rowReveal = useMemoized(
+      () => animation == null || !readyRows
+          ? null
+          : ListRowRevealMotion(animation, transitionOffset),
+      [ObjectKey(animation), transitionOffset, readyRows],
+    );
     if (isMovie || (episodes.isEmpty && bodyPlaceholder == null)) {
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
@@ -732,6 +743,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
                 ),
           searchQuery: query.value,
           controls: controls,
+          rowReveal: rowReveal,
         ),
       ),
     );
@@ -778,6 +790,7 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
     required List<Episode> displayedEpisodes,
     required String searchQuery,
     required Widget controls,
+    required ListRowRevealMotion? rowReveal,
   }) {
     final placeholder = bodyPlaceholder;
     final seasons = seasonSelector;
@@ -797,19 +810,16 @@ class SliverDetailsEpisodeList extends HookConsumerWidget {
             itemCount: displayedEpisodes.length,
             itemBuilder: (_, index) {
               final ep = displayedEpisodes[index];
-              return ListRowReveal.wrap(
-                animation: transition,
-                begin: transitionOffset,
-                child: EpisodeCard(
-                  key: ValueKey(ep.url),
-                  episode: ep,
-                  parentItem: parentItem,
-                  // Rows on the page, as the PC and tablet list has them: no
-                  // panel round each one, only the current or chosen
-                  // episode filled.
-                  plain: true,
-                ),
+              final card = EpisodeCard(
+                key: ValueKey(ep.url),
+                episode: ep,
+                parentItem: parentItem,
+                // Rows on the page, as the PC and tablet list has them: no
+                // panel round each one, only the current or chosen
+                // episode filled.
+                plain: true,
               );
+              return rowReveal?.wrap(card) ?? card;
             },
           ),
       ],

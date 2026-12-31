@@ -15,6 +15,8 @@ import '../../../support/memory_storage_service.dart';
 import 'firestore_wire_fixture.dart';
 
 const _stock = bool.fromEnvironment('AW_FIRESTORE_COMPOSITE_STOCK');
+const _localizedTitleStock =
+    bool.fromEnvironment('AW_EPISODE_LOCALIZED_TITLE_MAP_STOCK');
 const _prefix =
     'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/';
 const _episodeMask = <String>[
@@ -452,7 +454,7 @@ void main() {
     const url = 'https://animewitcher.com/watch/localized';
     final episodes = await provider.getEpisodes(url);
     final maps = provider.debugMapNormalizations - before;
-    expect(maps, _stock ? 6003 : 3003);
+    expect(maps, _stock ? 6003 : _localizedTitleStock ? 3003 : 3);
     _expectWork(provider, beforeEmpty, 3000, 'canonical');
     final actual = episodes.map((e) => e.toJson()).toList();
     expect(actual, [

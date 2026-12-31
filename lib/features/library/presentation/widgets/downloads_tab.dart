@@ -1154,7 +1154,7 @@ class _DownloadsEmptyState extends StatelessWidget {
   }
 }
 
-class _ActiveDownloadsList extends StatelessWidget {
+class _ActiveDownloadsList extends StatefulWidget {
   const _ActiveDownloadsList({
     required this.items,
     required this.emptyMessage,
@@ -1172,14 +1172,59 @@ class _ActiveDownloadsList extends StatelessWidget {
   final Widget? header;
 
   @override
+  State<_ActiveDownloadsList> createState() => _ActiveDownloadsListState();
+}
+
+/// A single delegate's lazy lookup, indexed without the optional header.
+/// Only the owned pane snapshot with ordinary immutable task identities can
+/// share the already-built table with another delegate of the same list.
+class _ActiveDownloadIndexes {
+  _ActiveDownloadIndexes(this.rows);
+
+  final List<DownloadItem> rows;
+  Map<String, int>? _byId;
+  bool _ordinary = true;
+
+  bool reusableFor(List<DownloadItem> next) =>
+      identical(rows, next) && _byId != null && _ordinary;
+
+  int? find(String id) {
+    var indexes = _byId;
+    if (indexes == null) {
+      indexes = <String, int>{};
+      for (var i = 0; i < rows.length; i++) {
+        final row = rows[i];
+        // Preserve the original map's last position for a repeated key.
+        indexes[row.id] = i;
+        if (row.runtimeType != DownloadItem) _ordinary = false;
+      }
+      _byId = indexes;
+    }
+    return indexes[id];
+  }
+}
+
+class _ActiveDownloadsListState extends State<_ActiveDownloadsList> {
+  _ActiveDownloadIndexes? _indexes;
+
+  @override
   Widget build(BuildContext context) {
+    // Capture the exact widget for this delegate, including its callbacks and
+    // header. A later instance must not alter an older delegate's indices.
+    final config = widget;
+    final items = config.items;
     if (items.isEmpty) {
-      return _DownloadsEmptyState(message: emptyMessage);
+      _indexes = null;
+      return _DownloadsEmptyState(message: config.emptyMessage);
     }
 
-    final header = this.header;
+    final header = config.header;
     final rowStart = header == null ? 0 : 1;
-    Map<String, int>? rowIndices;
+    final previous = _indexes;
+    final rowIndices = previous != null && previous.reusableFor(items)
+        ? previous
+        : _ActiveDownloadIndexes(items);
+    _indexes = rowIndices;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
@@ -1188,9 +1233,8 @@ class _ActiveDownloadsList extends StatelessWidget {
         itemCount: items.length + rowStart,
         findItemIndexCallback: (key) {
           if (key is! ValueKey<String>) return null;
-          return (rowIndices ??= {
-            for (var i = 0; i < items.length; i++) items[i].id: i + rowStart,
-          })[key.value];
+          final index = rowIndices.find(key.value);
+          return index == null ? null : index + rowStart;
         },
         separatorBuilder: (context, index) => const SizedBox(height: 16),
         itemBuilder: (context, index) {
@@ -1199,12 +1243,12 @@ class _ActiveDownloadsList extends StatelessWidget {
           return _ActiveDownloadRow(
             key: ValueKey(download.id),
             item: download,
-            selecting: selectedIds.isNotEmpty,
-            selected: selectedIds.contains(download.id),
+            selecting: config.selectedIds.isNotEmpty,
+            selected: config.selectedIds.contains(download.id),
             controlInFlight:
-                pendingControls.isNotEmpty &&
-                pendingControls.contains(_queueControlKey(download)),
-            onToggleSelection: onToggleSelection,
+                config.pendingControls.isNotEmpty &&
+                config.pendingControls.contains(_queueControlKey(download)),
+            onToggleSelection: config.onToggleSelection,
           );
         },
       ),

@@ -462,11 +462,21 @@ String? _nativeCustomListAnimeId(String url) {
       (uri.host != 'animewitcher.com' && uri.host != 'www.animewitcher.com')) {
     return null;
   }
-  final segments = uri.pathSegments.where((value) => value.isNotEmpty).toList();
-  if (segments.length != 2 || segments.first.toLowerCase() != 'watch') {
+  // Preserve the legacy tolerance for empty separators. Read every decoded
+  // segment as before, but only keep the two endpoints and the count.
+  var count = 0;
+  var first = '';
+  var last = '';
+  for (final value in uri.pathSegments) {
+    if (value.isEmpty) continue;
+    if (count == 0) first = value;
+    last = value;
+    count++;
+  }
+  if (count != 2 || first.toLowerCase() != 'watch') {
     return null;
   }
-  final id = segments.last.trim();
+  final id = last.trim();
   if (id.isEmpty || id == '.' || id == '..' || _invalidNativeId.hasMatch(id)) {
     return null;
   }
