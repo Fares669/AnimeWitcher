@@ -46,12 +46,19 @@ void main() {
       final scroll = ScrollController();
       addTearDown(scroll.dispose);
       final wide = _source(temp, 200, 100);
+      final portraitPixels = pixel.Image(width: 100, height: 160);
+      pixel.fill(portraitPixels, color: pixel.ColorRgb8(36, 88, 216));
+      final portrait = File('${temp.path}/portrait.png')
+        ..writeAsBytesSync(pixel.encodePng(portraitPixels, level: 1));
+      const portraitRgba = [36, 88, 216, 255];
       List<MangaPage> pages(int count) => [
         for (var i = 0; i < count; i++)
           MangaPage(
             index: i,
             imageUrl: i == 144
                 ? wide.uri.toString()
+                : i == 145
+                ? portrait.uri.toString()
                 : File('${temp.path}/missing-$i.png').uri.toString(),
           ),
       ];
@@ -151,6 +158,45 @@ void main() {
           bytes.lengthInBytes,
         )).toString();
       }
+      Future<String> dragOntoPortrait({required bool checkProgress}) async {
+        final viewport = tester.getRect(listFinder);
+        final art = find.descendant(of: row(145), matching: find.byType(MangaPageImage));
+        final paint = find.descendant(of: row(145), matching: find.byType(SubsamplingImageRenderWidget));
+        bool ready() {
+          if (art.evaluate().length != 1 || paint.evaluate().length != 1) return false;
+          final box = tester.getRect(art);
+          if (!box.contains(viewport.center) || box.intersect(viewport).width <= viewport.width * .6) return false;
+          if (tester.widget<MangaPageImage>(art).sourceRect != null) return false;
+          final renderer = tester.renderObject<RenderSubsamplingImage>(paint);
+          final native = renderer.tilingEngine.tileMap.values.expand((grid) => grid).any((tile) => tile.image?.width == 100 && tile.image?.height == 160);
+          return native && (!checkProgress || (reports.isNotEmpty && reports.last == 145));
+        }
+        final before = scroll.offset;
+        final gesture = await tester.startGesture(Offset(viewport.right - 24, viewport.center.dy), timeStamp: Duration.zero);
+        try {
+          for (var i = 0; i < 5; i++) {
+            await gesture.moveBy(const Offset(-52, 0), timeStamp: Duration(milliseconds: 80 * (i + 1)));
+            await tester.pump(const Duration(milliseconds: 80));
+            visibility.notifyNow();
+            await tester.pump();
+          }
+          expect(scroll.offset, greaterThan(before));
+          // Hold through pending native decode and actual visibility reports.
+          await waitFor(ready, 'physical portrait${checkProgress ? " progress" : " warm-up"}');
+        } finally {
+          // Send a late stationary sample before release so the drag does
+          // not accidentally turn into a fling beyond the target row.
+          await gesture.moveBy(Offset.zero, timeStamp: const Duration(milliseconds: 700));
+          await tester.pump(const Duration(milliseconds: 300));
+          await gesture.up(timeStamp: const Duration(milliseconds: 1000));
+        }
+        await frames();
+        await waitFor(ready, 'released portrait');
+        final shot = await _shot(tester);
+        _expectPixel(shot, 160, 120, portraitRgba);
+        final bytes = shot.$2;
+        return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+      }
       try {
         await tester.pumpWidget(reader(initial));
         await waitFor(
@@ -173,6 +219,7 @@ void main() {
           148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
         );
         expect(warmLeft, isNot(warmRight));
+        await dragOntoPortrait(checkProgress: false);
         // Both decoder views are now warm. Compare actual progress without
         // depending on the asynchronous ordering of cold tile completion.
         await jump(145);
@@ -183,8 +230,7 @@ void main() {
         expect(await half(
           148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
         ), warmRight);
-        await jump(149);
-        expect(row(145), findsOneWidget);
+        final portraitHash = await dragOntoPortrait(checkProgress: true);
         expect(reports.last, 145);
         expect(await half(
           147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
@@ -207,7 +253,7 @@ void main() {
           148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
         ), warmRight);
         // ignore: avoid_print
-        print('C36_NATIVE_FRAME left=$warmLeft right=$warmRight progress=$warmProgress');
+        print('C36_NATIVE_FRAME left=$warmLeft right=$warmRight portrait=$portraitHash progress=$warmProgress');
         expect(tester.takeException(), isNull);
       } finally {
         try {

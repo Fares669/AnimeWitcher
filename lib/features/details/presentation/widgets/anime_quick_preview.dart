@@ -187,8 +187,10 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                           width: width,
                           child: Consumer(
                             builder: (context, ref, _) {
-                              final seed = rootSeed ??
-                                  ref.watch(nativeQuickPreviewSeedProvider(item));
+                              final AsyncValue<MultimediaItem?> seed = rootSeed ??
+                                  ref.watch<AsyncValue<MultimediaItem?>>(
+                                    nativeQuickPreviewSeedProvider(item),
+                                  );
                               final shown = seed.asData?.value ?? item;
                               return Column(
                                 mainAxisSize: MainAxisSize.min,
