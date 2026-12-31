@@ -233,7 +233,9 @@ void main() {
           for (final text in tester.widgetList<Text>(
             inside(find.byType(Text)).hitTestable(),
           ))
-            if (text.data != null) text.data!,
+            // Notification messages are Text.rich, not Text.data.
+            if (text.data != null || text.textSpan != null)
+              text.data ?? text.textSpan!.toPlainText(),
         ],
         'frame': await _pixels(tester),
       });
