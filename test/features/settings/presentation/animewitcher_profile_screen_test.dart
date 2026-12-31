@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -305,6 +306,7 @@ Future<void> _mount(
   _FixtureAccount? account,
   Size size = const Size(430, 932),
   double scale = 1,
+  bool reduceAnimationsForWork = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -330,7 +332,10 @@ Future<void> _mount(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(scale)),
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(scale),
+            disableAnimations: reduceAnimationsForWork ? true : null,
+          ),
           child: RepaintBoundary(
             key: _canvas,
             child: InterfaceEffectsScope(child: child!),
@@ -779,6 +784,433 @@ void main() {
     ]);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'C61 actual public favorites retains paging, blocked scroll and privacy wire',
+    (tester) async {
+      // C61_LISTENER_SCOPE_BEGIN main
+      final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+      final held = Completer<AnimeWitcherPublicFavoritesPage>();
+      final requests = <List<String?>>[];
+      var firstReads = 0;
+
+      AnimeWitcherPublicFavoritesPage page(
+        String prefix,
+        int count,
+        String? next, {
+        int start = 0,
+      }) => AnimeWitcherPublicFavoritesPage(
+        items: [
+          for (var i = start; i < start + count; i++)
+            MultimediaItem(
+              title: '$prefix ${i + 1}',
+              url: 'https://animewitcher.com/watch/c61-$prefix-$i',
+              posterUrl: '',
+              contentType: MultimediaContentType.anime,
+              provider: animeWitcherNativeProviderId,
+            ),
+        ],
+        cursor: next == null ? null : FirestoreDocument(
+          id: next,
+          path: 'users/$_visitor/fav_anime/$next',
+          fields: const {},
+        ),
+        hasMore: next != null,
+      );
+
+      service.favoritesOverride = (id, cursor) async {
+        expect(id, _visitor);
+        requests.add([id, cursor?.id]);
+        switch (cursor?.id) {
+          case null:
+            return switch (++firstReads) {
+              1 => page('Preview', 1, null),
+              2 => page('Favorite', 60, 'c60'),
+              3 => page('Refreshed', 40, 'failed-next'),
+              4 => page('Retried', 42, 'denied-next'),
+              _ => throw StateError('Unexpected first page'),
+            };
+          case 'c60':
+            return held.future;
+          case 'c61':
+            return page('Sparse', 0, 'c62');
+          case 'c62':
+            return page('Sparse', 0, 'c63');
+          case 'c63':
+            return page('Favorite', 20, null, start: 60);
+          case 'failed-next':
+            throw StateError('fixture append failure');
+          case 'denied-next':
+            throw const AnimeWitcherAccountException(
+              'profile-section-private', 'fixture visibility revoked',
+            );
+          default:
+            throw StateError('Unexpected cursor');
+        }
+      };
+
+      final catalog = find.byKey(const ValueKey('profile-favorites-catalog'));
+      final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+      final locked = find.text('خاصة بصاحب الحساب');
+      CatalogBody state() => tester.widget<CatalogBody>(catalog);
+      Finder within(Finder target) => find.descendant(of: catalog, matching: target);
+      Finder card(String title) => within(find.byWidgetPredicate(
+        (widget) => widget is MultimediaCard && widget.title == title,
+      ));
+      ScrollPosition position() => state().scrollController!.position;
+      final wire = <Object?>[];
+
+      Future<void> frames([int n = 3]) async {
+        for (var i = 0; i < n; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      // All captures use the actual mounted catalogue and its visible row
+      // geometry. Shimmer is deliberately reduced-motion in both variants.
+      Future<String> pixels() async {
+        final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(_canvas));
+        return (await tester.runAsync(() async {
+          final image = await boundary.toImage(pixelRatio: 1).timeout(
+            const Duration(seconds: 5),
+          );
+          try {
+            final bytes = (await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            ))!;
+            return sha256.convert(bytes.buffer.asUint8List(
+              bytes.offsetInBytes, bytes.lengthInBytes,
+            )).toString();
+          } finally {
+            image.dispose();
+          }
+        }))!;
+      }
+
+      Future<void> capture(String phase, {bool grid = true}) async {
+        final body = state();
+        final visible = within(find.byType(MultimediaCard)).hitTestable();
+        final rows = [
+          for (final element in visible.evaluate())
+            [
+              (element.widget as MultimediaCard).title,
+              element.widget.key.toString(),
+              tester.getRect(find.byWidget(element.widget)).toString(),
+            ],
+        ];
+        if (grid) expect(rows, isNotEmpty, reason: phase);
+        final p = grid ? position() : null;
+        wire.add([
+          phase,
+          body.itemCount,
+          body.footer.name,
+          body.isLoading,
+          body.errorMessage,
+          p?.pixels,
+          p?.maxScrollExtent,
+          rows,
+          await pixels(),
+          [for (final request in requests) List<String?>.of(request)],
+        ]);
+      }
+
+      Future<void> tail() async {
+        final p = position();
+        expect(p.maxScrollExtent, greaterThan(600));
+        p.jumpTo(p.maxScrollExtent);
+        await frames();
+      }
+
+      Future<void> sweep(String phase) async {
+        final p = position();
+        final beforeRequests = requests.length;
+        final base = p.maxScrollExtent - 220;
+        expect(base, greaterThan(p.minScrollExtent + 10));
+        p.jumpTo(base - 4);
+        await frames();
+        var dispatches = 0;
+        void dispatched() => dispatches++;
+        p.addListener(dispatched);
+        try {
+          // Genuine controller/position events within the auto-page edge;
+          // not a manual call of the catalogue callback or fake metric.
+          for (var i = 0; i < 64; i++) {
+            final target = base + i * 2;
+            expect(target, isNot(p.pixels));
+            p.jumpTo(target);
+            await tester.pump(const Duration(milliseconds: 16));
+            expect(position(), same(p));
+            expect(p.extentAfter, lessThanOrEqualTo(500));
+          }
+        } finally {
+          p.removeListener(dispatched);
+        }
+        expect(dispatches, greaterThanOrEqualTo(64));
+        expect(requests, hasLength(beforeRequests));
+        // ignore: avoid_print
+        print('C61_FAVORITES_OFFSETS $phase $dispatches');
+        await tail();
+        await capture(phase);
+      }
+
+      await _mount(
+        tester, service, profileId: _visitor, reduceAnimationsForWork: true,
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(all);
+      await tester.pumpAndSettle();
+      expect(all.hitTestable(), findsOneWidget);
+      expect(requests, [[_visitor, null]]);
+      await tester.tap(all);
+      await tester.pumpAndSettle();
+      expect(state().itemCount, 60);
+      expect(state().footer, CatalogFooter.none);
+      expect(requests, [[_visitor, null], [_visitor, null]]);
+      expect(card('Favorite 1').hitTestable(), findsOneWidget);
+      await capture('initial');
+
+      // A normal near-end admission enters an actual held append; its
+      // existing rows remain scrollable while subsequent pixels are refused.
+      await tail();
+      expect(requests.last, [_visitor, 'c60']);
+      expect(requests, hasLength(3));
+      expect(state().itemCount, 60);
+      expect(state().footer, CatalogFooter.loading);
+      await sweep('held');
+      held.complete(page('Sparse', 0, 'c61'));
+
+      // Complete three empty cursor pages. Layout/metrics and the direct
+      // success fill may advance a short tail; an explicit real scroll is
+      // also still admissible when rows are present. Stop only at the
+      // original three-page sparse continuation boundary.
+      for (var i = 0; i < 8 && state().footer != CatalogFooter.continuation; i++) {
+        await tester.pumpAndSettle();
+        if (state().footer != CatalogFooter.continuation) await tail();
+      }
+      await tester.pumpAndSettle();
+      expect(state().itemCount, 60);
+      expect(state().footer, CatalogFooter.continuation);
+      expect(requests, [
+        [_visitor, null], [_visitor, null], [_visitor, 'c60'],
+        [_visitor, 'c61'], [_visitor, 'c62'],
+      ]);
+      await sweep('sparse');
+      final continueButton = within(find.byWidgetPredicate(
+        (widget) => widget is IconButton &&
+            widget.icon is Icon &&
+            (widget.icon as Icon).icon == Icons.more_horiz_rounded,
+      ));
+      expect(continueButton.hitTestable(), findsOneWidget);
+      await tester.tap(continueButton.hitTestable());
+      await tester.pumpAndSettle();
+      expect(state().itemCount, 80);
+      expect(state().footer, CatalogFooter.none);
+      expect(requests.last, [_visitor, 'c63']);
+      expect(requests, hasLength(6));
+      await sweep('exhausted');
+      position().jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(card('Favorite 1').hitTestable(), findsOneWidget);
+      await capture('exhausted-top');
+
+      // The explicit real refresh remains independent of the parked
+      // subscriber and reopens its paging gate from a fresh cursor.
+      final refresh = within(find.byType(RefreshIndicator));
+      expect(refresh, findsOneWidget);
+      unawaited(tester.state<RefreshIndicatorState>(refresh).show(atTop: true));
+      await tester.pumpAndSettle();
+      expect(state().itemCount, 40);
+      expect(requests.last, [_visitor, null]);
+      expect(requests, hasLength(7));
+      expect(card('Refreshed 1').hitTestable(), findsOneWidget);
+      expect(card('Favorite 1'), findsNothing);
+      await capture('refresh-rearmed');
+      await tail();
+      await tester.pumpAndSettle();
+      expect(requests.last, [_visitor, 'failed-next']);
+      expect(requests, hasLength(8));
+      expect(state().itemCount, 0);
+      expect(state().errorMessage, 'تعذر تحميل المفضلة');
+      expect(within(find.byType(MultimediaCard)), findsNothing);
+      await capture('failed', grid: false);
+
+      final retry = within(find.ancestor(
+        of: find.text('إعادة المحاولة'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      ));
+      expect(retry.hitTestable(), findsOneWidget);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(state().itemCount, 42);
+      expect(card('Retried 1').hitTestable(), findsOneWidget);
+      expect(requests.last, [_visitor, null]);
+      expect(requests, hasLength(9));
+      await capture('retry-rearmed');
+
+      // The next authoritative page denies visibility. Existing failure
+      // logic must drop the catalogue immediately AND the retained preview.
+      await tail();
+      await tester.pumpAndSettle();
+      expect(requests.last, [_visitor, 'denied-next']);
+      expect(requests, hasLength(10));
+      expect(state().itemCount, 0);
+      expect(state().onRefresh, isNull);
+      expect(within(locked), findsOneWidget);
+      expect(within(find.byType(MultimediaCard)), findsNothing);
+      await capture('denied', grid: false);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(catalog, findsNothing);
+      expect(requests, hasLength(10));
+      expect(find.byWidgetPredicate(
+        (widget) => widget is MultimediaCard && widget.title == 'Preview 1',
+      ), findsNothing);
+      final privateTile = find.ancestor(
+        of: find.text('المفضلة'), matching: find.byType(ListTile),
+      );
+      expect(privateTile, findsOneWidget);
+      await tester.ensureVisible(privateTile);
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: privateTile, matching: locked), findsOneWidget);
+      expect(all, findsNothing);
+      wire.add(['preview-denied', await pixels(), requests]);
+      expect(tester.takeException(), isNull);
+      // ignore: avoid_print
+      print('C61_FAVORITES_WIRE ${wire.length} '
+          '${sha256.convert(utf8.encode(jsonEncode(wire)))}');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      // C61_LISTENER_SCOPE_END main
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  testWidgets(
+    'C61 actual public favorites retires a held owner and disposes an active owner',
+    (tester) async {
+      // C61_LISTENER_SCOPE_BEGIN owner
+      final held = Completer<AnimeWitcherPublicFavoritesPage>();
+      final account = _FixtureAccount();
+      final service = _FixtureProfiles(MemoryStorageService())..shared = true;
+      var replacement = false;
+      var oldFirstReads = 0;
+      final requests = <List<Object?>>[];
+      AnimeWitcherPublicFavoritesPage page(
+        String prefix, int count, String? next,
+      ) => AnimeWitcherPublicFavoritesPage(
+        items: [
+          for (var i = 0; i < count; i++)
+            MultimediaItem(
+              title: '$prefix ${i + 1}',
+              url: 'https://animewitcher.com/watch/c61-owner-$prefix-$i',
+              posterUrl: '',
+              contentType: MultimediaContentType.anime,
+              provider: animeWitcherNativeProviderId,
+            ),
+        ],
+        cursor: next == null ? null : FirestoreDocument(
+          id: next,
+          path: 'users/$_visitor/fav_anime/$next',
+          fields: const {},
+        ),
+        hasMore: next != null,
+      );
+
+      service.favoritesOverride = (id, cursor) async {
+        expect(id, _visitor);
+        requests.add([replacement, id, cursor?.id]);
+        if (replacement) {
+          expect(cursor, isNull);
+          return page('Replacement', 40, 'replacement-open');
+        }
+        if (cursor == null) {
+          return switch (++oldFirstReads) {
+            1 => page('OldPreview', 1, null),
+            2 => page('OldCatalog', 48, 'held-old'),
+            _ => throw StateError('Unexpected old first read'),
+          };
+        }
+        expect(cursor.id, 'held-old');
+        return held.future;
+      };
+
+      final all = find.byKey(const ValueKey('profile-favorites-view-all'));
+      final catalog = find.byKey(const ValueKey('profile-favorites-catalog'));
+      CatalogBody body() => tester.widget<CatalogBody>(catalog);
+      Finder card(String title) => find.descendant(
+        of: catalog,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is MultimediaCard && widget.title == title,
+        ),
+      );
+      await _mount(
+        tester, service, profileId: _visitor, account: account,
+        reduceAnimationsForWork: true,
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(all);
+      await tester.pumpAndSettle();
+      expect(all.hitTestable(), findsOneWidget);
+      await tester.tap(all);
+      await tester.pumpAndSettle();
+      expect(body().itemCount, 48);
+      final old = body().scrollController!;
+      expect(old.hasClients, isTrue);
+      old.jumpTo(old.position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(body().footer, CatalogFooter.loading);
+      expect(requests, [
+        [false, _visitor, null], [false, _visitor, null],
+        [false, _visitor, 'held-old'],
+      ]);
+
+      // Same public document, different verified viewer UID: the real outer
+      // key must retire the old parked state, not reuse its held cursor.
+      replacement = true;
+      account.switchTo(_profile.copyWith(uid: 'c61-other-auth'));
+      await tester.pumpAndSettle();
+      expect(body().itemCount, 40);
+      final fresh = body().scrollController!;
+      expect(fresh, isNot(same(old)));
+      expect(old.hasClients, isFalse);
+      expect(fresh.hasClients, isTrue);
+      expect(card('Replacement 1').hitTestable(), findsOneWidget);
+      expect(card('OldCatalog 1'), findsNothing);
+      expect(requests.skip(3), isNotEmpty);
+      expect(requests.skip(3).every(
+        (request) => request[0] == true && request[2] == null,
+      ), isTrue);
+      final afterOwnerChange = requests.length;
+      final before = await _activityPagePixels(tester);
+      final firstRect = tester.getRect(card('Replacement 1'));
+
+      held.complete(page('Retired', 12, 'retired-next'));
+      await tester.pumpAndSettle();
+      expect(body().scrollController, same(fresh));
+      expect(body().itemCount, 40);
+      expect(body().footer, CatalogFooter.none);
+      expect(requests, hasLength(afterOwnerChange));
+      expect(card('Retired 1'), findsNothing);
+      expect(card('Replacement 1').hitTestable(), findsOneWidget);
+      expect(tester.getRect(card('Replacement 1')), firstRect);
+      final after = await _activityPagePixels(tester);
+      expect(after, before);
+
+      // Dispose while the replacement's next cursor is still admissible.
+      // No old/retired or unrequested continuation may be read.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(fresh.hasClients, isFalse);
+      expect(requests, hasLength(afterOwnerChange));
+      expect(tester.takeException(), isNull);
+      // C61_LISTENER_SCOPE_END owner
+      // ignore: avoid_print
+      print('C61_FAVORITES_OWNER ${requests.length} '
+          '${sha256.convert(utf8.encode(jsonEncode([requests, before, after, firstRect.toString()])))}');
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   testWidgets('viewer change clears held favorites catalogue pages', (tester) async {
     final held = Completer<AnimeWitcherPublicFavoritesPage>();

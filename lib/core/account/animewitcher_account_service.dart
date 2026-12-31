@@ -6563,15 +6563,11 @@ class AnimeWitcherAccountService {
             final posterUrl =
                 _optionalString(animeDoc.fields['poster_uri']) ?? '';
             final year = _yearValue(animeDoc.fields['year']);
-            final snapshot = customListTitleSnapshot(
-              MultimediaItem(
-                title: name,
-                url: AnimeWitcherSyncIds.mainUrl(animeId),
-                posterUrl: posterUrl,
-                contentType: MultimediaContentType.anime,
-                provider: animeWitcherProvider,
-                year: year,
-              ),
+            final snapshot = customListNativeAnimeCardSnapshot(
+              title: name,
+              url: AnimeWitcherSyncIds.mainUrl(animeId),
+              posterUrl: posterUrl,
+              year: year,
             );
             if (snapshot != null && seenUrls.add(snapshot.url)) {
               items.add(snapshot);

@@ -513,6 +513,30 @@ MultimediaItem? customListTitleSnapshot(MultimediaItem item) {
   );
 }
 
+/// Projects a remote native anime list row whose fields were already decoded.
+/// The caller supplies the native watch URL, not an arbitrary provider item.
+/// Keep the same route and artwork validation without building a throwaway
+/// multimedia card before constructing the persisted snapshot.
+MultimediaItem? customListNativeAnimeCardSnapshot({
+  required String title,
+  required String url,
+  required String posterUrl,
+  required int? year,
+}) {
+  final id = _nativeCustomListAnimeId(url);
+  final key = id == null ? null : _nativeCustomListTitleKey(id);
+  final trimmed = title.trim();
+  if (key == null || trimmed.isEmpty) return null;
+  return MultimediaItem(
+    title: trimmed,
+    url: key,
+    posterUrl: _sanitizedPosterUrl(posterUrl),
+    contentType: MultimediaContentType.anime,
+    provider: animeWitcherNativeProviderId,
+    year: year,
+  );
+}
+
 final _storedContentTypes = MultimediaContentType.values.asNameMap();
 
 MultimediaItem? _storedTitle(Object? row) {

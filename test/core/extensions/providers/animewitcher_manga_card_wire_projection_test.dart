@@ -16,6 +16,8 @@ import '../../../support/memory_storage_service.dart';
 import 'firestore_wire_fixture.dart';
 
 const _stock = bool.fromEnvironment('AW_MANGA_CARD_MASK_STOCK');
+const _directHighlightStock =
+    _stock || bool.fromEnvironment('AW_MANGA_SEARCH_HIGHLIGHT_STOCK');
 const _title = 'المانجا الأكثر مشاهدة';
 const _search = 'أكشن + %';
 const _mask = <String>[
@@ -313,7 +315,8 @@ class _Fixture {
       expect(params['hitsPerPage'], '10');
     } else {
       expect(search, _search);
-      expect(params.containsKey('attributesToHighlight'), isFalse);
+      expect(params.containsKey('attributesToHighlight'), !_directHighlightStock);
+      expect(params['attributesToHighlight'], _directHighlightStock ? null : '[]');
       expect(params['hitsPerPage'], '30');
     }
     expect(params.containsKey('filters'), isFalse);
@@ -330,10 +333,19 @@ class _Fixture {
         .where((part) => !part.startsWith('attributesToRetrieve='))
         .join('&');
     final strippedBody = <String, dynamic>{'params': stripped};
+    // Keep the historical C49 mask-only trace canonical across the later
+    // direct-search highlight option. Assert the actual option above;
+    // mask overhead below must still compare against strippedBody.
+    final canonicalTraceBody = <String, dynamic>{
+      'params': home ? stripped : stripped
+          .split('&')
+          .where((part) => !part.startsWith('attributesToHighlight='))
+          .join('&'),
+    };
     traces.add({
       'method': request.method,
       'url': request.uri.toString(),
-      'body': strippedBody,
+      'body': canonicalTraceBody,
       'accept': request.headers['Accept'],
       'app': request.headers['X-Algolia-Application-Id'],
       'key': request.headers['X-Algolia-API-Key'],

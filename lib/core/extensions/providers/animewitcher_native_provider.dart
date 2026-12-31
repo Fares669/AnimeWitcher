@@ -3390,12 +3390,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       );
     }
     final pageNumber = safeOffset ~/ safeLimit;
+    final text = query.trim();
     final payload = await _algoliaQuery(
       _mangaSearchIndexForSort(filters.sort),
-      query: query.trim(),
+      query: text,
       page: pageNumber,
       hitsPerPage: safeLimit,
       attributes: _mangaCardAttributes,
+      // Text-search cards use raw fields, not the extra matched-text copies.
+      // Preserve the existing empty-query and other catalogue request plans.
+      highlight: text.isEmpty,
       cancelToken: cancelToken,
       throwOnFailure: true,
     );

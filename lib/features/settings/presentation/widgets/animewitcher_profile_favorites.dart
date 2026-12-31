@@ -303,6 +303,7 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
   Object? _error;
   int _generation = 0;
   int _emptyPages = 0;
+  bool _observingScroll = false;
 
   // A sparse page can consist entirely of missing/filtered or duplicate
   // catalogue IDs. Fill a small run of those, then let an explicit
@@ -315,10 +316,25 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
     _ => false,
   };
 
+  bool get _acceptsScrollDemand =>
+      mounted && !_loading && _hasMore && !_paused && _error == null;
+
+  void _syncScrollObservation() {
+    final observe = _acceptsScrollDemand;
+    if (observe == _observingScroll) return;
+    _observingScroll = observe;
+    // An automatic scroll cannot advance a held, sparse-paused, exhausted
+    // or failed catalogue. Direct fill and explicit retry remain independent.
+    if (observe) {
+      _scroll.addListener(_onScroll);
+    } else {
+      _scroll.removeListener(_onScroll);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
     unawaited(_load(reset: true));
   }
 
@@ -337,6 +353,7 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
       _loading = true;
       _error = null;
     });
+    _syncScrollObservation();
 
     try {
       final previous = _cursor;
@@ -360,6 +377,7 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
         _hasMore = page.hasMore;
         _loading = false;
       });
+      _syncScrollObservation();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && generation == _generation) _fillViewport();
       });
@@ -377,14 +395,13 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
         _loading = false;
         _error = error;
       });
+      _syncScrollObservation();
       if (_private) widget.onDenied(error);
     }
   }
 
   void _fillViewport({bool emptySpaceOnly = false}) {
-    if (!mounted || _loading || !_hasMore || _paused || _error != null) {
-      return;
-    }
+    if (!_acceptsScrollDemand) return;
     if (!_scroll.hasClients ||
         (emptySpaceOnly
             ? _scroll.position.maxScrollExtent <= 0
@@ -403,14 +420,15 @@ class _ProfileFavoritesCatalogState extends State<_ProfileFavoritesCatalog> {
     if (_loading || !_hasMore) return;
     setState(() => _emptyPages = 0);
     unawaited(_load());
+    _syncScrollObservation();
   }
 
   @override
   void dispose() {
     _generation++;
-    _scroll
-      ..removeListener(_onScroll)
-      ..dispose();
+    if (_observingScroll) _scroll.removeListener(_onScroll);
+    _observingScroll = false;
+    _scroll.dispose();
     super.dispose();
   }
 
