@@ -86,18 +86,23 @@ def wait_window(proc, directory):
             path=snapshot(directory/"window-check.png")
             colors,count=pixels(path)
             last=str((colors,count,active))
-            target=directory/"window-target.png"
-            command("import","-window",wid,str(target),check=False,timeout=30)
-            if count>15 and target.exists() and pixels(target)[1]>15:
+            # Avoid ImageMagick single-window capture: both binaries stalled on it.
+            # Root shots are the visible user's actual view. Independently sample
+            # XGetImage via xwd if they are blank.
+            if count>15 and any(hi>lo for lo,hi in colors):
                 print("LINUX_AB_WINDOW "+json.dumps({"pid":proc.pid,"window":wid,"dimensions":fields[5:7],"color_samples":count,"active":active}),flush=True)
                 return wid
-            if target.exists() and pixels(target)[1]>15:
-                print("LINUX_AB_WINDOW_TARGET_ONLY "+json.dumps({"window":wid,"pixels":pixels(target)[1]}),flush=True)
             if attempt%5==0:
-                with open(directory/"xwd-root.xwd","wb") as out:
-                    subprocess.run(["xwd","-root","-silent"],stdout=out,stderr=subprocess.DEVNULL,check=False,timeout=10)
-                command("convert",str(directory/"xwd-root.xwd"),str(directory/"xwd-root.png"),check=False,timeout=10)
-                (directory/"xwd-root.xwd").unlink(missing_ok=True)
+                try:
+                    with open(directory/"xwd-root.xwd","wb") as out:
+                        subprocess.run(["xwd","-root","-silent"],stdout=out,stderr=subprocess.DEVNULL,check=False,timeout=8)
+                    command("convert",str(directory/"xwd-root.xwd"),str(directory/"xwd-root.png"),check=False,timeout=8)
+                    if (directory/"xwd-root.png").exists():
+                        print("LINUX_AB_XWD_PIXELS "+json.dumps(pixels(directory/"xwd-root.png")),flush=True)
+                except (subprocess.TimeoutExpired,OSError,ValueError):
+                    print("LINUX_AB_XWD_UNAVAILABLE",flush=True)
+                finally:
+                    (directory/"xwd-root.xwd").unlink(missing_ok=True)
             break
         if attempt%5==0:
             print("LINUX_AB_WAIT "+json.dumps({"attempt":attempt,"wmctrl":mapped,"last_pixels":last}),flush=True)
@@ -276,7 +281,7 @@ if __name__=='__main__':
     print("LINUX_AB_DISPLAY_CANARY "+json.dumps({"extrema":extrema}),flush=True)
     if extrema==((0,0),(0,0),(0,0)):
         raise RuntimeError("virtual display screenshot canary was black")
-    command("xsetroot","-solid","#000000")
+    # Leave a blue desktop as an independent background witness.
     executables={'release':args.release.resolve(),'candidate':args.candidate.resolve()}
     results=[]
     for label,passnum in [('release',1),('candidate',1),('candidate',2),('release',2)]:

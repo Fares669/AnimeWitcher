@@ -27,7 +27,7 @@ jobs:
       - name: Install same Linux runtime and GUI test tools
         run: |
           sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev xvfb xauth xdotool wmctrl openbox x11-apps x11-utils x11-xserver-utils dbus-x11 imagemagick tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng python3-psutil python3-pil mesa-utils mesa-vulkan-drivers vulkan-tools
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev xvfb xauth xdotool wmctrl openbox x11-apps x11-utils x11-xserver-utils dbus-x11 imagemagick tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng python3-psutil python3-pil mesa-utils mesa-vulkan-drivers vulkan-tools xserver-xorg-core xserver-xorg-video-dummy
           uname -a
           lscpu | grep -E '^(Architecture|CPU\(s\)|Model name)'
       - name: Download and verify exact public v1.7.0 Linux release
@@ -59,14 +59,66 @@ jobs:
           set -euo pipefail
           for tool in xwininfo xprop xwd wmctrl xdotool import tesseract; do command -v "$tool"; done
           mkdir -p "$RUNNER_TEMP/linux-ab-results"
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX' bash -c '
-            openbox >/dev/null 2>&1 &
-            sleep 2
-            glxinfo -B | grep -E "OpenGL vendor|OpenGL renderer|direct rendering" || true
-            vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverName" || true
-            xwininfo -root -tree | head -20 || true
-            /usr/bin/python3 scripts/linux_natural_browse_bench.py --release "$RUNNER_TEMP/linux-release/animewitcher" --candidate "$GITHUB_WORKSPACE/build/linux/x64/release/bundle/animewitcher" --output "$RUNNER_TEMP/linux-ab-results"
-          '
+          # Isolated real Xorg DDX/DRI path rather than Xvfb. No network listener.
+          cat > "$RUNNER_TEMP/bench-xorg.conf" <<'EOF'
+          Section "Device"
+            Identifier "DummyDevice"
+            Driver "dummy"
+            VideoRam 256000
+          EndSection
+          Section "Monitor"
+            Identifier "DummyMonitor"
+            HorizSync 30-85
+            VertRefresh 50-75
+            Modeline "1280x800" 83.5 1280 1352 1480 1680 800 803 809 831 -hsync +vsync
+          EndSection
+          Section "Screen"
+            Identifier "DummyScreen"
+            Device "DummyDevice"
+            Monitor "DummyMonitor"
+            DefaultDepth 24
+            SubSection "Display"
+              Depth 24
+              Modes "1280x800"
+            EndSubSection
+          EndSection
+          Section "ServerLayout"
+            Identifier "DummyLayout"
+            Screen "DummyScreen"
+          EndSection
+          EOF
+          export DISPLAY=:95
+          export XAUTHORITY="$RUNNER_TEMP/bench-xauth"
+          touch "$XAUTHORITY"
+          chmod 600 "$XAUTHORITY"
+          xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(mcookie)"
+          sudo /usr/lib/xorg/Xorg "$DISPLAY" -config "$RUNNER_TEMP/bench-xorg.conf" -logfile "$RUNNER_TEMP/bench-xorg.log" -nolisten tcp -noreset -auth "$XAUTHORITY" >"$RUNNER_TEMP/bench-xorg.stderr" 2>&1 &
+          server=$!
+          trap 'sudo kill "$server" 2>/dev/null || true' EXIT
+          ready=false
+          for i in {1..20}; do
+            if xdpyinfo >/dev/null 2>&1; then ready=true; break; fi
+            sleep 1
+          done
+          cat > "$RUNNER_TEMP/browse.sh" <<'EOF'
+          set -euo pipefail
+          openbox >/dev/null 2>&1 &
+          sleep 2
+          glxinfo -B | grep -E "OpenGL vendor|OpenGL renderer|direct rendering" || true
+          vulkaninfo --summary 2>/dev/null | grep -E "deviceName|driverName" || true
+          xwininfo -root -tree | head -20 || true
+          /usr/bin/python3 scripts/linux_natural_browse_bench.py --release "$RUNNER_TEMP/linux-release/animewitcher" --candidate "$GITHUB_WORKSPACE/build/linux/x64/release/bundle/animewitcher" --output "$RUNNER_TEMP/linux-ab-results"
+          EOF
+          if [ "$ready" = true ]; then
+            echo "LINUX_AB_BACKEND Xorg dummy"
+            dbus-run-session -- bash "$RUNNER_TEMP/browse.sh"
+          else
+            echo "LINUX_AB_BACKEND Xorg unavailable; Xvfb with Flutter Linux software renderer"
+            grep -E '\(EE\)|Fatal server error' "$RUNNER_TEMP/bench-xorg.log" | tail -10 || true
+            unset DISPLAY XAUTHORITY
+            export FLUTTER_LINUX_RENDERER=software
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX' bash "$RUNNER_TEMP/browse.sh"
+          fi
       - name: Retain browsing screenshots and process metrics only
         if: always()
         uses: actions/upload-artifact@v4
