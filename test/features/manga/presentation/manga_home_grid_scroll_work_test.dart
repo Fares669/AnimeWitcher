@@ -367,16 +367,19 @@ void main() {
       await t.pumpAndSettle();
       // Enlarged headings obtain their Text from a LayoutBuilder. In the
       // wide fixture the header can be above the lazily measured viewport
-      // after a locale change. Bring the actual keyed section into view
-      // before asserting its localized visible heading, rather than assuming
-      // an offscreen layout builder has already constructed that Text.
+      // after a locale change. Return to the top before looking up even the
+      // keyed section; viewport traversal excludes a fully offscreen sliver.
+      f.position(t).jumpTo(0);
+      await t.pumpAndSettle();
       final header = find.byKey(const ValueKey<String>('manga-popular-header'));
       final expectedTitle = wide ? 'الأكثر قراءة' : 'Most read';
+      if (header.evaluate().isEmpty) {
+        await t.scrollUntilVisible(header, 100, scrollable: f.scrollable, maxScrolls: 12);
+        await t.pumpAndSettle();
+      }
       expect(header, findsOneWidget);
       expect(AppLocalizations.of(t.element(header))!.localeName, wide ? 'ar' : 'en');
       expect(t.widget<HomeSectionHeader>(header).title, expectedTitle);
-      f.position(t).jumpTo(0);
-      await t.pumpAndSettle();
       await t.ensureVisible(header);
       await t.pumpAndSettle();
       final heading = find.descendant(of: header, matching: find.text(expectedTitle));
