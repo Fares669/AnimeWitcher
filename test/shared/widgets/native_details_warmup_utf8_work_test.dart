@@ -387,7 +387,26 @@ void main() {
     );
     await frames();
     expect(scroll.position.maxScrollExtent, pages * stride);
-    expect(find.byType(MultimediaCard).evaluate().length, greaterThan(pageSize));
+    // Default finders visit only the sliver's onstage paint extent. Verify
+    // that a real additional cache-extent cell exists but is not onstage,
+    // hit-testable, or warmed before it enters the viewport.
+    expect(find.byType(MultimediaCard), findsNWidgets(pageSize));
+    expect(
+      find.byType(MultimediaCard, skipOffstage: false).evaluate().length,
+      greaterThan(pageSize),
+    );
+    final cached = find.byKey(
+      const ValueKey('c63-grid-card-9'),
+      skipOffstage: false,
+    );
+    expect(cached, findsOneWidget);
+    expect(card(pageSize), findsNothing);
+    expect(cached.hitTestable(), findsNothing);
+    expect(
+      tester.getRect(cached).top,
+      greaterThanOrEqualTo(tester.getRect(find.byKey(_grid)).bottom),
+    );
+    expect(warmed(), isNot(contains(pageSize)));
     final wire = <Object?>[];
     var captures = 0;
     Future<void> capture(String name, Object geometry) async {
