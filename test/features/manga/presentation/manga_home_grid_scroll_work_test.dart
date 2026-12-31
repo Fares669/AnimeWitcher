@@ -11,6 +11,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_section_header.dart';
 import 'package:animewitcher/features/home/presentation/widgets/latest_manga_chapters_section.dart';
 import 'package:animewitcher/features/manga/presentation/manga_home_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
@@ -364,9 +365,25 @@ void main() {
       highQualityArtwork.value = true;
       if (wide) configureArtworkMemoryClass(lowRamAndroid: true);
       await t.pumpAndSettle();
-      expect(find.text(wide ? 'الأكثر قراءة' : 'Most read'), findsOneWidget);
-      f.verifyGrid(t, f.source.initialPopular);
+      // Enlarged headings obtain their Text from a LayoutBuilder. In the
+      // wide fixture the header can be above the lazily measured viewport
+      // after a locale change. Bring the actual keyed section into view
+      // before asserting its localized visible heading, rather than assuming
+      // an offscreen layout builder has already constructed that Text.
+      final header = find.byKey(const ValueKey<String>('manga-popular-header'));
+      final expectedTitle = wide ? 'الأكثر قراءة' : 'Most read';
+      expect(header, findsOneWidget);
+      expect(AppLocalizations.of(t.element(header))!.localeName, wide ? 'ar' : 'en');
+      expect(t.widget<HomeSectionHeader>(header).title, expectedTitle);
+      f.position(t).jumpTo(0);
+      await t.pumpAndSettle();
+      await t.ensureVisible(header);
+      await t.pumpAndSettle();
+      final heading = find.descendant(of: header, matching: find.text(expectedTitle));
+      expect(heading.hitTestable(), findsOneWidget);
+      await f.capture(t);
       await f.nearEnd(t);
+      f.verifyGrid(t, f.source.initialPopular);
       f.geometry.add(f.actualGeometry(t));
       await f.capture(t);
       f.appearance.value = original;
