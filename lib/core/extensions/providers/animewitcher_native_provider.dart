@@ -3942,9 +3942,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return double.tryParse(normalized ?? '') ?? double.tryParse(docId);
   }
 
+  String _mangaChapterRoutePrefix(String mangaId) =>
+      'https://animewitcher.com/manga/${Uri.encodeComponent(mangaId)}/chapters/';
+
   MangaChapter? _mangaChapterFromFields(
     Map<String, dynamic> fields, {
     required String mangaId,
+    required String Function() chapterUrlPrefix,
     String documentId = '',
   }) {
     final docId = _text(fields['doc_id']);
@@ -3957,8 +3961,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return MangaChapter(
       id: chapterId,
       mangaId: mangaId,
-      url:
-          'https://animewitcher.com/manga/${Uri.encodeComponent(mangaId)}/chapters/${Uri.encodeComponent(chapterId)}',
+      url: '${chapterUrlPrefix()}${Uri.encodeComponent(chapterId)}',
       name: name,
       number: _firestoreMangaChapterNumber(name, docId),
       publishedAt: publishedText.isEmpty
@@ -3967,7 +3970,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
-  MangaChapter? _firestoreMangaChapter(dynamic raw, {required String mangaId}) {
+  MangaChapter? _firestoreMangaChapter(
+    dynamic raw, {
+    required String mangaId,
+    required String Function() chapterUrlPrefix,
+  }) {
     final document = _map(_map(raw)['document']);
     if (document.isEmpty) return null;
     final documentName = _text(document['name']);
@@ -3975,6 +3982,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return _mangaChapterFromFields(
       _firestoreFields(document['fields']),
       mangaId: mangaId,
+      chapterUrlPrefix: chapterUrlPrefix,
       documentId: documentId,
     );
   }
@@ -3987,11 +3995,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
     final chapters = <MangaChapter>[];
     final seen = <String>{};
+    // Build only when the first valid chapter reaches its URL expression,
+    // and reuse within this response, never in a persistent cache.
+    String? prefix;
+    String chapterUrlPrefix() => prefix ??= _mangaChapterRoutePrefix(mangaId);
     for (final raw in _list(summary['chapters'])) {
       if (raw is! Map) continue;
       final chapter = _mangaChapterFromFields(
         Map<String, dynamic>.from(raw),
         mangaId: mangaId,
+        chapterUrlPrefix: chapterUrlPrefix,
       );
       if (chapter == null || !seen.add(chapter.id)) continue;
       chapters.add(chapter);
@@ -4007,8 +4020,14 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     }, parent: 'manga_list/$mangaId');
     final chapters = <MangaChapter>[];
     final seen = <String>{};
+    String? prefix;
+    String chapterUrlPrefix() => prefix ??= _mangaChapterRoutePrefix(mangaId);
     for (final raw in rows) {
-      final chapter = _firestoreMangaChapter(raw, mangaId: mangaId);
+      final chapter = _firestoreMangaChapter(
+        raw,
+        mangaId: mangaId,
+        chapterUrlPrefix: chapterUrlPrefix,
+      );
       if (chapter == null || !seen.add(chapter.id)) continue;
       chapters.add(chapter);
     }

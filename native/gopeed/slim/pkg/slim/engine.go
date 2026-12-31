@@ -1168,13 +1168,16 @@ func (e *Engine) emitEvent(mask TaskEventMask, task *Task, err error) {
 	if err != nil {
 		ev.Error = err.Error()
 	}
-	data, marshalErr := json.Marshal(ev)
-	if marshalErr != nil {
+	// Encode into a fresh string builder rather than copying a marshaled
+	// byte slice into a second payload. Encode appends one LF; keep the
+	// exact Marshal wire by removing that suffix. Never reuse the builder.
+	var payload strings.Builder
+	if marshalErr := json.NewEncoder(&payload).Encode(ev); marshalErr != nil {
 		return
 	}
 	func() {
 		defer func() { _ = recover() }()
-		listener(string(data))
+		listener(strings.TrimSuffix(payload.String(), "\n"))
 	}()
 }
 

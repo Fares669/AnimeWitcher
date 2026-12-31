@@ -6433,12 +6433,21 @@ class AnimeWitcherAccountService {
 
   String? _mangaIdFromUrl(String url) {
     final uri = Uri.tryParse(url.trim());
-    if (uri == null || uri.pathSegments.isEmpty) return null;
-    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
-    if (segments.length < 2 || segments[segments.length - 2] != 'manga') {
-      return null;
+    if (uri == null) return null;
+    // Only the final two nonempty decoded path segments matter. Keep URI
+    // decoding (including its errors) unchanged without copying the path.
+    final segments = uri.pathSegments;
+    var last = segments.length - 1;
+    while (last >= 0 && segments[last].isEmpty) {
+      last--;
     }
-    final raw = segments.last.trim();
+    if (last <= 0) return null;
+    var parent = last - 1;
+    while (parent >= 0 && segments[parent].isEmpty) {
+      parent--;
+    }
+    if (parent < 0 || segments[parent] != 'manga') return null;
+    final raw = segments[last].trim();
     // pathSegments already decoded this ID. Decoding it twice would send
     // a category removal to a different manga document for literal '%20'.
     return raw.isEmpty ? null : raw;
