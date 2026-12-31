@@ -1183,21 +1183,59 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return null;
   }
 
+  static ({
+    Element? heading,
+    Element? altHeading,
+    Element? image,
+    List<Element> badges,
+  }) _simpleTitleCardNodes(Element anchor) {
+    Element? heading;
+    Element? altHeading;
+    Element? image;
+    List<Element>? badges;
+
+    // The original selectors independently pick their first descendant in
+    // document order, even when that element's text or artwork is empty.
+    void visit(Element parent) {
+      for (final node in parent.nodes) {
+        if (node is! Element) continue;
+        switch (node.localName) {
+          case 'h4' || 'h3' || 'h2':
+            heading ??= node;
+          case 'h5':
+            altHeading ??= node;
+          case 'img':
+            image ??= node;
+        }
+        // ".badge, span.badge" matches every badge-class element once.
+        if (node.classes.contains('badge')) (badges ??= []).add(node);
+        if (node.nodes.isNotEmpty) visit(node);
+      }
+    }
+
+    visit(anchor);
+    return (
+      heading: heading,
+      altHeading: altHeading,
+      image: image,
+      badges: badges ?? const [],
+    );
+  }
+
   static List<MultimediaItem> _parseSimpleTitleCards(Element container, Uri base) {
     final items = <String, MultimediaItem>{};
     for (final anchor in container.querySelectorAll('a.simple-title-card[href]')) {
       final link = _reference(anchor.attributes['href'], base);
       if (link == null) continue;
-      final title =
-          _text(anchor.querySelector('h4, h3, h2')) ??
-          _string(anchor.querySelector('img')?.attributes['alt']);
+      final nodes = _simpleTitleCardNodes(anchor);
+      final title = _text(nodes.heading) ?? _string(nodes.image?.attributes['alt']);
       if (title == null || title.isEmpty) continue;
-      final altTitle = _text(anchor.querySelector('h5'));
-      final poster = _image(anchor.querySelector('img'), base) ?? '';
+      final altTitle = _text(nodes.altHeading);
+      final poster = _image(nodes.image, base) ?? '';
       double? score;
       String? badge;
       int? year;
-      for (final b in anchor.querySelectorAll('.badge, span.badge')) {
+      for (final b in nodes.badges) {
         final txt = normalizeLocalizedDigits(_text(b) ?? '');
         if (txt.isEmpty) continue;
         if (txt.contains('حلقة') || txt.contains('حلقات')) {

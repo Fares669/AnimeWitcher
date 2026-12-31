@@ -13,7 +13,10 @@ img.Image previewLanczos3(img.Image rgb, int width, int height) {
   final input = rgb.getBytes(order: img.ChannelOrder.rgb);
   final x = _taps(iw, width);
   final y = _taps(ih, height);
-  final out = Uint8List(width * height * 3);
+  // The RGB raster is freshly owned. Fill its storage directly rather than
+  // allocating a second raster and copying every row into Image.fromBytes.
+  final result = img.Image(width: width, height: height, numChannels: 3);
+  final out = (result.data! as img.ImageDataUint8).data;
   // Pick the smaller intermediate; bound the decoded input before calling.
   final verticalFirst = iw * height <= width * ih;
   final temp = Float32List(3 * (verticalFirst ? iw * height : width * ih));
@@ -50,13 +53,7 @@ img.Image previewLanczos3(img.Image rgb, int width, int height) {
       }
     }
   }
-  return img.Image.fromBytes(
-    width: width,
-    height: height,
-    bytes: out.buffer,
-    numChannels: 3,
-    order: img.ChannelOrder.rgb,
-  );
+  return result;
 }
 
 class _Tap {
