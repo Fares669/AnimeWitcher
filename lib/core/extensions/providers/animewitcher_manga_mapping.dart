@@ -362,8 +362,13 @@ DateTime? _publishedAt(String block) {
 String _chapterId(String url, String name) {
   final uri = Uri.tryParse(url);
   if (uri != null) {
-    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
-    if (segments.isNotEmpty) return segments.last;
+    // Uri already supplies an eagerly decoded path-segment list. Find the
+    // last nonempty segment without staging a second filtered list.
+    final segments = uri.pathSegments;
+    for (var index = segments.length - 1; index >= 0; index--) {
+      final segment = segments[index];
+      if (segment.isNotEmpty) return segment;
+    }
   }
   return Uri.encodeComponent(name);
 }
@@ -419,12 +424,17 @@ List<MangaChapter> parseMangaLekChapters({
 }
 
 double? _archiveChapterNumber(String label, String url, String slug) {
-  final arabic = RegExp(
+  // The last Arabic chapter match wins. Consume the same ordered matcher
+  // fully, but retain only that final match.
+  RegExpMatch? lastArabic;
+  for (final match in RegExp(
     r'الفصل\s*(\d+(?:[.,]\d+)?)',
     caseSensitive: false,
-  ).allMatches(label).toList();
-  if (arabic.isNotEmpty) {
-    return double.tryParse(arabic.last.group(1)!.replaceAll(',', '.'));
+  ).allMatches(label)) {
+    lastArabic = match;
+  }
+  if (lastArabic != null) {
+    return double.tryParse(lastArabic.group(1)!.replaceAll(',', '.'));
   }
 
   final translated = RegExp(
