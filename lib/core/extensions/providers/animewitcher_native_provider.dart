@@ -1524,6 +1524,15 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final pending = _animeListMalIdRequests[key];
     if (pending != null) return pending;
     final request = _firestoreRestRunQueryOrThrow(<String, dynamic>{
+      // Rankings and character works consume cards and their first-viewport
+      // seeds, just like Global Ranking. Keep whole legacy containers, but
+      // never fetch unused full-title runtime data for this IN lookup.
+      'select': <String, dynamic>{
+        'fields': <Map<String, dynamic>>[
+          for (final path in _rankingCardFieldPaths)
+            <String, dynamic>{'fieldPath': path},
+        ],
+      },
       'from': const <Map<String, dynamic>>[
         <String, dynamic>{'collectionId': 'anime_list'},
       ],

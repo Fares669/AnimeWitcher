@@ -53,6 +53,7 @@ class _NotificationsState
   bool _initialLoadScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = false;
+  bool _observingScroll = false;
   _InboxFailure? _error;
   Future<void>? _refresh;
   Set<String>? _selected;
@@ -82,7 +83,6 @@ class _NotificationsState
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
     _scheduleInitialLoad();
   }
 
@@ -101,6 +101,7 @@ class _NotificationsState
   @override
   void dispose() {
     _cancelPageRead();
+    if (_observingScroll) _scroll.removeListener(_onScroll);
     _scroll.dispose();
     _selectionChanges.dispose();
     _pendingChanges.dispose();
@@ -115,6 +116,20 @@ class _NotificationsState
 
   bool _current(int generation, String? accountId) =>
       mounted && _generation.isCurrent(generation) && _accountId == accountId;
+
+  // These are exactly the paging callback's existing state guards. A
+  // pending, failed or finished inbox need not inspect every scroll tick.
+  // Explicit retry and refresh continue to use their own admission rules.
+  void _syncScrollObservation() {
+    final observe = !_loading && !_loadingMore && _hasMore && _error == null;
+    if (_observingScroll == observe) return;
+    _observingScroll = observe;
+    if (observe) {
+      _scroll.addListener(_onScroll);
+    } else {
+      _scroll.removeListener(_onScroll);
+    }
+  }
 
   void _onScroll() {
     if (_scroll.position.extentAfter < 300 &&
@@ -158,8 +173,10 @@ class _NotificationsState
         _loadingMore = false;
       }
     });
+    _syncScrollObservation();
     if (accountId == null) {
       setState(() => _loading = false);
+      _syncScrollObservation();
       return;
     }
     final request = CancelToken();
@@ -193,6 +210,7 @@ class _NotificationsState
         _loading = false;
         _loadingMore = false;
       });
+      _syncScrollObservation();
       if (!more) {
         // A successful fetch is not yet a displayed inbox.
         await WidgetsBinding.instance.endOfFrame;
@@ -207,6 +225,7 @@ class _NotificationsState
         _loadingMore = false;
         _error = more ? _InboxFailure.append : _InboxFailure.refresh;
       });
+      _syncScrollObservation();
     }
   }
 
@@ -555,6 +574,7 @@ class _NotificationsState
         _retrySelection = null;
         _items = [];
         _loading = true;
+        _syncScrollObservation();
         _scheduleInitialLoad();
       }
     });

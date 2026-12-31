@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'firestore_wire_fixture.dart';
 
 const _stock = bool.fromEnvironment('AW_MAL_BATCH_PROJECTION_STOCK');
+const _maskStock = bool.fromEnvironment('AW_MAL_BATCH_MASK_STOCK');
 const _prefix = 'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/';
 final _mainIds = List.generate(10, (i) => i + 101);
 
@@ -94,7 +95,28 @@ class _Fixture {
     expect(request.headers['Accept'], 'application/json');
     expect(request.headers['Authorization'], isNull);
     final query = (request.data as Map<String, dynamic>)['structuredQuery'] as Map<String, dynamic>;
-    expect(query.keys, unorderedEquals(['from', 'where']));
+    final noMask = _stock || _maskStock;
+    expect(query.keys, unorderedEquals([
+      if (!noMask) 'select',
+      'from', 'where',
+    ]));
+    if (!noMask) {
+      expect(query['select'], {
+        'fields': [
+          for (final path in const [
+            'objectID', 'anime_id', 'animeId', 'parent_anime_id', 'parentAnimeId',
+            'series_id', 'seriesId', 'anime', 'series', 'doc_ref', 'docRef', 'id',
+            'path', 'name', 'english_title', 'story', 'description', 'details',
+            'rating', 'poster', 'poster_uri', 'cover_uri', 'poster_url_aniList',
+            'posterUrlAniList', 'type', 'state', 'status', 'year', 'source',
+            'duration', 'tags', 'dubbed', 'mal_id', 'malId', 'malID', 'aniList_id',
+            'anilist_id', 'aniListId', 'anilistId', 'imdb_rate', 'imdbRate',
+            'imdb_score', 'imdbScore', 'imdb_id', 'imdbId', 'imdbID',
+          ])
+            {'fieldPath': path},
+        ],
+      });
+    }
     expect(query['from'], [{'collectionId': 'anime_list'}]);
     final filter = (query['where'] as Map<String, dynamic>)['fieldFilter'] as Map<String, dynamic>;
     expect(filter['field'], {'fieldPath': 'mal_id'});

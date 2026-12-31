@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:animewitcher/core/account/anime3rb_account_models.dart';
 import 'package:animewitcher/core/account/anime3rb_account_service.dart';
+import 'package:animewitcher/core/account/anime3rb_livewire.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/anime3rb_provider.dart';
 import 'package:animewitcher/core/extensions/providers/anime3rb_transport.dart';
@@ -15,6 +17,7 @@ import 'package:animewitcher/features/details/presentation/widgets/details_ratin
 import 'package:animewitcher/features/settings/presentation/widgets/anime3rb_account_section.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -300,6 +303,112 @@ final class _PointStorage extends StorageService {
   }
 }
 
+final class _PendingJournalStorage extends StorageService {
+  final reads = <String>[];
+  final writes = <String>[];
+  bool failNextPendingWrite = false;
+
+  @override
+  String? getString(String key) {
+    if (key.startsWith('anime3rb_pending_v1:')) reads.add(key);
+    return super.getString(key);
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    final isPending = key.startsWith('anime3rb_pending_v1:');
+    if (isPending) {
+      if (failNextPendingWrite) {
+        failNextPendingWrite = false;
+        throw StateError('fixture journal write failed');
+      }
+    }
+    await super.setString(key, value);
+    if (isPending) writes.add(key);
+  }
+}
+
+typedef _PendingRequest = ({
+  String cookie,
+  String workUrl,
+  String field,
+  LibraryCategory? category,
+  int? rating,
+});
+
+final class _PendingJournalBackend implements Anime3rbLibraryBackend {
+  final requests = <_PendingRequest>[];
+  int unexpectedReads = 0;
+  Future<void> Function(_PendingRequest)? onRequest;
+
+  @override
+  Future<Anime3rbRemoteShelfSnapshot> fetchLibrary({
+    required String sessionCookie,
+    required String userSlug,
+  }) async {
+    unexpectedReads++;
+    throw StateError('Unexpected shelf pull during journal retry');
+  }
+
+  @override
+  Future<({LibraryCategory? category, int? userRating})?> fetchTitleState({
+    required String sessionCookie,
+    required String workUrl,
+  }) async {
+    unexpectedReads++;
+    throw StateError('Unexpected title pull during journal retry');
+  }
+
+  @override
+  Future<LibraryCategory?> setCategory({
+    required String sessionCookie,
+    required String workUrl,
+    required LibraryCategory? category,
+  }) async {
+    final _PendingRequest request = (
+      cookie: sessionCookie,
+      workUrl: workUrl,
+      field: 'category',
+      category: category,
+      rating: null,
+    );
+    requests.add(request);
+    await onRequest?.call(request);
+    return category;
+  }
+
+  @override
+  Future<int?> setRating({
+    required String sessionCookie,
+    required String workUrl,
+    required int? rating,
+  }) async {
+    final _PendingRequest request = (
+      cookie: sessionCookie,
+      workUrl: workUrl,
+      field: 'rating',
+      category: null,
+      rating: rating,
+    );
+    requests.add(request);
+    await onRequest?.call(request);
+    return rating;
+  }
+}
+
+final class _MutatingPendingWorkUrl {
+  _MutatingPendingWorkUrl(this.url, this.mutate);
+
+  final String url;
+  final void Function() mutate;
+
+  @override
+  String toString() {
+    mutate();
+    return url;
+  }
+}
+
 const _pointStock = bool.fromEnvironment('ANIME3RB_POINT_STOCK');
 const _ownedRowsStock = bool.fromEnvironment('ANIME3RB_OWNED_ROWS_STOCK');
 
@@ -311,6 +420,374 @@ void main() {
     provider: Anime3rbProvider.id,
     score: 8.9,
   );
+
+  test('Anime3rb reopened pending journal retries preserve every ordered acknowledgment', () async {
+    final root = await Directory.systemTemp.createTemp('aw-anime3rb-pending-');
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    Hive.init(root.path);
+    const boxName = 'anime3rb-pending-owned-fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    String key(String prefix, String owner) =>
+        '${prefix}_v1:${base64Url.encode(utf8.encode(owner))}';
+    final aPending = key('anime3rb_pending', '99');
+    final bPending = key('anime3rb_pending', '100');
+    final aEntries = key('anime3rb_lib', '99');
+    final bEntries = key('anime3rb_lib', '100');
+    const count = 240;
+    final mutations = <Anime3rbPendingMutation>[
+      for (var i = 0; i < count; i++)
+        Anime3rbPendingMutation(
+          workUrl: 'https://anime3rb.com/titles/pending-$i',
+          item: MultimediaItem(
+            title: 'Pending $i',
+            url: 'https://anime3rb.com/titles/pending-$i',
+            posterUrl: 'https://example.invalid/pending-$i.jpg',
+            contentType: MultimediaContentType.anime,
+            provider: Anime3rbProvider.id,
+            headers: {'x-fixture': 'unchanged'},
+            tags: ['fixture', 'anime'],
+            syncData: {'fixture': '$i'},
+            score: 8.5,
+          ),
+          field: i.isEven ? 'category' : 'rating',
+          category: i % 4 == 0 ? LibraryCategory.continueLater : null,
+          userRating: i % 4 == 1 ? i % 10 + 1 : null,
+          updatedAtMillis: i + 2000,
+        ),
+    ];
+    final rows = [for (final mutation in mutations) mutation.toJson()];
+    String pendingWire(Iterable<int> indexes) =>
+        jsonEncode([for (final i in indexes) rows[i]]);
+    String tailWire(int index) => jsonEncode(rows.skip(index).toList());
+    final initialEntries = <String, Anime3rbStoredLibraryEntry>{
+      for (var i = 0; i < count; i++)
+        if (i % 4 < 2)
+          mutations[i].workUrl: Anime3rbStoredLibraryEntry(
+            item: mutations[i].item,
+            category: mutations[i].category ?? LibraryCategory.watching,
+            confirmedCategory: LibraryCategory.completed,
+            favorite: i.isEven,
+            userRating: mutations[i].userRating,
+            confirmedUserRating: i.isOdd ? 1 : null,
+            updatedAtMillis: mutations[i].updatedAtMillis,
+          ),
+    };
+    String entriesWire(Map<String, Anime3rbStoredLibraryEntry> entries) =>
+        jsonEncode({
+          for (final entry in entries.entries) entry.key: entry.value.toJson(),
+        });
+    final expectedEntries = Map<String, Anime3rbStoredLibraryEntry>.of(initialEntries);
+    _PendingRequest request(int i, {String cookie = 'fixture=owner-a'}) => (
+      cookie: cookie,
+      workUrl: mutations[i].workUrl,
+      field: mutations[i].field,
+      category: mutations[i].category,
+      rating: mutations[i].userRating,
+    );
+    void applyExpectedAck(int i) {
+      final mutation = mutations[i];
+      final cur = expectedEntries[mutation.workUrl];
+      if (cur == null) return;
+      expectedEntries[mutation.workUrl] = mutation.field == 'category'
+          ? cur.copyWith(
+              confirmedCategory: mutation.category,
+              clearConfirmedCategory: mutation.category == null,
+            )
+          : cur.copyWith(
+              confirmedUserRating: mutation.userRating,
+              clearConfirmedUserRating: mutation.userRating == null,
+            );
+    }
+
+    // Every row has the real writer shape, including conditional null fields.
+    // The old public parser remains the normalization oracle for this trace.
+    var expectedFields = 0;
+    for (var i = 0; i < count; i++) {
+      final row = rows[i];
+      expect(
+        jsonEncode(Anime3rbPendingMutation.fromJson(jsonDecode(jsonEncode(row)))!.toJson()),
+        jsonEncode(row),
+      );
+      expectedFields += (i + 2) *
+          (row.length + (row['item'] as Map<String, dynamic>).length);
+    }
+    const expectedHydrates = count + count * (count + 1) ~/ 2;
+    final initialPending = tailWire(0);
+    final initialEntryWire = entriesWire(initialEntries);
+    final otherPending = pendingWire([count - 1]);
+    final otherEntries = entriesWire({
+      mutations[count - 1].workUrl: Anime3rbStoredLibraryEntry(
+        item: mutations[count - 1].item,
+        category: LibraryCategory.completed,
+        confirmedCategory: LibraryCategory.completed,
+      ),
+    });
+    await box.put(aPending, initialPending);
+    await box.put(aEntries, initialEntryWire);
+    await box.put(bPending, otherPending);
+    await box.put(bEntries, otherEntries);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+
+    final storage = _PendingJournalStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend();
+    final account = Anime3rbAccountService(
+      tokenStorage: _MemoryTokenStorage(storage),
+      backend: accountBackend,
+    );
+    final backend = _PendingJournalBackend();
+    final service = Anime3rbLibraryService(
+      storage: storage, accountService: account, backend: backend,
+    );
+    addTearDown(account.dispose);
+    addTearDown(service.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'fixture=owner-a');
+    var notifications = 0;
+    var localChanges = 0;
+    service.addListener(() => notifications++);
+    var index = 0;
+    backend.onRequest = (observed) async {
+      expect(observed, request(index));
+      // Check the actual journal and confirmed shelf *before* each ack.
+      // This also catches any accidental partial/stale read or reordering.
+      expect(box.get(aPending), tailWire(index));
+      expect(box.get(aEntries), entriesWire(expectedEntries));
+      expect(box.get(bPending), otherPending);
+      expect(box.get(bEntries), otherEntries);
+      applyExpectedAck(index++);
+    };
+    debugPrintSynchronously('ANIME3RB_PENDING_OWNED_TRACE_BEGIN');
+    await service.retryPendingSync(onLocalChanged: () => localChanges++);
+    debugPrintSynchronously('ANIME3RB_PENDING_OWNED_TRACE_END');
+    expect(index, count);
+    expect(backend.requests, [for (var i = 0; i < count; i++) request(i)]);
+    expect(backend.unexpectedReads, 0);
+    expect(storage.reads, List.filled(count + 1, aPending));
+    expect(storage.writes, List.filled(count, aPending));
+    expect(notifications, 1);
+    expect(localChanges, 0);
+    expect(box.get(aPending), '[]');
+    final finalEntryWire = entriesWire(expectedEntries);
+    expect(box.get(aEntries), finalEntryWire);
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bEntries), otherEntries);
+    final witness = sha256.convert(utf8.encode(jsonEncode({
+      'pending': box.get(aPending),
+      'entries': box.get(aEntries),
+      'otherPending': box.get(bPending),
+      'otherEntries': box.get(bEntries),
+      'requests': [
+        for (final row in backend.requests)
+          [row.workUrl, row.field, row.category?.storageKey, row.rating, row.cookie],
+      ],
+    }))).toString();
+    debugPrintSynchronously(
+      'ANIME3RB_PENDING_OWNED_WIRE hydrates=$expectedHydrates '
+      'maps=${expectedHydrates * 2} fields=$expectedFields '
+      'reads=${storage.reads.length} writes=${storage.writes.length} '
+      'requests=${backend.requests.length} sha=$witness',
+    );
+
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(aPending), '[]');
+    expect(box.get(aEntries), finalEntryWire);
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bEntries), otherEntries);
+
+    // A transient error leaves the row queued; permanent rejection discards
+    // that row and invokes the original callback, not a broad rollback.
+    // A later success keeps its exact optimistic/confirmed state.
+    await box.put(aPending, pendingWire([0, 1, 4]));
+    await box.put(aEntries, initialEntryWire);
+    expectedEntries
+      ..clear()
+      ..addAll(initialEntries);
+    backend.requests.clear();
+    backend.onRequest = (observed) async {
+      if (observed == request(0)) throw StateError('fixture temporary error');
+      if (observed == request(1)) {
+        throw const Anime3rbPermanentRejectionException('fixture rejection');
+      }
+      expect(observed, request(4));
+      expect(box.get(aPending), pendingWire([0, 4]));
+      applyExpectedAck(4);
+    };
+    await service.retryPendingSync(onLocalChanged: () => localChanges++);
+    expect(localChanges, 1);
+    expect(backend.requests, [request(0), request(1), request(4)]);
+    expect(box.get(aPending), pendingWire([0]));
+    expect(box.get(aEntries), entriesWire(expectedEntries));
+    expect(service.isItemPending(mutations[0].workUrl), isTrue);
+    expect(service.isItemPending(mutations[1].workUrl), isFalse);
+
+    // An acknowledged row whose durable outbox write fails remains queued.
+    backend.onRequest = null;
+    storage.failNextPendingWrite = true;
+    await service.retryPendingSync();
+    applyExpectedAck(0);
+    expect(box.get(aEntries), entriesWire(expectedEntries));
+    expect(box.get(aPending), pendingWire([0]));
+    await service.retryPendingSync();
+    expect(box.get(aPending), '[]');
+    expect(box.get(aEntries), entriesWire(expectedEntries));
+
+    // Direct edits are authoritative. Structural skips remain lenient, but
+    // a throwing model anywhere makes the whole journal unreadable.
+    final legacy = Map<String, Object?>.of(rows[1])
+      ..['workUrl'] = ' ${mutations[1].workUrl} '
+      ..['field'] = ' rating '
+      ..['category'] = 'on-hold'
+      ..['userRating'] = '7'
+      ..['updatedAtMillis'] = '17';
+    final coerced = Anime3rbPendingMutation.fromJson(legacy)!;
+    expect(coerced.workUrl, mutations[1].workUrl);
+    expect(coerced.category, LibraryCategory.continueLater);
+    expect(coerced.userRating, 7);
+    expect(coerced.updatedAtMillis, 17);
+    final mixed = jsonEncode([
+      null, 12,
+      {...rows[0], 'item': null},
+      {...rows[0], 'field': 'unknown'},
+      {...rows[0], 'workUrl': ''},
+      legacy,
+    ]);
+    final invalid = jsonEncode([
+      rows[0], {...rows[1], 'item': {'title': 17}},
+    ]);
+    await box.put(aPending, invalid);
+    expect(service.isItemPending(mutations[0].workUrl), isFalse);
+    backend.requests.clear();
+    await service.retryPendingSync();
+    expect(backend.requests, isEmpty);
+    expect(box.get(aPending), invalid);
+    await box.put(aPending, mixed);
+    expect(service.isItemPending(mutations[0].workUrl), isFalse);
+    expect(service.isItemPending(mutations[1].workUrl), isTrue);
+    await service.retryPendingSync();
+    expect(backend.requests, [(cookie: 'fixture=owner-a',
+      workUrl: coerced.workUrl, field: 'rating', category: null, rating: 7)]);
+    expect(box.get(aPending), '[]');
+
+    // Legacy duplicates share an outbox key, but distinct fields do not.
+    // The retry loop still visits its original snapshot in insertion order;
+    // no coalescing/early return or altered last-rating semantics.
+    final duplicate = <String, Object?>{
+      ...rows[1],
+      'workUrl': mutations[0].workUrl,
+      'item': mutations[0].item.toJson(),
+      'userRating': 7,
+    };
+    final duplicateLater = {...duplicate, 'userRating': 8};
+    await box.put(aPending, jsonEncode([duplicate, rows[0], duplicateLater]));
+    backend.requests.clear();
+    await service.retryPendingSync();
+    expect(backend.requests, [
+      (cookie: 'fixture=owner-a', workUrl: mutations[0].workUrl,
+        field: 'rating', category: null, rating: 7),
+      request(0),
+      (cookie: 'fixture=owner-a', workUrl: mutations[0].workUrl,
+        field: 'rating', category: null, rating: 8),
+    ]);
+    expect(service.cachedUserRating(mutations[0].workUrl), isNull,
+      reason: 'Retry updates confirmed rating only, not the optimistic rating');
+    final afterDuplicate = jsonDecode(box.get(aEntries) as String) as Map<String, dynamic>;
+    expect(afterDuplicate[mutations[0].workUrl], containsPair('confirmedUserRating', 8));
+    expect(box.get(aPending), '[]');
+
+    // A late acknowledgment uses the original account's outbox. The next
+    // iteration observes the account switch, never mutating B's journal.
+    await box.put(aPending, pendingWire([2, 3]));
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    backend.requests.clear();
+    backend.onRequest = (observed) async {
+      if (!entered.isCompleted) entered.complete();
+      expect(observed, request(2));
+      await release.future;
+    };
+    final held = service.retryPendingSync();
+    try {
+      await entered.future.timeout(const Duration(seconds: 10));
+      accountBackend.profile = const Anime3rbProfile(
+        accountId: '100', userSlug: 'other', displayName: 'Other',
+      );
+      await account.completeBrowserAuth(sessionCookie: 'fixture=owner-b');
+      expect(service.isItemPending(mutations[2].workUrl), isFalse);
+      expect(service.isItemPending(mutations[count - 1].workUrl), isTrue);
+      expect(box.get(aPending), pendingWire([2, 3]));
+    } finally {
+      release.complete();
+      await held;
+    }
+    expect(backend.requests, [request(2)]);
+    expect(box.get(aPending), pendingWire([3]));
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bEntries), otherEntries);
+    expect(backend.unexpectedReads, 0);
+    backend.onRequest = (_) async => throw const Anime3rbAuthRequiredException();
+    await service.retryPendingSync();
+    expect(backend.requests, [request(2), request(count - 1, cookie: 'fixture=owner-b')]);
+    expect(account.accountId, isNull);
+    final signedOutReads = storage.reads.length;
+    expect(service.isItemPending(mutations[3].workUrl), isFalse);
+    await service.retryPendingSync();
+    expect(storage.reads.length, signedOutReads);
+    expect(box.get(aPending), pendingWire([3]));
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bEntries), otherEntries);
+  });
+
+  test('Anime3rb pending public parser snapshots source maps before coercion', () {
+    final original = <String, Object?>{
+      'item': onePiece.copyWith(headers: {'x-fixture': 'original'}, tags: ['original']).toJson(),
+      'field': ' rating ',
+      'category': ' on-hold ',
+      'userRating': '9',
+      'updatedAtMillis': '23',
+    };
+    final originalItem = original['item'] as Map<String, dynamic>;
+    original['workUrl'] = _MutatingPendingWorkUrl(onePiece.url, () {
+      original['item'] = {'title': 'replacement'};
+      original['field'] = 'unknown';
+      original['category'] = 'completed';
+      original['userRating'] = 1;
+      original['updatedAtMillis'] = 88;
+    });
+    final parsed = Anime3rbPendingMutation.fromJson(original)!;
+    expect(parsed.workUrl, onePiece.url);
+    expect(parsed.item.title, onePiece.title);
+    expect(parsed.field, 'rating');
+    expect(parsed.category, LibraryCategory.continueLater);
+    expect(parsed.userRating, 9);
+    expect(parsed.updatedAtMillis, 23);
+    (originalItem['headers'] as Map<String, String>)['x-fixture'] = 'changed';
+    (originalItem['tags'] as List<String>).clear();
+    expect(parsed.item.headers, {'x-fixture': 'original'});
+    expect(parsed.item.tags, ['original']);
+    expect(
+      () => Anime3rbPendingMutation.fromJson({1: 'invalid key', ...parsed.toJson()}),
+      throwsA(isA<TypeError>()),
+    );
+    expect(
+      () => Anime3rbPendingMutation.fromJson({...parsed.toJson(), 'item': {1: 'invalid key'}}),
+      throwsA(isA<TypeError>()),
+    );
+    final coercesFirst = StateError('fixture rating coercion');
+    final invalidNested = {
+      ...parsed.toJson(),
+      'userRating': _MutatingPendingWorkUrl('', () => throw coercesFirst),
+      'item': {1: 'invalid key'},
+    };
+    expect(
+      () => Anime3rbPendingMutation.fromJson(invalidNested),
+      throwsA(same(coercesFirst)),
+    );
+  });
 
   test('Anime3rb reopened shelves and mutations reuse only owned decoded maps', () async {
     final root = await Directory.systemTemp.createTemp('aw-anime3rb-owned-rows-');

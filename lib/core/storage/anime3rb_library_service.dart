@@ -212,9 +212,18 @@ class Anime3rbPendingMutation {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static Anime3rbPendingMutation? fromJson(Object? raw) {
+  static Anime3rbPendingMutation? fromJson(Object? raw) => _fromJson(raw);
+
+  static Anime3rbPendingMutation? _fromJson(
+    Object? raw, {
+    bool ownsDecodedMaps = false,
+  }) {
     if (raw is! Map) return null;
-    final map = Map<String, dynamic>.from(raw);
+    // Only the private journal reader owns freshly decoded JSON maps.
+    // Public callers still validate and copy their maps before coercion.
+    final map = ownsDecodedMaps && raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
     final workUrl = map['workUrl']?.toString().trim() ?? '';
     final field = map['field']?.toString().trim() ?? '';
     final rawItem = map['item'];
@@ -234,7 +243,11 @@ class Anime3rbPendingMutation {
         : int.tryParse(rateRaw?.toString() ?? '');
     return Anime3rbPendingMutation(
       workUrl: workUrl,
-      item: MultimediaItem.fromJson(Map<String, dynamic>.from(rawItem)),
+      item: MultimediaItem.fromJson(
+        ownsDecodedMaps && rawItem is Map<String, dynamic>
+            ? rawItem
+            : Map<String, dynamic>.from(rawItem),
+      ),
       field: field,
       category: category,
       userRating: (rate != null && rate >= 1 && rate <= 10) ? rate : null,
@@ -653,7 +666,12 @@ class Anime3rbLibraryService extends ChangeNotifier {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <Anime3rbPendingMutation>[];
       return decoded
-          .map(Anime3rbPendingMutation.fromJson)
+          .map(
+            (row) => Anime3rbPendingMutation._fromJson(
+              row,
+              ownsDecodedMaps: true,
+            ),
+          )
           .whereType<Anime3rbPendingMutation>()
           .toList();
     } catch (_) {
