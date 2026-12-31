@@ -382,6 +382,16 @@ class _CardFace extends DecoratedBox {
   }
 }
 
+// Retain only the currently active finite pose. The holder survives changes
+// within the scale animation, but each new matrix is a fresh value.
+class _CardFacePose {
+  _CardFacePose(this.size, this.scale, this.matrix);
+
+  Size size;
+  double scale;
+  Matrix4 matrix;
+}
+
 class _RenderCardFace extends RenderDecoratedBox {
   _RenderCardFace({
     required super.decoration,
@@ -391,6 +401,7 @@ class _RenderCardFace extends RenderDecoratedBox {
 
   Animation<double>? _animation;
   double _scale = 1;
+  _CardFacePose? _pose;
 
   set animation(Animation<double>? value) {
     if (identical(_animation, value)) return;
@@ -413,6 +424,7 @@ class _RenderCardFace extends RenderDecoratedBox {
   @override
   void detach() {
     _animation?.removeListener(_tick);
+    _pose = null;
     super.detach();
   }
 
@@ -420,21 +432,44 @@ class _RenderCardFace extends RenderDecoratedBox {
     final next = _animation?.value ?? 1.0;
     if (next == _scale) return;
     _scale = next;
+    if (next == 1 || next == 0 || !next.isFinite) _pose = null;
     markNeedsPaint();
     markNeedsSemanticsUpdate();
   }
 
-  Matrix4? get _transform {
+  Matrix4? _transform({required bool reusable}) {
     if (_scale == 1) return null;
-    final center = size.center(Offset.zero);
-    return Matrix4.translationValues(center.dx, center.dy, 0)
-      ..scaleByDouble(_scale, _scale, 1, 1)
+    final extent = size;
+    final scale = _scale;
+    if (!extent.isFinite) _pose = null;
+    final cacheable = reusable && attached &&
+        extent.isFinite && scale.isFinite && scale != 0;
+    final pose = cacheable ? _pose : null;
+    if (pose != null && pose.size == extent && pose.scale == scale) {
+      return pose.matrix;
+    }
+    final center = extent.center(Offset.zero);
+    final matrix = Matrix4.translationValues(center.dx, center.dy, 0)
+      ..scaleByDouble(scale, scale, 1, 1)
       ..translateByDouble(-center.dx, -center.dy, 0, 1);
+    if (cacheable) {
+      if (pose == null) {
+        _pose = _CardFacePose(extent, scale, matrix);
+      } else {
+        pose
+          ..size = extent
+          ..scale = scale
+          ..matrix = matrix;
+      }
+    }
+    return matrix;
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final matrix = _transform;
+    // PaintingContext builds a separate effective matrix for its layer.
+    // A custom context still receives a fresh matrix, as before.
+    final matrix = _transform(reusable: context.runtimeType == PaintingContext);
     if (matrix == null) {
       layer = null;
       super.paint(context, offset);
@@ -453,7 +488,8 @@ class _RenderCardFace extends RenderDecoratedBox {
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) {
-    final matrix = _transform;
+    // Matrix4.multiply changes the receiver, not its right operand.
+    final matrix = _transform(reusable: transform.runtimeType == Matrix4);
     if (matrix != null) transform.multiply(matrix);
   }
 
@@ -461,7 +497,9 @@ class _RenderCardFace extends RenderDecoratedBox {
   bool hitTest(BoxHitTestResult result, {required Offset position}) {
     if (_scale == 1) return super.hitTest(result, position: position);
     return result.addWithPaintTransform(
-      transform: _transform,
+      // The stock hit-test helper clones the forward transform before
+      // removing perspective and inverting it. Keep custom results isolated.
+      transform: _transform(reusable: result.runtimeType == BoxHitTestResult),
       position: position,
       hitTest: (result, local) => super.hitTest(result, position: local),
     );

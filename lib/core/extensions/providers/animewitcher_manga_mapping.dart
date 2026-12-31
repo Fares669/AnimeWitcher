@@ -568,11 +568,11 @@ List<MangaPage> parseMangaLekPages({
   final seen = <String>{};
 
   void addImage(String attrs) {
-    final rawUrl = <String>[
-      _attribute(attrs, 'data-src'),
-      _attribute(attrs, 'data-lazy-src'),
-      _attribute(attrs, 'src'),
-    ].firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    // These fixed attribute probes read only a String. The first nonempty
+    // alias wins even when later filtering rejects that URL.
+    var rawUrl = _attribute(attrs, 'data-src');
+    if (rawUrl.isEmpty) rawUrl = _attribute(attrs, 'data-lazy-src');
+    if (rawUrl.isEmpty) rawUrl = _attribute(attrs, 'src');
     if (rawUrl.isEmpty || rawUrl.startsWith('data:')) return;
 
     final imageUrl = base.resolve(

@@ -14,6 +14,8 @@ import '../../../support/memory_storage_service.dart';
 import 'firestore_wire_fixture.dart';
 
 const _stock = bool.fromEnvironment('AW_ECCHI_CLASSIFICATION_STOCK');
+const _highlightStock =
+    _stock || bool.fromEnvironment('AW_SIMILAR_HIGHLIGHT_STOCK');
 const _source = 'https://animewitcher.com/watch/source-work';
 const _common = ['أكشن', 'Drama', 'خيال', 'ecchi manga', 'أكشن،ايتشي'];
 final _longLabel = List<String>.filled(300, 'ط').join();
@@ -91,7 +93,7 @@ class _Fixture {
     expect(request.uri.path, endsWith('/indexes/series_similar/query'));
     expect(params['query'], 'Fixture genre');
     expect(params['hitsPerPage'], '100');
-    expect(params['attributesToHighlight'], isNull);
+    expect(params['attributesToHighlight'], _highlightStock ? isNull : '[]');
     expect(jsonDecode(params['attributesToRetrieve']!), ['objectID', 'name', 'poster_uri', 'order', 'path', 'type', 'poster', 'tags']);
     similarPages.add(page);
     if (page == 5 && flipAtPageFive != null) hidden = flipAtPageFive!;

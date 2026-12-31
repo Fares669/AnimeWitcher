@@ -6084,6 +6084,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         hitsPerPage: hitsPerPage,
         maxHitsPerPage: hitsPerPage,
         attributes: _similarAttributes,
+        highlight: false, // Similar cards render raw fields, not match markup.
       );
       var pageHitCount = 0;
       for (final raw in _list(payload['hits'])) {
