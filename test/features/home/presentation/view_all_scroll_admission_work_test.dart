@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -55,6 +56,7 @@ class _Fixture {
   Size get initialSize => english ? const Size(844, 650) : const Size(390, 844);
   final frames = <String>[];
   final samples = <String, _Dispatch>{};
+  final extents = <String, ({double before, double settled, double layout})>{};
   final opened = <MultimediaItem>[];
   final seed = [for (var i = 0; i < 60; i++) _row(i)];
   final loader = _Loader();
@@ -158,13 +160,41 @@ class _Fixture {
     bool stockObserves = true,
   }) async {
     final scroll = controller(t);
+    final before = scroll.position.maxScrollExtent;
+    expect(before, greaterThan(600));
+    scroll.jumpTo(nearEnd ? before - 44 : 80.0);
+    await t.pump(const Duration(milliseconds: 16));
+    // A lazy grid can retain its previous scroll extent after accepting a
+    // distant append until the next real layout/scroll. Sample the newly
+    // laid-out geometry before the measured 24 events. Verify its exact
+    // extent against the real fixed-grid delegate and child count (including
+    // any loading/retry cells), rather than assuming the old extent survived.
+    final gridWidget = t.widget<GridView>(grid);
+    final sliver = t.renderObject<RenderSliverGrid>(find.descendant(
+      of: grid, matching: find.byType(SliverGrid),
+    ));
+    final catalog = t.widget<CatalogBody>(body);
+    final children = gridWidget.childrenDelegate.estimatedChildCount!;
+    expect(children, catalog.itemCount + switch (catalog.footer) {
+      CatalogFooter.none => 0,
+      CatalogFooter.loading => catalog.footerCount ?? AnimeCatalogShimmer.loadMoreCount,
+      CatalogFooter.retry || CatalogFooter.continuation => catalog.footerCount ?? 1,
+    });
+    final childExtent = gridWidget.gridDelegate.getLayout(sliver.constraints)
+        .computeMaxScrollOffset(children);
+    final layout = math.max(0.0, childExtent + gridWidget.padding!
+        .resolve(Directionality.of(t.element(grid))).vertical - scroll.position.viewportDimension);
     final max = scroll.position.maxScrollExtent;
+    expect(max, closeTo(layout, .01));
     expect(max, greaterThan(600));
     final base = nearEnd ? max - 44 : 80.0;
-    scroll.jumpTo(base);
-    await t.pump(const Duration(milliseconds: 16));
+    if ((scroll.offset - base).abs() > .01) {
+      scroll.jumpTo(base);
+      await t.pump(const Duration(milliseconds: 16));
+    }
     expect(scroll.offset, closeTo(base, .01));
     expect(scroll.position.maxScrollExtent, max);
+    extents[phase] = (before: before, settled: max, layout: layout);
     expect(nearEnd ? scroll.position.extentAfter < 500 : scroll.position.extentAfter > 500, isTrue);
 
     var real = 0;
@@ -302,7 +332,7 @@ void main() {
       expect(t.takeException(), isNull);
 
       final marker = _instrumented ? 'VIEW_ALL_SCROLL_ADMISSION_WORK' : 'VIEW_ALL_SCROLL_ADMISSION_BEHAVIOR';
-      print('$marker english=$english reduced=${f.reduced} samples=${f.samples} requests=${f.loader.offsets} frames=${f.frames.join(',')}');
+      print('$marker english=$english reduced=${f.reduced} samples=${f.samples} extents=${f.extents} requests=${f.loader.offsets} frames=${f.frames.join(',')}');
       await t.pumpWidget(const SizedBox.shrink());
     });
 
@@ -380,7 +410,7 @@ void main() {
       expect(newSource.offsets, [0, 60]);
       expect(t.takeException(), isNull);
       final marker = _instrumented ? 'VIEW_ALL_SCROLL_LIFECYCLE_WORK' : 'VIEW_ALL_SCROLL_LIFECYCLE_BEHAVIOR';
-      print('$marker english=$english reduced=${f.reduced} samples=${f.samples} metrics=${metrics.offsets} retiredRequests=${terminal.offsets} newRequests=${newSource.offsets} frames=${f.frames.join(',')}');
+      print('$marker english=$english reduced=${f.reduced} samples=${f.samples} extents=${f.extents} metrics=${metrics.offsets} retiredRequests=${terminal.offsets} newRequests=${newSource.offsets} frames=${f.frames.join(',')}');
       await t.pumpWidget(const SizedBox.shrink());
     });
   }
