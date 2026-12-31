@@ -14,6 +14,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../../support/settle_loading_layout.dart';
+
 const _stock = bool.fromEnvironment('DETAILS_EXTRA_SCROLL_BASELINE');
 const _frame = ValueKey('details-extra-scroll-frame');
 const _leading = 1200.0;
@@ -94,6 +96,7 @@ class _Fixture {
   final hashes = <String>[];
 
   _TracePosition get position => scroll.position as _TracePosition;
+  Finder get section => find.byType(DetailsExtraTabs, skipOffstage: false);
 
   void publish({
     AsyncValue<List<MultimediaItem>>? similar,
@@ -146,8 +149,10 @@ class _Fixture {
           const suffix = SizedBox(height: _trailing, child: Center(child: Text('المراجعات')));
           return sliver
             ? CustomScrollView(controller: scroll, physics: physics, slivers: [
-                const SliverToBoxAdapter(child: prefix), SliverToBoxAdapter(child: panel),
-                const SliverToBoxAdapter(child: suffix),
+                // The existing Details loading-rail fixture uses a box
+                // column in a real sliver. It keeps the section mounted
+                // even while the leading/trailing content is on screen.
+                SliverToBoxAdapter(child: Column(children: [prefix, panel, suffix])),
               ])
             : SingleChildScrollView(controller: scroll, physics: physics,
                 child: Column(children: [prefix, panel, suffix]));
@@ -156,7 +161,8 @@ class _Fixture {
     )));
     await t.pumpAndSettle();
     expect(visits, isEmpty);
-    expect(Directionality.of(t.element(find.byType(DetailsExtraTabs))), TextDirection.rtl);
+    expect(section, findsOneWidget);
+    expect(Directionality.of(t.element(section)), TextDirection.rtl);
   }
 
   TabController controller(WidgetTester t) => t.widget<TabBar>(find.byType(TabBar)).controller!;
@@ -237,7 +243,7 @@ void main() {
     testWidgets('extra details only dispatch scroll work while discovery or pending is needed (sliver=$sliver)', (t) async {
       final h = _Fixture(sliver);
       await h.mount(t);
-      final section = t.element(find.byType(DetailsExtraTabs));
+      final section = t.element(h.section);
       await h.storm(t, 'undiscovered', _aboveOffset, eligible: true, steps: 16);
       expect(h.visits, isEmpty);
       expect(h.skeleton('similar-loading-0'), findsNothing);
@@ -358,8 +364,20 @@ void main() {
       // Use the real horizontal PageView swipe; the selected pending
       // Characters pane was not visited by the earlier Related tap.
       final pager = find.byKey(_pager);
-      await t.timedDrag(pager, Offset(t.getSize(pager).width * .75, 0), const Duration(milliseconds: 350));
-      await h.tabFrame(t);
+      final bounds = t.getRect(pager);
+      final page = t.widget<PageView>(find.descendant(of: pager, matching: find.byType(PageView))).controller!;
+      expect(page.page, closeTo(1, .001));
+      final swipe = await t.startGesture(Offset(bounds.left + 20, bounds.center.dy));
+      for (var i = 0; i < 6; i++) {
+        await swipe.moveBy(Offset(bounds.width * .8 / 6, 0));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+      // This is actual in-viewport movement to the next RTL page, not an
+      // inferred selection after a timer. The visit waits for settlement.
+      expect(page.page, greaterThan(1.5));
+      expect(h.visits, [detailsExtraSimilarTabIndex, detailsExtraRelatedTabIndex]);
+      await swipe.up();
+      await settleLoadingLayout(t);
       expect(h.controller(t).index, detailsExtraCharactersTabIndex);
       expect(h.controller(t).offset, 0);
       expect(h.visits, [detailsExtraSimilarTabIndex, detailsExtraRelatedTabIndex, detailsExtraCharactersTabIndex]);
@@ -386,7 +404,7 @@ void main() {
       expect(h.actors, [h.cast.first]);
       await h.capture(t);
       await h.storm(t, 'characters-ready-below', _belowOffset, eligible: false);
-      expect(t.element(find.byType(DetailsExtraTabs)), same(section));
+      expect(t.element(h.section), same(section));
       expect(h.retries, 1);
       expect(h.visits, [0, 1, 2]);
       expect(h.hashes.toSet().length, greaterThan(6));
