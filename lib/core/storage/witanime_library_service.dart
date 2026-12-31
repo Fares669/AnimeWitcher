@@ -111,11 +111,20 @@ class WitanimeStoredLibraryEntry {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static WitanimeStoredLibraryEntry? fromJson(Object? raw) {
+  static WitanimeStoredLibraryEntry? fromJson(Object? raw) =>
+      _fromJson(raw, ownsItemMap: false);
+
+  static WitanimeStoredLibraryEntry? _fromJson(
+    Object? raw, {
+    required bool ownsItemMap,
+  }) {
     if (raw is! Map) return null;
     final itemRaw = raw['item'];
     if (itemRaw is! Map) return null;
-    final item = MultimediaItem.fromJson(Map<String, dynamic>.from(itemRaw));
+    final itemJson = ownsItemMap && itemRaw is Map<String, dynamic>
+        ? itemRaw
+        : Map<String, dynamic>.from(itemRaw);
+    final item = MultimediaItem.fromJson(itemJson);
     if (item.url.trim().isEmpty) return null;
     LibraryCategory? parseCat(Object? value) {
       final s = value?.toString().trim() ?? '';
@@ -777,9 +786,16 @@ class WitanimeLibraryService extends ChangeNotifier {
     try {
       final decoded = _entriesDecoder.convert(raw);
       if (decoded is! Map) return <String, WitanimeStoredLibraryEntry>{};
+      // Only the default decoder owns newly parsed, String-keyed JSON maps.
+      // The public parser and arbitrary injected/reviver decoders retain the
+      // defensive copy; the model still parses and detaches nested fields.
+      final ownsItemMap = identical(_entriesDecoder, const JsonDecoder());
       final result = <String, WitanimeStoredLibraryEntry>{};
       for (final entry in decoded.entries) {
-        final parsed = WitanimeStoredLibraryEntry.fromJson(entry.value);
+        final parsed = WitanimeStoredLibraryEntry._fromJson(
+          entry.value,
+          ownsItemMap: ownsItemMap,
+        );
         if (parsed != null) result[entry.key.toString()] = parsed;
       }
       return result;

@@ -502,23 +502,55 @@ class WitanimeProvider extends AnimeWitcherProvider {
       final String value => value.split(','),
       _ => main.querySelectorAll('a[href*="genre"]').map((e) => e.text),
     };
-    final status = switch (main
+    final explicitStatus = switch (main
         .querySelector('span[data-status]')
         ?.attributes['data-status']) {
       'completed' => ShowStatus.completed,
       'upcoming' => ShowStatus.upcoming,
       'ongoing' => ShowStatus.ongoing,
-      _ when _hasLabel(main, {'قادم', 'لم يعرض بعد'}) => ShowStatus.upcoming,
-      _ when _hasLabel(main, {'مكتمل', 'منتهي'}) => ShowStatus.completed,
-      _ => ShowStatus.ongoing,
+      _ => null,
     };
+    const detailKeys = <String>{
+      'المدة',
+      'السنة',
+      'التصنيف العمري',
+      'المصدر',
+      'الاستديو',
+      'الاستوديو',
+      'البلد',
+    };
+    var hasUpcomingLabel = false;
+    var hasCompletedLabel = false;
     final fields = <String, String>{};
     for (final label in main.querySelectorAll('p, dt, span')) {
       final key = _text(label);
-      if (key == null || label.children.isNotEmpty) continue;
+      // The fallback status previously scanned every span again (possibly
+      // twice). Include nested labels before the leaf-only metadata check.
+      if (explicitStatus == null && label.localName == 'span') {
+        if (key == 'قادم' || key == 'لم يعرض بعد') {
+          hasUpcomingLabel = true;
+        }
+        if (key == 'مكتمل' || key == 'منتهي') {
+          hasCompletedLabel = true;
+        }
+      }
+      // Only these metadata keys are consumed below. Unrelated episode
+      // labels must not read and retain every adjacent sibling's text.
+      if (key == null ||
+          !detailKeys.contains(key) ||
+          label.children.isNotEmpty ||
+          fields.containsKey(key)) {
+        continue;
+      }
       final value = _text(label.nextElementSibling);
-      if (value != null) fields.putIfAbsent(key, () => value);
+      if (value != null) fields[key] = value;
     }
+    final status = explicitStatus ??
+        (hasUpcomingLabel
+            ? ShowStatus.upcoming
+            : hasCompletedLabel
+                ? ShowStatus.completed
+                : ShowStatus.ongoing);
     final duration = RegExp(r'[0-9]+')
         .stringMatch(normalizeLocalizedDigits(fields['المدة'] ?? ''));
     return MultimediaItem(
@@ -913,9 +945,6 @@ class WitanimeProvider extends AnimeWitcherProvider {
         : '';
     return text.isEmpty ? null : text;
   }
-
-  static bool _hasLabel(Element root, Set<String> labels) =>
-      root.querySelectorAll('span').any((span) => labels.contains(_text(span)));
 
   static String? _extractDescription(Element main, Map<String, dynamic> json) {
     final first = main.querySelector('p.leading-relaxed');

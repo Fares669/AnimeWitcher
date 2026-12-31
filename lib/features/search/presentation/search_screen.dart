@@ -1597,9 +1597,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return SizedBox(
         height: 120,
         child: Center(
-          child: AppLoadingIndicator(
-            color: Theme.of(context).colorScheme.primary,
-            constraints: BoxConstraints.tight(const Size(28, 28)),
+          // The indeterminate ring changes every frame, but the modal's
+          // surface, shadow and dimmed catalogue do not.
+          child: RepaintBoundary(
+            child: AppLoadingIndicator(
+              color: Theme.of(context).colorScheme.primary,
+              constraints: BoxConstraints.tight(const Size(28, 28)),
+            ),
           ),
         ),
       );

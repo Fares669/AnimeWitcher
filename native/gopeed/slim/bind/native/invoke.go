@@ -103,18 +103,17 @@ type invokeExecutor struct {
 	accepting bool
 	nextID    uint64
 	pending   map[uint64]*invokeTask
+	// Allocated only when shutdown waits for the current pending wave.
+	// Protected by mu; nil means no waiter exists for that wave.
 	drained   chan struct{}
 	handler   func(invokeRequest) string
 }
 
 func newInvokeExecutor(handler func(invokeRequest) string) *invokeExecutor {
-	drained := make(chan struct{})
-	close(drained)
 	return &invokeExecutor{
 		handler:   handler,
 		accepting: true,
 		pending:   make(map[uint64]*invokeTask),
-		drained:   drained,
 	}
 }
 
@@ -123,9 +122,6 @@ func (e *invokeExecutor) submit(task *invokeTask) bool {
 	if e.closed || !e.accepting {
 		e.mu.Unlock()
 		return false
-	}
-	if len(e.pending) == 0 {
-		e.drained = make(chan struct{})
 	}
 	taskID := e.nextID
 	e.nextID++
@@ -155,8 +151,9 @@ func (e *invokeExecutor) run(task *invokeTask) {
 	_, stillPending := e.pending[task.id]
 	if stillPending {
 		delete(e.pending, task.id)
-		if len(e.pending) == 0 {
+		if len(e.pending) == 0 && e.drained != nil {
 			close(e.drained)
+			e.drained = nil
 		}
 	}
 	e.mu.Unlock()
@@ -181,6 +178,9 @@ func (e *invokeExecutor) pauseAndWait(timeout time.Duration) bool {
 		e.mu.Unlock()
 		return true
 	}
+	if timeout > 0 && e.drained == nil {
+		e.drained = make(chan struct{})
+	}
 	drained := e.drained
 	e.mu.Unlock()
 
@@ -200,8 +200,9 @@ func (e *invokeExecutor) pauseAndWait(timeout time.Duration) bool {
 		stale = append(stale, task)
 		delete(e.pending, id)
 	}
-	if len(stale) > 0 {
+	if len(stale) > 0 && e.drained != nil {
 		close(e.drained)
+		e.drained = nil
 	}
 	e.mu.Unlock()
 

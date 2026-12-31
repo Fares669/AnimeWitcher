@@ -117,6 +117,203 @@ class _Client extends Fake implements HttpClient {
 
 class _Socket extends Fake implements Socket {}
 
+class _VirtualProxyService extends LocalProxyService {
+  _VirtualProxyService() : super.forTesting((_) async => throw StateError('literal address expected'));
+  int urlCalls = 0;
+
+  @override
+  String getProxyUrl(
+    String targetUrl, {
+    Map<String, String>? headers,
+    ProxyOptions? options,
+    bool forceM3u8Extension = false,
+    bool stripIncomingCredentials = false,
+  }) {
+    urlCalls++;
+    return '${super.getProxyUrl(targetUrl, headers: headers, options: options, forceM3u8Extension: forceM3u8Extension, stripIncomingCredentials: stripIncomingCredentials)}&virtual=1';
+  }
+}
+
+typedef _C39PlaylistRow = ({
+  String input,
+  String? target,
+  bool sameOrigin,
+  bool media,
+  String prefix,
+  String suffix,
+});
+
+class _C39PlaylistCase {
+  _C39PlaylistCase({
+    required this.phase,
+    required int pairs,
+    required int tagPairs,
+    required bool mirrorCross,
+    this.strip = false,
+  }) {
+    safe = <String, String>{
+      'Range': 'bytes=0-',
+      'User-Agent': 'AW fixture agent $phase',
+      'Accept': 'application/vnd.apple.mpegurl',
+    };
+    headers = strip ? safe : <String, String>{
+      'Authorization': 'Bearer fixture-$phase',
+      'Cookie': 'session=fixture-$phase',
+      'X-Api-Key': 'fixture-key-$phase',
+      ...safe,
+    };
+    options = strip ? null : ProxyOptions(
+      mirrorHosts: [
+        '8.8.8.8',
+        if (mirrorCross) '1.1.1.1',
+      ],
+      keepCookies: ['session', 'fixture-$phase'],
+      referer: 'https://8.8.8.8/$phase/',
+    );
+    sameHeader64 = base64Url.encode(utf8.encode(jsonEncode(headers)));
+    crossHeader64 = base64Url.encode(utf8.encode(jsonEncode(safe)));
+    final opts = options;
+    option64 = opts == null ? null : base64Url.encode(utf8.encode(jsonEncode({
+      'mirrorHosts': opts.mirrorHosts,
+      'keepCookies': opts.keepCookies,
+      'referer': opts.referer,
+    })));
+
+    fixed('#EXTM3U\r');
+    fixed('#EXT-X-VERSION:3');
+    fixed('# fixture مرحبا\r');
+    const parentQuery = '?token=fixture&lang=ar';
+
+    // 600 pairs in the large case: the same-origin path includes both
+    // inherited and explicit queries; cross-origin includes mirror and
+    // non-mirror targets and same-host/different-port origin boundaries.
+    for (var i = 0; i < pairs; i++) {
+      fixed('#EXTINF:2, Arabic مرحبا $i\r');
+      final relative = 'segments/s-$i.ts';
+      final query = i.isEven ? '' : '?part=$i';
+      link(
+        '$relative$query',
+        'https://8.8.8.8/show/$relative${query.isEmpty ? parentQuery : query}',
+        sameOrigin: true,
+      );
+      fixed('#EXTINF:2, external $i');
+      if (i % 3 == 0) {
+          final cross = 'https://1.1.1.1/external-$i.ts';
+          link(cross, '$cross${mirrorCross ? parentQuery : ""}',
+            sameOrigin: false);
+      } else if (i % 3 == 1) {
+          final cross = 'https://9.9.9.9/external-$i.ts';
+          link(cross, cross, sameOrigin: false);
+      } else {
+          final cross = 'https://8.8.8.8:444/external-$i.ts';
+          link(cross, '$cross$parentQuery', sameOrigin: false);
+      }
+    }
+
+    for (var i = 0; i < tagPairs; i++) {
+      link(
+        'keys/key-$i.key',
+        'https://8.8.8.8/show/keys/key-$i.key$parentQuery',
+        sameOrigin: true,
+        tagPrefix: '#EXT-X-KEY:METHOD=AES-128,URI="',
+      );
+      final audio = 'https://1.1.1.1/rendition-$i.m3u8';
+      link(
+        audio,
+        '$audio${mirrorCross ? parentQuery : ""}',
+        sameOrigin: false,
+        tagPrefix: '#EXT-X-MEDIA:TYPE=AUDIO,URI="',
+      );
+    }
+    fixed('#EXT-X-ENDLIST\r');
+    fixed('');
+  }
+
+  final String phase;
+  final bool strip;
+  static const parent = 'https://8.8.8.8/show/master.m3u8?token=fixture&lang=ar';
+  late final Map<String, String> headers;
+  late final Map<String, String> safe;
+  late final ProxyOptions? options;
+  late final String sameHeader64;
+  late final String crossHeader64;
+  late final String? option64;
+  final rows = <_C39PlaylistRow>[];
+
+  void fixed(String line) => rows.add((
+    input: line,
+    target: null,
+    sameOrigin: false,
+    media: false,
+    prefix: '',
+    suffix: '',
+  ));
+
+  void link(
+    String input,
+    String target, {
+    required bool sameOrigin,
+    String? tagPrefix,
+  }) {
+    final prefix = tagPrefix ?? '';
+    final suffix = tagPrefix == null ? '' : '"';
+    rows.add((
+      input: '  $prefix$input$suffix \r',
+      target: target,
+      sameOrigin: sameOrigin,
+      media: tagPrefix == null,
+      prefix: prefix,
+      suffix: suffix,
+    ));
+  }
+
+  String get body => rows.map((row) => row.input).join('\n');
+  int get sameCount => rows.where((row) =>
+      row.target != null && row.sameOrigin).length;
+  int get crossCount => rows.where((row) =>
+      row.target != null && !row.sameOrigin).length;
+
+  String expectedLink(_C39PlaylistRow row, int port) {
+    final target = Uri.encodeComponent(row.target!);
+    final header = row.sameOrigin ? sameHeader64 : crossHeader64;
+    final opts = row.sameOrigin ? option64 : null;
+    return 'http://127.0.0.1:$port/proxy?url=$target&h=$header'
+        '${opts == null ? "" : "&o=$opts"}'
+        '${strip || !row.sameOrigin ? "&s=1" : ""}'
+        '${row.media ? "&_ext=.ts" : ""}';
+  }
+
+  String expected(int port) => [
+    for (final row in rows)
+      row.target == null
+          ? row.input
+          : '${row.prefix}${expectedLink(row, port)}${row.suffix}',
+  ].join('\n');
+
+  void checkLinks(String body, int port) {
+    final actual = body.split('\n');
+    expect(actual, hasLength(rows.length));
+    for (var i = 0; i < rows.length; i++) {
+      final row = rows[i];
+      if (row.target == null) continue;
+      final uri = Uri.parse(actual[i].substring(
+        row.prefix.length, actual[i].length - row.suffix.length,
+      ));
+      expect(uri.host, '127.0.0.1');
+      expect(uri.port, port);
+      final params = uri.queryParameters;
+      expect(params['url'], row.target);
+      expect(
+        jsonDecode(utf8.decode(base64Url.decode(params['h']!))),
+        row.sameOrigin ? headers : safe,
+      );
+      expect(params['o'], row.sameOrigin ? option64 : null);
+      expect(params['s'], strip || !row.sameOrigin ? '1' : null);
+      expect(params['_ext'], row.media ? '.ts' : null);
+    }
+  }
+}
+
 void main() {
   var service = LocalProxyService.instance;
   late HttpClient inbound;
@@ -179,6 +376,111 @@ void main() {
       );
     }, createHttpClient: (_) => upstream);
   }
+
+  test('C39 playlist metadata suffixes preserve exact wire and origin isolation', () async {
+    final cases = [
+      _C39PlaylistCase(
+        phase: 'large', pairs: 600, tagPairs: 10, mirrorCross: true,
+      ),
+      _C39PlaylistCase(
+        phase: 'changed', pairs: 2, tagPairs: 1, mirrorCross: false,
+      ),
+      _C39PlaylistCase(
+        phase: 'stripped', pairs: 2, tagPairs: 1,
+        mirrorCross: false, strip: true,
+      ),
+    ];
+    expect((cases.first.sameCount, cases.first.crossCount), (610, 610));
+    final sources = [
+      for (final fixture in cases)
+        _Response(
+          200,
+          type: 'application/vnd.apple.mpegurl',
+          body: fixture.body,
+        ),
+    ];
+    final clients = [for (final source in sources) _Client([source])];
+    var created = 0;
+    await HttpOverrides.runZoned(() async {
+      await service.startServer();
+      expect(service.port, greaterThan(0));
+      final fixedPort = service.port;
+      for (var i = 0; i < cases.length; i++) {
+        final fixture = cases[i];
+        final upstream = clients[i];
+        // C39_SUFFIX_MEASURE_BEGIN
+        final request = await inbound.getUrl(Uri.parse(service.getProxyUrl(
+          _C39PlaylistCase.parent,
+          headers: fixture.headers,
+          options: fixture.options,
+          stripIncomingCredentials: fixture.strip,
+        )));
+        final response = await request.close();
+        final wire = await utf8.decoder.bind(response).join();
+        await upstream.closeCompleted.future.timeout(const Duration(seconds: 5));
+        // C39_SUFFIX_MEASURE_END
+        expect(service.port, fixedPort);
+        expect(response.statusCode, 200);
+        expect(response.headers.contentType?.mimeType, 'application/vnd.apple.mpegurl');
+        expect(response.headers.value('access-control-allow-origin'),
+          'http://127.0.0.1:$fixedPort');
+        expect(sources[i].bodySubscriptions, 1);
+        expect(upstream.closed, isTrue);
+        expect(upstream.requests, hasLength(1));
+        expect(upstream.requests.single.uri.toString(), _C39PlaylistCase.parent);
+        // Exact whole-response bytes, not only decoded samples. The expected
+        // oracle never calls production getProxyUrl (would pollute work count).
+        expect(wire, fixture.expected(fixedPort));
+        fixture.checkLinks(wire, fixedPort);
+        final normalized = wire.replaceAll(
+          'http://127.0.0.1:$fixedPort/proxy?',
+          'http://127.0.0.1:PORT/proxy?',
+        );
+        // ignore: avoid_print
+        print('C39_PROXY_SUFFIX_WIRE ${fixture.phase} '
+          'links=${fixture.sameCount + fixture.crossCount} '
+          'sha=${sha256.convert(utf8.encode(normalized))}');
+      }
+    }, createHttpClient: (_) {
+      expect(created, lessThan(clients.length));
+      return clients[created++];
+    });
+    expect(created, cases.length);
+  });
+
+  test('C39 playlist rewrite preserves virtual URL builder behavior', () async {
+    final proxy = _VirtualProxyService();
+    final fixture = _C39PlaylistCase(
+      phase: 'virtual', pairs: 2, tagPairs: 1, mirrorCross: true,
+    );
+    final source = _Response(200, type: 'application/vnd.apple.mpegurl', body: fixture.body);
+    final upstream = _Client([source]);
+    try {
+      await HttpOverrides.runZoned(() async {
+        await proxy.startServer();
+        final parent = proxy.getProxyUrl(_C39PlaylistCase.parent,
+          headers: fixture.headers, options: fixture.options);
+        final response = await (await inbound.getUrl(Uri.parse(parent))).close();
+        expect(response.statusCode, 200);
+        final body = await utf8.decoder.bind(response).join();
+        await upstream.closeCompleted.future.timeout(const Duration(seconds: 5));
+        final expected = fixture.rows.map((row) {
+          if (row.target == null) return row.input;
+          final link = fixture.expectedLink(row, proxy.port);
+          final adjusted = row.media
+              ? link.replaceFirst('&_ext=.ts', '&virtual=1&_ext=.ts')
+              : '$link&virtual=1';
+          return '${row.prefix}$adjusted${row.suffix}';
+        }).join('\n');
+        expect(body, expected);
+        expect(proxy.urlCalls, 1 + fixture.sameCount + fixture.crossCount);
+        fixture.checkLinks(body, proxy.port);
+        expect(upstream.requests, hasLength(1));
+      }, createHttpClient: (_) => upstream);
+    } finally {
+      await proxy.shutdown();
+    }
+  });
 
   test('typed binary playlist body preserves bytes', () async {
     final payload = Uint8List(1024 * 1024);

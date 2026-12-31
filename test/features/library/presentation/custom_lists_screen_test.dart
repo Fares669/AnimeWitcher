@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -6,6 +9,7 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
@@ -25,6 +29,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 // Match the compatibility Material import used by the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -32,9 +38,17 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:octo_image/octo_image.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/test_fonts.dart';
+import '../../../support/custom_cover_cache_fixture.dart';
+
+part 'custom_list_cover_native_copy_cases.dart';
 
 const _capture = ValueKey<String>('custom-library-fixture');
 const _listName = 'عطلة الأسبوع';
@@ -211,10 +225,11 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   ThemeData? themeOverride,
   Future<void>? searchGate,
   VoidCallback? onMenu,
+  double dpr = 1,
 }) async {
   final memory = _Memory();
-  tester.view.physicalSize = size;
-  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size * dpr;
+  tester.view.devicePixelRatio = dpr;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     ProviderScope(
@@ -446,6 +461,7 @@ Future<void> _focusSelectionPoster(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  customListCoverNativeCopyCases();
   testWidgets('Desktop custom list keyboard selection — Shift+F10', (t) async {
     final fx = await _open(
       t,

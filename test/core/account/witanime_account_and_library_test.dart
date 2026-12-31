@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -58,6 +59,51 @@ class _LibraryMemoryStorage extends MemoryStorageService {
 
   @override
   bool isLibraryItemFavorite(String url) => _favorites.contains(url);
+}
+
+class _OwnedRowsStorage extends StorageService {
+  final reads = <String>[];
+  final writes = <(String, String?)>[];
+
+  @override
+  String? getString(String key) {
+    reads.add(key);
+    return super.getString(key);
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    await super.setString(key, value);
+    writes.add((key, value));
+  }
+}
+
+class _TrackingItemMap extends MapBase<String, dynamic> {
+  _TrackingItemMap(this.valuesMap);
+
+  final Map<String, dynamic> valuesMap;
+  int keyTraversals = 0;
+  bool rejectTraversal = false;
+  final failure = StateError('fixture item map traversal failed');
+
+  @override
+  Iterable<String> get keys {
+    keyTraversals++;
+    if (rejectTraversal) throw failure;
+    return valuesMap.keys;
+  }
+
+  @override
+  dynamic operator [](Object? key) => valuesMap[key];
+
+  @override
+  void operator []=(String key, dynamic value) => valuesMap[key] = value;
+
+  @override
+  void clear() => valuesMap.clear();
+
+  @override
+  dynamic remove(Object? key) => valuesMap.remove(key);
 }
 
 class _MemoryTokenStorage extends SecureTokenStorage {
@@ -175,6 +221,24 @@ class _FakeLibraryBackend implements WitanimeLibraryBackend {
     if (offline) throw const WitanimeTransientSyncException('offline');
     final existing = remote[workUrl];
     remote[workUrl] = (category: existing?.category, favorite: favorite);
+  }
+}
+
+class _OwnedRowsBackend extends _FakeLibraryBackend {
+  final categoryRequests = <(String, String, LibraryCategory?)>[];
+
+  @override
+  Future<void> setCategory({
+    required String sessionCookie,
+    required String workUrl,
+    required LibraryCategory? category,
+  }) {
+    categoryRequests.add((sessionCookie, workUrl, category));
+    return super.setCategory(
+      sessionCookie: sessionCookie,
+      workUrl: workUrl,
+      category: category,
+    );
   }
 }
 
@@ -302,6 +366,304 @@ void main() {
     expect(decodes, before + 2);
   });
 
+
+  test('reopened Witanime shelves and local writes retain exact owned row wire', () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-owned-rows-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    String scope(String owner) => base64Url.encode(utf8.encode(owner));
+    final aKey = 'witanime_lib_v1:${scope('acc-a')}';
+    final bKey = 'witanime_lib_v1:${scope('acc-b')}';
+    final pendingKey = 'witanime_pending_v1:${scope('acc-a')}';
+    String url(int i) => 'https://witanime.site/anime/owned-fixture-$i';
+    MultimediaItem item(int i, {String prefix = 'Fixture'}) => MultimediaItem(
+      title: '$prefix $i',
+      url: url(i),
+      posterUrl: 'https://example.invalid/poster/$i',
+      contentType: MultimediaContentType.anime,
+      provider: WitanimeProvider.id,
+      status: ShowStatus.completed,
+      score: 7.25,
+      tags: ['sample', 'action'],
+      headers: {'fixture': 'source'},
+      syncData: {'fixture-id': '$i'},
+      episodes: [Episode(name: 'Episode 1', url: 'ep://$i', episode: 1,
+        headers: {'fixture-episode': 'source'})],
+      related: [MultimediaItem(title: 'Related $i', url: '${url(i)}-related',
+        posterUrl: '', headers: {'fixture-related': 'source'})],
+    );
+    const rows = 600;
+    const sweeps = 3;
+    const categories = LibraryCategory.witanimeValues;
+    final seeded = <String, Object?>{
+      for (var i = 0; i < rows; i++)
+        url(i): WitanimeStoredLibraryEntry(
+          item: item(i),
+          category: LibraryCategory.witanimePrimaryValues[i % 3],
+          confirmedCategory: LibraryCategory.witanimePrimaryValues[i % 3],
+          favorite: i % 4 == 0,
+          confirmedFavorite: i % 4 == 0,
+          updatedAtMillis: i,
+        ).toJson(),
+      'ignored-non-item': const {'item': 7},
+      'ignored-non-map': 'old scalar',
+    };
+    final original = jsonEncode(seeded);
+    final other = jsonEncode({url(0): WitanimeStoredLibraryEntry(
+      item: item(0, prefix: 'Other'), category: LibraryCategory.watching,
+    ).toJson()});
+    const boxName = 'witanime_owned_rows_fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    await box.putAll({aKey: original, bKey: other, pendingKey: '[]'});
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _OwnedRowsStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _OwnedRowsBackend();
+    final now = DateTime.utc(2030, 1, 1).millisecondsSinceEpoch;
+    final library = WitanimeLibraryService(storage: storage, accountService: account,
+      backend: backend, now: () => DateTime.fromMillisecondsSinceEpoch(now));
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    storage.reads.clear();
+    storage.writes.clear();
+    var notifications = 0;
+    library.addListener(() => notifications++);
+
+    // The public parser retains the original defensive copy and is also
+    // an independent reference for skip behavior, normalization and order.
+    final expected = <String, WitanimeStoredLibraryEntry>{};
+    var fieldsPerPass = 0;
+    for (final entry in (jsonDecode(original) as Map<String, dynamic>).entries) {
+      final parsed = WitanimeStoredLibraryEntry.fromJson(entry.value);
+      if (parsed == null) continue;
+      expected[entry.key] = parsed;
+      final raw = entry.value as Map<String, dynamic>;
+      fieldsPerPass += (raw['item'] as Map<String, dynamic>).length;
+    }
+    expect(expected.length, rows);
+    expect(fieldsPerPass, greaterThan(rows * 20));
+    String wireExpected() => jsonEncode({for (final entry in expected.entries)
+      entry.key: entry.value.toJson(),});
+    String shelfWire(LibraryCategory category) {
+      final matching = expected.values.where((entry) => category == LibraryCategory.favorite
+          ? entry.favorite : entry.category == category).toList()
+        ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+      return jsonEncode([for (final entry in matching) entry.item.toJson()]);
+    }
+    final expectedShelves = {for (final category in categories) category: shelfWire(category)};
+    final shelfWires = <String>[];
+
+    // WITANIME_OWNED_ROWS_READ_TRACE_BEGIN
+    for (var round = 0; round < sweeps; round++) {
+      for (final category in categories) {
+        final actual = library.itemsForCategory(category);
+        final wire = jsonEncode([for (final card in actual) card.toJson()]);
+        expect(wire, expectedShelves[category]);
+        shelfWires.add(wire);
+      }
+    }
+    // WITANIME_OWNED_ROWS_READ_TRACE_END
+
+    expect(storage.reads, List<String>.filled(sweeps * categories.length, aKey));
+    expect(storage.writes, isEmpty);
+    expect(box.get(aKey), original);
+    expect(box.get(bKey), other);
+    expect(notifications, 0);
+
+    storage.reads.clear();
+    storage.writes.clear();
+    final key = url(0);
+    final target = expected[key]!.item;
+    final expectedWrites = <(String, String?)>[];
+    final callbacks = <String>[];
+    final expectedCallbacks = <String>[];
+    void recordCallback() => callbacks.add(box.get(aKey) as String);
+    void expectLocalWrite({bool callback = false}) {
+      final next = wireExpected();
+      expectedWrites.add((aKey, next));
+      if (callback) expectedCallbacks.add(next);
+    }
+
+    expected[key] = expected[key]!.copyWith(category: LibraryCategory.completed,
+      updatedAtMillis: now);
+    expectLocalWrite(callback: true);
+    expected[key] = expected[key]!.copyWith(confirmedCategory: LibraryCategory.completed);
+    expectLocalWrite();
+    expectedWrites.add((pendingKey, '[]'));
+    final successWire = wireExpected();
+    expected[key] = expected[key]!.copyWith(category: LibraryCategory.planToWatch,
+      updatedAtMillis: now);
+    expectLocalWrite(callback: true);
+    expected[key] = expected[key]!.copyWith(category: LibraryCategory.completed,
+      confirmedCategory: LibraryCategory.completed);
+    expectLocalWrite(callback: true);
+    expectedWrites.add((pendingKey, '[]'));
+    final rollbackWire = wireExpected();
+    expect(rollbackWire, successWire);
+
+    // WITANIME_OWNED_ROWS_MUTATION_TRACE_BEGIN
+    await library.setCategory(target, LibraryCategory.completed, onLocalChanged: recordCallback);
+    expect(box.get(aKey), successWire);
+    backend.permanentErrorCode = 422;
+    await expectLater(library.setCategory(target, LibraryCategory.planToWatch,
+      onLocalChanged: recordCallback), throwsA(isA<WitanimePermanentRejectionException>()));
+    // WITANIME_OWNED_ROWS_MUTATION_TRACE_END
+
+    expect(storage.reads, [aKey, aKey, pendingKey, aKey, aKey, pendingKey]);
+    expect(storage.writes, expectedWrites);
+    expect(callbacks, expectedCallbacks);
+    expect(notifications, 4);
+    expect(backend.categoryRequests, [
+      ('cookie-a', key, LibraryCategory.completed),
+      ('cookie-a', key, LibraryCategory.planToWatch),
+    ]);
+    expect(box.get(aKey), rollbackWire);
+    expect(box.get(bKey), other);
+    expect(box.get(pendingKey), '[]');
+    final writesWire = jsonEncode([for (final write in storage.writes) [write.$1, write.$2]]);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(aKey), rollbackWire);
+    expect(box.get(bKey), other);
+    expect(box.get(pendingKey), '[]');
+    String digest(String value) => sha256.convert(utf8.encode(value)).toString();
+    debugPrint('WITANIME_OWNED_ROWS_WIRE rows=$rows reads=${sweeps * categories.length} '
+        'mutationReads=4 writes=${expectedWrites.length} fieldsPerPass=$fieldsPerPass '
+        'shelvesSha=${digest(jsonEncode(shelfWires))} writesSha=${digest(writesWire)} '
+        'reopenedSha=${digest(rollbackWire)} otherSha=${digest(other)}');
+
+    // Held models from fresh JSON reads never alias another returned model,
+    // even inside nested mutable fields, or modify the persisted document.
+    final held = library.itemsForCategory(LibraryCategory.completed).singleWhere((card) => card.url == key);
+    held.headers!['fixture'] = 'caller edit';
+    held.tags!.clear();
+    held.syncData!['fixture-id'] = 'caller edit';
+    held.episodes!.single.headers!['fixture-episode'] = 'caller edit';
+    held.related!.single.headers!['fixture-related'] = 'caller edit';
+    final fresh = library.itemsForCategory(LibraryCategory.completed).singleWhere((card) => card.url == key);
+    expect(fresh.headers, {'fixture': 'source'});
+    expect(fresh.tags, ['sample', 'action']);
+    expect(fresh.syncData, {'fixture-id': '0'});
+    expect(fresh.episodes!.single.headers, {'fixture-episode': 'source'});
+    expect(fresh.related!.single.headers, {'fixture-related': 'source'});
+    expect(box.get(aKey), rollbackWire);
+
+    final direct = jsonDecode(rollbackWire) as Map<String, dynamic>;
+    final directItem = (direct[key] as Map<String, dynamic>)['item'] as Map<String, dynamic>;
+    directItem['title'] = 'Direct edit';
+    final directWire = jsonEncode(direct);
+    await box.put(aKey, directWire);
+    expect(library.itemsForCategory(LibraryCategory.completed).singleWhere((card) => card.url == key).title,
+      'Direct edit');
+    expect(held.title, 'Fixture 0');
+
+    await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+    expect(library.itemsForCategory(LibraryCategory.watching).single.title, 'Other 0');
+    expect(library.itemsForCategory(LibraryCategory.completed), isEmpty);
+    await account.signOut(notifyRemote: false);
+    storage.reads.clear();
+    expect(library.itemsForCategory(LibraryCategory.watching), isEmpty);
+    expect(storage.reads, isEmpty);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    expect(library.itemsForCategory(LibraryCategory.completed).singleWhere((card) => card.url == key).title,
+      'Direct edit');
+    expect(box.get(aKey), directWire);
+    expect(box.get(bKey), other);
+  });
+
+  test('Witanime public and injected maps retain defensive copies and malformed-row behavior', () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-owned-errors-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    final box = await Hive.openBox<dynamic>('witanime_owned_errors_fixture');
+    final storage = _OwnedRowsStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A');
+    final account = WitanimeAccountService(tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend);
+    final backend = _FakeLibraryBackend();
+    final library = WitanimeLibraryService(storage: storage, accountService: account, backend: backend);
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    final key = 'witanime_lib_v1:${base64Url.encode(utf8.encode('acc-a'))}';
+    const url = 'https://witanime.site/anime/owned-error';
+    final itemRaw = <String, dynamic>{'title': 'One', 'url': url, 'posterUrl': '',
+      'headers': <String, String>{'fixture': 'source'}};
+    final valid = <String, dynamic>{'item': itemRaw, 'category': 'watching',
+      'updatedAtMillis': 1.5};
+    final standard = jsonEncode({url: valid, 'ignored': {'item': 7},
+      'blank-url': {'item': {'title': 'Blank', 'url': ' ', 'posterUrl': ''}}});
+    await box.put(key, standard);
+    expect(library.itemsForCategory(LibraryCategory.watching).single.title, 'One');
+    expect(WitanimeStoredLibraryEntry.fromJson(valid)!.updatedAtMillis, 1);
+
+    for (final invalid in <Map<String, dynamic>>[
+      {'item': itemRaw, 'updatedAtMillis': 'not numeric'},
+      {'item': {...itemRaw, 'title': 123}},
+      {'item': {...itemRaw, 'headers': {'fixture': 123}}},
+    ]) {
+      final bad = jsonEncode({url: valid, 'bad': invalid});
+      await box.put(key, bad);
+      expect(library.itemsForCategory(LibraryCategory.watching), isEmpty,
+        reason: 'A throwing row still invalidates the entire decode.');
+      expect(box.get(key), bad);
+      expect(() => WitanimeStoredLibraryEntry.fromJson(invalid), throwsA(isA<TypeError>()));
+    }
+    await box.put(key, '{malformed-json');
+    expect(library.itemsForCategory(LibraryCategory.watching), isEmpty);
+    await box.put(key, standard);
+    expect(library.itemsForCategory(LibraryCategory.watching).single.title, 'One');
+
+    final publicMap = _TrackingItemMap(Map<String, dynamic>.of(itemRaw));
+    final publicEntry = WitanimeStoredLibraryEntry.fromJson({...valid, 'item': publicMap})!;
+    expect(publicMap.keyTraversals, greaterThan(0));
+    (itemRaw['headers'] as Map<String, String>)['fixture'] = 'source edit';
+    expect(publicEntry.item.headers, {'fixture': 'source'});
+    publicMap.rejectTraversal = true;
+    expect(() => WitanimeStoredLibraryEntry.fromJson({...valid, 'item': publicMap}),
+      throwsA(same(publicMap.failure)));
+    expect(() => WitanimeStoredLibraryEntry.fromJson({'item': {1: 'invalid', ...itemRaw}}),
+      throwsA(isA<TypeError>()));
+
+    var rejectTraversal = false;
+    final injectedMaps = <_TrackingItemMap>[];
+    final injected = WitanimeLibraryService(storage: storage, accountService: account,
+      backend: backend, entriesDecoder: JsonDecoder((key, value) {
+        if (key == 'item' && value is Map<String, dynamic>) {
+          final map = _TrackingItemMap(value)..rejectTraversal = rejectTraversal;
+          injectedMaps.add(map);
+          return map;
+        }
+        return value;
+      }));
+    addTearDown(injected.dispose);
+    final injectedCard = injected.itemsForCategory(LibraryCategory.watching).single;
+    expect(injectedCard.title, 'One');
+    expect(injectedMaps.first.keyTraversals, greaterThan(0));
+    (injectedMaps.first.valuesMap['headers'] as Map<String, dynamic>)['fixture'] = 'reviver edit';
+    expect(injectedCard.headers, {'fixture': 'source'});
+    rejectTraversal = true;
+    expect(injected.itemsForCategory(LibraryCategory.watching), isEmpty);
+    expect(injectedMaps.lastWhere((map) => map.valuesMap['url'] == url).keyTraversals, greaterThan(0));
+    rejectTraversal = false;
+    expect(injected.itemsForCategory(LibraryCategory.watching).single.headers, {'fixture': 'source'});
+    expect(box.get(key), standard);
+    expect(storage.writes, isEmpty);
+  });
 
   test('Witanime refresh merges a large reopened pending journal with exact '
       'membership, order and persisted results', () async {

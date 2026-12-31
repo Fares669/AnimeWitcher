@@ -281,10 +281,31 @@ class LocalProxyService {
     bool forceM3u8Extension = false,
     bool stripIncomingCredentials = false,
   }) {
+    final prefix = _proxyUrlPrefix(targetUrl);
+    var url = _appendProxyMetadata(
+      prefix,
+      headers,
+      options,
+      stripIncomingCredentials,
+    );
+    if (forceM3u8Extension) {
+      url += "&extension=.m3u8";
+    }
+    return url;
+  }
+
+  String _proxyUrlPrefix(String targetUrl) {
     if (_server == null) startServer();
     final encoded = Uri.encodeComponent(targetUrl);
-    String url = "http://127.0.0.1:$_serverPort/proxy?url=$encoded";
+    return "http://127.0.0.1:$_serverPort/proxy?url=$encoded";
+  }
 
+  String _appendProxyMetadata(
+    String url,
+    Map<String, String>? headers,
+    ProxyOptions? options,
+    bool stripIncomingCredentials,
+  ) {
     if (headers != null && headers.isNotEmpty) {
       final headerJson = jsonEncode(headers);
       final headerB64 = base64Url.encode(utf8.encode(headerJson));
@@ -304,11 +325,6 @@ class LocalProxyService {
     if (stripIncomingCredentials) {
       url += "&s=1";
     }
-
-    if (forceM3u8Extension) {
-      url += "&extension=.m3u8";
-    }
-
     return url;
   }
 
@@ -961,6 +977,51 @@ class LocalProxyService {
     // _debugPrint("[PROXY] Rewriting M3U8 content (${content.length} chars)");
     final baseUrl = Uri.parse(originalUrl);
 
+    // URL metadata is identical within each origin class of this one
+    // synchronous rewrite. Keep the credential-bearing and stripped suffixes
+    // separate, lazy and strictly local to this response.
+    String? sameMetadata;
+    String? crossMetadata;
+    String metadataFor(bool sameOrigin) {
+      if (sameOrigin) {
+        return sameMetadata ??= _appendProxyMetadata(
+          '',
+          stickyHeaders,
+          options,
+          stripIncomingCredentials,
+        );
+      }
+      return crossMetadata ??= _appendProxyMetadata(
+        '',
+        Map.fromEntries(
+          stickyHeaders.entries.where(
+            (entry) => _crossOriginHeaders.contains(entry.key.toLowerCase()),
+          ),
+        ),
+        null,
+        true,
+      );
+    }
+
+    // Respect the original virtual URL builder on testing subclasses.
+    final String Function(String, bool) proxyFor =
+        identical(this, _instance)
+        ? (target, sameOrigin) =>
+            '${_proxyUrlPrefix(target)}${metadataFor(sameOrigin)}'
+        : (target, sameOrigin) => getProxyUrl(
+            target,
+            headers: sameOrigin
+                ? stickyHeaders
+                : Map.fromEntries(
+                    stickyHeaders.entries.where(
+                      (entry) =>
+                          _crossOriginHeaders.contains(entry.key.toLowerCase()),
+                    ),
+                  ),
+            options: sameOrigin ? options : null,
+            stripIncomingCredentials: stripIncomingCredentials || !sameOrigin,
+          );
+
     final rewritten = content
         .split('\n')
         .map((line) {
@@ -976,9 +1037,8 @@ class LocalProxyService {
                 final r = _rewriteUrl(
                   uri,
                   baseUrl,
-                  stickyHeaders,
                   options,
-                  stripIncomingCredentials: stripIncomingCredentials,
+                  proxyFor,
                 );
                 // _debugPrint("[PROXY] Rewrote Tag URI: $uri");
                 return 'URI="$r"';
@@ -991,10 +1051,9 @@ class LocalProxyService {
           final r = _rewriteUrl(
             trimmed,
             baseUrl,
-            stickyHeaders,
             options,
+            proxyFor,
             isSegment: true,
-            stripIncomingCredentials: stripIncomingCredentials,
           );
           // _debugPrint("[PROXY] Rewrote Segment: $trimmed");
           return r;
@@ -1053,10 +1112,9 @@ class LocalProxyService {
   String _rewriteUrl(
     String uri,
     Uri baseUrl,
-    Map<String, String> stickyHeaders,
-    ProxyOptions? options, {
+    ProxyOptions? options,
+    String Function(String, bool) proxyFor, {
     bool isSegment = false,
-    bool stripIncomingCredentials = false,
   }) {
     try {
       Uri resolved = baseUrl.resolve(uri);
@@ -1076,19 +1134,7 @@ class LocalProxyService {
         resolved = resolved.replace(query: baseUrl.query);
       }
       final sameOrigin = _sameOrigin(baseUrl, resolved);
-      final proxyUrl = getProxyUrl(
-        resolved.toString(),
-        headers: sameOrigin
-            ? stickyHeaders
-            : Map.fromEntries(
-                stickyHeaders.entries.where(
-                  (entry) =>
-                      _crossOriginHeaders.contains(entry.key.toLowerCase()),
-                ),
-              ),
-        options: sameOrigin ? options : null,
-        stripIncomingCredentials: stripIncomingCredentials || !sameOrigin,
-      );
+      final proxyUrl = proxyFor(resolved.toString(), sameOrigin);
       // FFmpeg's HLS demuxer calls av_match_ext(url, allowed_extensions) on
       // segment URLs. It uses strrchr(url, '.') to extract the extension, so
       // the LAST dot in the full proxy URL string determines what extension
