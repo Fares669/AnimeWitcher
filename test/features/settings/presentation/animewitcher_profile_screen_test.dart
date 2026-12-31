@@ -791,6 +791,7 @@ void main() {
       // C61_LISTENER_SCOPE_BEGIN main
       final service = _FixtureProfiles(MemoryStorageService())..shared = true;
       final held = Completer<AnimeWitcherPublicFavoritesPage>();
+      final refreshing = Completer<AnimeWitcherPublicFavoritesPage>();
       final requests = <List<String?>>[];
       var firstReads = 0;
 
@@ -823,10 +824,10 @@ void main() {
         requests.add([id, cursor?.id]);
         switch (cursor?.id) {
           case null:
-            return switch (++firstReads) {
+            if (++firstReads == 3) return refreshing.future;
+            return switch (firstReads) {
               1 => page('Preview', 1, null),
               2 => page('Favorite', 60, 'c60'),
-              3 => page('Refreshed', 40, 'failed-next'),
               4 => page('Retried', 42, 'denied-next'),
               _ => throw StateError('Unexpected first page'),
             };
@@ -1017,7 +1018,21 @@ void main() {
       // subscriber and reopens its paging gate from a fresh cursor.
       final refresh = within(find.byType(RefreshIndicator));
       expect(refresh, findsOneWidget);
+      final refreshController = state().scrollController!;
       unawaited(tester.state<RefreshIndicatorState>(refresh).show(atTop: true));
+      // Model an asynchronous reset: let the old grid detach and queued
+      // metrics callbacks drain while the actual request is still held.
+      for (var i = 0; i < 20 && requests.length < 7; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await frames();
+      expect(requests, hasLength(7));
+      expect(requests.last, [_visitor, null]);
+      expect(state().itemCount, 0);
+      expect(state().isLoading, isTrue);
+      expect(within(find.byType(AnimeCatalogShimmer)), findsOneWidget);
+      expect(refreshController.hasClients, isFalse);
+      refreshing.complete(page('Refreshed', 40, 'failed-next'));
       await tester.pumpAndSettle();
       expect(state().itemCount, 40);
       expect(requests.last, [_visitor, null]);
