@@ -820,8 +820,10 @@ void main() {
       );
 
       service.favoritesOverride = (id, cursor) async {
-        expect(id, _visitor);
+        // Record every service entry, including failures. Widget-test
+        // guarded assertions are not safe inside deferred UI callbacks.
         requests.add([id, cursor?.id]);
+        if (id != _visitor) throw StateError('Unexpected profile ID');
         switch (cursor?.id) {
           case null:
             if (++firstReads == 3) return refreshing.future;
@@ -1014,25 +1016,26 @@ void main() {
       expect(card('Favorite 1').hitTestable(), findsOneWidget);
       await capture('exhausted-top');
 
-      // The explicit real refresh remains independent of the parked
-      // subscriber and reopens its paging gate from a fresh cursor.
+      // Invoke the mounted indicator's public refresh handler directly:
+      // explicit demand must rearm paging independently of the parked
+      // subscriber. The shared mouse-pull gesture has its own widget test.
       final refresh = within(find.byType(RefreshIndicator));
       expect(refresh, findsOneWidget);
       final refreshController = state().scrollController!;
-      unawaited(tester.state<RefreshIndicatorState>(refresh).show(atTop: true));
+      final refreshCompletion = tester.widget<RefreshIndicator>(refresh)
+          .onRefresh();
+      expect(requests, hasLength(7), reason: 'Refresh requests: $requests');
+      expect(requests.last, [_visitor, null]);
       // Model an asynchronous reset: let the old grid detach and queued
       // metrics callbacks drain while the actual request is still held.
-      for (var i = 0; i < 20 && requests.length < 7; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-      }
       await frames();
       expect(requests, hasLength(7));
-      expect(requests.last, [_visitor, null]);
       expect(state().itemCount, 0);
-      expect(state().isLoading, isTrue);
+      expect(state().isLoading, isTrue, reason: 'Error: ${state().errorMessage}');
       expect(within(find.byType(AnimeCatalogShimmer)), findsOneWidget);
       expect(refreshController.hasClients, isFalse);
       refreshing.complete(page('Refreshed', 40, 'failed-next'));
+      await refreshCompletion;
       await tester.pumpAndSettle();
       expect(state().itemCount, 40);
       expect(requests.last, [_visitor, null]);
