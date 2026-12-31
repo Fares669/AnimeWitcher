@@ -13,6 +13,7 @@ import 'package:animewitcher/features/notifications/presentation/animewitcher_no
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
