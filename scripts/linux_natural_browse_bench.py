@@ -12,6 +12,7 @@ import threading
 import time
 import unicodedata
 import psutil
+from PIL import Image
 
 def command(*args, check=True, timeout=15):
     return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -52,19 +53,66 @@ def choose_text(path, options):
             return text
     return None
 
-def wait_window(proc):
-    for _ in range(60):
+def pixels(path):
+    im=Image.open(path).convert("RGB")
+    return im.getextrema(), len(im.resize((96,60)).getcolors(5760) or [])
+
+def wait_window(proc, directory):
+    last=''
+    deadline=time.monotonic()+120
+    attempt=0
+    while time.monotonic()<deadline:
         if proc.poll() is not None:
             raise RuntimeError("app exited before window")
-        out=command("xdotool","search","--onlyvisible","--pid",str(proc.pid),check=False)
-        if out:
-            wid=out.splitlines()[-1]
-            command("xdotool","windowactivate","--sync",wid,check=False)
+        mapped=command("wmctrl","-lpG",check=False)
+        for line in mapped.splitlines():
+            fields=line.split(None,8)
+            if len(fields)<9:continue
+            try:
+                if int(fields[2])!=proc.pid or fields[8]!="AnimeWitcher" or int(fields[5])<700 or int(fields[6])<500:continue
+            except ValueError:
+                continue
+            wid=fields[0]
+            info=command("xwininfo","-id",wid,check=False)
+            if "IsViewable" not in info:continue
+            command("wmctrl","-ia",wid,check=False)
             command("wmctrl","-ir",wid,"-b","add,maximized_vert,maximized_horz",check=False)
-            time.sleep(2)
-            return wid
-        time.sleep(1)
-    raise RuntimeError("no visible app window")
+            time.sleep(3)
+            active=command("xprop","-root","_NET_ACTIVE_WINDOW",check=False)
+            path=snapshot(directory/"window-check.png")
+            colors,count=pixels(path)
+            last=str((colors,count,active))
+            target=directory/"window-target.png"
+            command("import","-window",wid,str(target),check=False,timeout=30)
+            if count>15 and target.exists() and pixels(target)[1]>15:
+                print("LINUX_AB_WINDOW "+json.dumps({"pid":proc.pid,"window":wid,"dimensions":fields[5:7],"color_samples":count,"active":active}),flush=True)
+                return wid
+            if target.exists() and pixels(target)[1]>15:
+                print("LINUX_AB_WINDOW_TARGET_ONLY "+json.dumps({"window":wid,"pixels":pixels(target)[1]}),flush=True)
+            if attempt%5==0:
+                with open(directory/"xwd-root.xwd","wb") as out:
+                    subprocess.run(["xwd","-root","-silent"],stdout=out,stderr=subprocess.DEVNULL,check=False,timeout=10)
+                command("convert",str(directory/"xwd-root.xwd"),str(directory/"xwd-root.png"),check=False,timeout=10)
+                (directory/"xwd-root.xwd").unlink(missing_ok=True)
+            break
+        if attempt%5==0:
+            print("LINUX_AB_WAIT "+json.dumps({"attempt":attempt,"wmctrl":mapped,"last_pixels":last}),flush=True)
+        attempt+=1
+        time.sleep(2)
+    print("LINUX_AB_XTREE "+command("xwininfo","-root","-tree",check=False)[:1600],flush=True)
+    raise RuntimeError("no actual nonblack AnimeWitcher window frames")
+
+def safe_native_diagnostics(path):
+    # Guest-only app, but avoid publishing raw logs or URLs/secrets.
+    allow=re.compile(r"(flutter|impeller|vulkan|egl|glx|gdk|gtk|opengl|window|render|fatal|segmentation|unhandled exception)",re.I)
+    lines=[]
+    for line in path.read_text(errors="replace").splitlines():
+        if not allow.search(line):continue
+        line=re.sub(r'https?://\S+', '[url redacted]', line)
+        line=re.sub(r'(?i)(bearer|token|api[_ -]?key|secret|password)[:= ]+\S+',r'\1=[redacted]',line)
+        line=re.sub(r'[A-Za-z0-9_-]{28,}', '[redacted]', line)
+        lines.append(line[:240])
+    print("LINUX_AB_NATIVE_DIAGNOSTICS "+json.dumps({"matching_lines":len(lines),"tail":lines[-20:]},ensure_ascii=False),flush=True)
 
 def process_stats(proc):
     try:
@@ -124,8 +172,8 @@ def launch(exe,profile,log):
     env=os.environ.copy()
     env.update(HOME=str(profile),XDG_CONFIG_HOME=str(profile/"config"),
                XDG_DATA_HOME=str(profile/"data"),XDG_CACHE_HOME=str(profile/"cache"),
-               XDG_STATE_HOME=str(profile/"state"),LIBGL_ALWAYS_SOFTWARE="1")
-    for directory in ('config','data','cache','state'):(profile/directory).mkdir(exist_ok=True)
+               XDG_STATE_HOME=str(profile/"state"),XDG_RUNTIME_DIR=str(profile/"runtime"),LIBGL_ALWAYS_SOFTWARE="1",GDK_BACKEND="x11",GDK_SCALE="1",GDK_DPI_SCALE="1",NO_AT_BRIDGE="1")
+    for directory in ('config','data','cache','state','runtime'):(profile/directory).mkdir(mode=0o700,exist_ok=True)
     return subprocess.Popen([str(exe)],cwd=str(exe.parent),env=env,stdout=log,stderr=subprocess.STDOUT)
 
 def run(exe,label,profile,output,initialize,passnum):
@@ -136,7 +184,7 @@ def run(exe,label,profile,output,initialize,passnum):
     with open(logpath,'wb') as log:
         proc=launch(exe,profile,log)
         try:
-            wid=wait_window(proc)
+            wid=wait_window(proc,directory)
             time.sleep(8)
             if initialize:
                 for n in range(7):
@@ -204,6 +252,8 @@ def run(exe,label,profile,output,initialize,passnum):
             except subprocess.TimeoutExpired:
                 proc.kill();proc.wait()
             time.sleep(2)
+            log.flush()
+            safe_native_diagnostics(logpath)
             (directory/"metrics.json").write_text(json.dumps(info,ensure_ascii=False,indent=2))
 
 if __name__=='__main__':
@@ -213,9 +263,19 @@ if __name__=='__main__':
     parser.add_argument('--output',type=pathlib.Path,required=True)
     args=parser.parse_args()
     output=args.output.resolve(); output.mkdir(parents=True,exist_ok=True)
+    command("xsetroot","-solid","#1a4bd3")
+    time.sleep(1)
+    canary=snapshot(output/"display-canary.png")
+    extrema=Image.open(canary).convert("RGB").getextrema()
+    print("LINUX_AB_DISPLAY_CANARY "+json.dumps({"extrema":extrema}),flush=True)
+    if extrema==((0,0),(0,0),(0,0)):
+        raise RuntimeError("virtual display screenshot canary was black")
+    command("xsetroot","-solid","#000000")
     executables={'release':args.release.resolve(),'candidate':args.candidate.resolve()}
     results=[]
     for label,passnum in [('release',1),('candidate',1),('candidate',2),('release',2)]:
         results.append(run(executables[label],label,output.parent/f"profile-{label}",output,passnum==1,passnum))
+        if len(results)==2 and all(r['status']!='browsed' for r in results):
+            break
     (output/"summary.json").write_text(json.dumps(results,ensure_ascii=False,indent=2))
     print("LINUX_AB_SUMMARY "+json.dumps(results,ensure_ascii=False),flush=True)
