@@ -34,7 +34,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/linux-release"
           curl --fail --location --retry 3 --max-time 120 -o "$RUNNER_TEMP/release.tar.gz" https://github.com/Fares669/AnimeWitcher/releases/download/v1.7.0/animewitcher-linux-x64-v1.7.0.tar.gz
-          echo 'e22dfe6fc105e2f2b2a792a5d1e5638441e768d8924aecabcd2950a0a1316e39  ' "$RUNNER_TEMP/release.tar.gz" | sha256sum -c
+          printf '%s  %s\n' e22dfe6fc105e2f2b2a792a5d1e5638441e768d8924aecabcd2950a0a1316e39 "$RUNNER_TEMP/release.tar.gz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/release.tar.gz" -C "$RUNNER_TEMP/linux-release"
       - name: Build current exact app in release mode, no publication
         env:
