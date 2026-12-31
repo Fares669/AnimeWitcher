@@ -1,0 +1,74 @@
+name: Linux natural browsing comparison
+on:
+  push:
+    branches: [bench/linux-natural-ab]
+permissions:
+  contents: read
+concurrency:
+  group: linux-natural-ab
+  cancel-in-progress: true
+jobs:
+  browse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Install same Linux runtime and GUI test tools
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev xvfb xauth xdotool wmctrl openbox dbus-x11 imagemagick tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng python3-psutil mesa-utils
+          uname -a
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name)'
+      - name: Download and verify exact public v1.7.0 Linux release
+        run: |
+          mkdir -p "$RUNNER_TEMP/linux-release"
+          curl --fail --location --retry 3 --max-time 120 -o "$RUNNER_TEMP/release.tar.gz" https://github.com/Fares669/AnimeWitcher/releases/download/v1.7.0/animewitcher-linux-x64-v1.7.0.tar.gz
+          echo 'e22dfe6fc105e2f2b2a792a5d1e5638441e768d8924aecabcd2950a0a1316e39  ' "$RUNNER_TEMP/release.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/release.tar.gz" -C "$RUNNER_TEMP/linux-release"
+      - name: Build current exact app in release mode, no publication
+        env:
+          MAL_CLIENT_ID: ${{ secrets.MAL_CLIENT_ID }}
+          MAL_CLIENT_SECRET: ${{ secrets.MAL_CLIENT_SECRET }}
+          ANILIST_CLIENT_ID: ${{ secrets.ANILIST_CLIENT_ID }}
+          ANIMEWITCHER_FIREBASE_PROJECT_ID: ${{ secrets.ANIMEWITCHER_FIREBASE_PROJECT_ID }}
+          ANIMEWITCHER_FIREBASE_API_KEY: ${{ secrets.ANIMEWITCHER_FIREBASE_API_KEY }}
+        run: |
+          bash scripts/build_libgopeed.sh linux-amd64
+          flutter config --enable-linux-desktop
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+          python3 scripts/write_dart_defines.py
+          flutter build linux --release --dart-define-from-file=dart-defines.json
+          rm -f dart-defines.json
+      - name: Browse actual app windows with the same virtual Linux screen
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/linux-ab-results"
+          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX' bash -c '
+            openbox >/dev/null 2>&1 &
+            sleep 2
+            glxinfo -B | grep -E "OpenGL vendor|OpenGL renderer|direct rendering" || true
+            /usr/bin/python3 scripts/linux_natural_browse_bench.py --release "$RUNNER_TEMP/linux-release/animewitcher" --candidate "$GITHUB_WORKSPACE/build/linux/x64/release/bundle/animewitcher" --output "$RUNNER_TEMP/linux-ab-results"
+          '
+      - name: Retain browsing screenshots and process metrics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-natural-ab-results
+          path: ${{ runner.temp }}/linux-ab-results/
+          if-no-files-found: warn
+          retention-days: 7
