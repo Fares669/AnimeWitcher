@@ -4,6 +4,12 @@ const _characterEditorStock = bool.fromEnvironment('CHARACTER_EDITOR_CHROME_STOC
 const _characterEditorFont = 'CharacterEditorWorkReadex';
 const _characterEditorFrame = ValueKey('character-editor-work-frame');
 
+// Image placeholders also show the name. Match the actual unique card,
+// not its two intentional text labels.
+Finder _characterEditorVisibleCard(String name) => find
+    .byWidgetPredicate((w) => w is CharacterPosterCard && w.character.name == name)
+    .hitTestable();
+
 AnimeWitcherCharacterPage _characterEditorPage(String prefix, int count) =>
     AnimeWitcherCharacterPage(
       items: [
@@ -116,7 +122,7 @@ class _CharacterEditorFixture {
     expect(source.catalogPages, [0]);
     source.pendingBrowse!.complete(_characterEditorPage('Browse', 12));
     await t.pumpAndSettle();
-    expect(find.text('Browse 0').hitTestable(), findsOneWidget);
+    expect(_characterEditorVisibleCard('Browse 0'), findsOneWidget);
     expect(config(t).decoration!.hintText, hint);
     expect(config(t).textDirection, fallback);
     await t.tap(field);
@@ -307,7 +313,7 @@ void _registerCharacterEditorWork() {
       expect(f.source.queries, [firstQuery]);
       expect(f.spinner, findsOneWidget);
       expect(find.byTooltip(f.clearLabel), findsNothing);
-      expect(find.text('Browse 0').hitTestable(), findsOneWidget);
+      expect(_characterEditorVisibleCard('Browse 0'), findsOneWidget);
       retained();
       await f.capture(t);
 
@@ -354,7 +360,7 @@ void _registerCharacterEditorWork() {
       expect(f.spinner, findsOneWidget);
       f.source.pending[3].complete(_characterEditorPage('Accepted', 8));
       await t.pumpAndSettle();
-      expect(find.text('Accepted 0').hitTestable(), findsOneWidget);
+      expect(_characterEditorVisibleCard('Accepted 0'), findsOneWidget);
       expect(find.text('Retired 0'), findsNothing);
       expect(f.spinner, findsNothing);
       retained();
@@ -371,7 +377,7 @@ void _registerCharacterEditorWork() {
       expect(focus.hasPrimaryFocus, isTrue);
       expect(f.config(t).textDirection, f.fallback);
       expect(find.byTooltip(f.clearLabel), findsNothing);
-      expect(find.text('Browse 0').hitTestable(), findsOneWidget);
+      expect(_characterEditorVisibleCard('Browse 0'), findsOneWidget);
       expect(find.text('Accepted 0'), findsNothing);
       expect(f.source.catalogPages, [0, 0]);
       expect(f.source.queries, [firstQuery, secondQuery, secondQuery, secondQuery]);
