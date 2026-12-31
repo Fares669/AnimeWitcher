@@ -264,7 +264,13 @@ final class GopeedClient {
     }
   }
 
-  Future<GopeedTaskRuntimeStatus?> getTaskStatus(String id) async {
+  /// By default, returns every file as well as the aggregate status. Pass
+  /// [includeFiles] false when only the aggregate is consumed; the same
+  /// native response and all its file fields are still validated.
+  Future<GopeedTaskRuntimeStatus?> getTaskStatus(
+    String id, {
+    bool includeFiles = true,
+  }) async {
     try {
       final data = await _invokeData(
         'GET',
@@ -274,7 +280,10 @@ final class GopeedClient {
       if (data is! Map) {
         throw FormatException('Unexpected getTaskStatus response data: $data');
       }
-      return GopeedTaskRuntimeStatus.fromJson(data.cast<String, dynamic>());
+      return GopeedTaskRuntimeStatus.fromJson(
+        data.cast<String, dynamic>(),
+        includeFiles: includeFiles,
+      );
     } on GopeedApiException catch (error) {
       if (error.isTaskNotFound) return null;
       rethrow;

@@ -442,7 +442,10 @@ final class GopeedDownloadGateway
     GopeedTaskRuntimeStatus? runtimeStatus;
     if (!task.status.isTerminal) {
       try {
-        runtimeStatus = await client.getTaskStatus(task.id);
+        runtimeStatus = await client.getTaskStatus(
+          task.id,
+          includeFiles: false,
+        );
       } catch (_) {
         runtimeStatus = null;
       }
@@ -876,7 +879,10 @@ final class _GopeedDownloadTransportHandle
     int? downloaded = _current.transferredBytes;
     int? total = _current.totalBytes;
     try {
-      final status = await _gateway.client.getTaskStatus(gopeedTaskId);
+      final status = await _gateway.client.getTaskStatus(
+        gopeedTaskId,
+        includeFiles: false,
+      );
       if (status != null) {
         if (status.total > 0) total = status.total;
         if (status.downloaded > 0) {
@@ -979,7 +985,10 @@ final class _GopeedDownloadTransportHandle
 
   Future<void> _pollStatus(int generation) async {
     try {
-      final runtime = await _gateway.client.getTaskStatus(gopeedTaskId);
+      final runtime = await _gateway.client.getTaskStatus(
+        gopeedTaskId,
+        includeFiles: false,
+      );
       if (_disposed ||
           _canceling ||
           generation != _eventGeneration ||

@@ -11,6 +11,7 @@ import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
 import 'package:clock/clock.dart';
+import 'package:crypto/crypto.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -130,6 +131,8 @@ final class _FakeGopeedTransport implements GopeedTransport {
   bool started = false;
   int stopCalls = 0;
   int statusPolls = 0;
+  List<(String, String, String, String)>? requestTrace;
+  String? nextRawStatusReply;
   Completer<void>? nextStatusGate;
   final createReplyGates = <_CreateReplyGate>[];
 
@@ -161,6 +164,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
     String query = '',
     String body = '',
   }) async {
+    requestTrace?.add((method, path, query, body));
     Map<String, dynamic> ok(Object? data) => <String, dynamic>{
       'code': 0,
       'msg': '',
@@ -216,7 +220,9 @@ final class _FakeGopeedTransport implements GopeedTransport {
     if (method == 'GET' && statusMatch != null) {
       statusPolls++;
       final task = tasks[Uri.decodeComponent(statusMatch.group(1)!)];
-      final response = jsonEncode(
+      final override = nextRawStatusReply;
+      nextRawStatusReply = null;
+      final response = override ?? jsonEncode(
         task == null ? notFound() : ok(task.toStatusJson()),
       );
       final gate = nextStatusGate;
@@ -370,6 +376,11 @@ final class _PollFixture {
     expect(transport._events.hasListener, isFalse);
     expect(time.nonPeriodicTimerCount, 0);
   }
+}
+
+void _c57StatusPhase(String name, int polls) {
+  // ignore: avoid_print
+  print('C57_GOPEED_STATUS_PHASE $name $polls');
 }
 
 void main() {
@@ -838,6 +849,263 @@ void main() {
       await disposedRejection.timeout(earlyTimeout);
       await drainEarlyEvents();
       expect(gateway.debugPendingEarlyEventCount, 0);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'C57 actual Gopeed aggregate status preserves the native progress wire',
+    () async {
+      const deadline = Duration(seconds: 5);
+      const total = 1024 * 1024;
+      const nativeId = 'gp_aggregate_fixture';
+      const logicalId = 'aw_v2_dl_00000000000000000000000000000018_g1';
+      const malformed = '{"code":0,"msg":"","data":{"status":42,'
+          '"downloaded":123,"total":1048576,"speed":2048,'
+          '"files":[{"index":0,"size":1048576,"downloaded":123}]}}';
+      final origin = DateTime.utc(2026, 1, 1);
+      var now = origin;
+      await withClock(Clock(() => now), () async {
+        final requests = <(String, String, String, String)>[];
+        final summaries = <(int, int, double)>[];
+        final localTransport = _FakeGopeedTransport()..requestTrace = requests;
+        final localClient = GopeedClient(transport: localTransport);
+        final localGateway = GopeedDownloadGateway(
+          client: localClient,
+          autoStartEngine: false,
+          capabilities: const PlatformCapabilities.forEnvironment(
+            isWeb: false,
+            operatingSystem: 'linux',
+          ),
+          onActiveTaskCountChanged: (count, speed) => summaries.add(
+            (now.difference(origin).inMilliseconds, count, speed),
+          ),
+        );
+        final task = _FakeTaskRecord(
+          id: nativeId,
+          url: 'https://fixture.invalid/original.mp4',
+          savePath: tempDir.path,
+          fileName: 'original.mp4',
+          headers: <String, String>{},
+          labels: const {kGopeedAwTaskIdLabel: logicalId},
+          connections: 2,
+          total: total,
+          downloaded: 1,
+        )..speed = 1024;
+        localTransport.tasks[nativeId] = task;
+
+        List<Object?> snapshot(DownloadTransportSnapshot value) {
+          expect(value.reportedPausedMetrics, isNull);
+          return [
+            value.taskId,
+            value.status.name,
+            value.progress,
+            value.transferredBytes,
+            value.totalBytes,
+            value.completedPages,
+            value.totalPages,
+            value.networkSpeedMBps,
+            value.timeRemaining.inMicroseconds,
+            value.configuredConnections,
+            value.activeConnections,
+            value.failureCategory?.name,
+            value.failureMessage,
+          ];
+        }
+
+        final emitted = <DownloadTransportSnapshot>[];
+        final wire = <Object?>[];
+        StreamSubscription<DownloadTransportSnapshot>? subscription;
+        void emit(GopeedTaskEventType type, {String? error}) =>
+            localTransport.emit(GopeedTaskEvent(
+              type: type,
+              taskId: nativeId,
+              error: error,
+            ));
+        void advance() {
+          now = now.add(const Duration(milliseconds: 350));
+        }
+
+        try {
+          // Real gateway rehydrate reads the native status of the active
+          // persisted task. No actual downloads/network/foreign files.
+          final recovered = await localGateway.rehydrate().timeout(deadline);
+          expect(recovered, hasLength(1));
+          final handle = recovered.single;
+          expect(handle.taskId, logicalId);
+          expect(handle.current.status, DownloadTransportStatus.running);
+          expect(handle.current.transferredBytes, 1);
+          expect(handle.current.totalBytes, total);
+          expect(handle.current.activeConnections, 2);
+          subscription = handle.snapshots.listen(emitted.add);
+          wire.add(snapshot(handle.current));
+          expect(localTransport.statusPolls, 1);
+          _c57StatusPhase('recovered', localTransport.statusPolls);
+
+          // Native refresh cadence (350ms) and original gateway throttle
+          // (300ms); await every real emitted progress snapshot before the
+          // next callback. No direct invocation of the status parser.
+          for (var i = 1; i <= 240; i++) {
+            advance();
+            final downloaded = i * 1024;
+            final speed = (i + 4) * 1024;
+            final updated = handle.snapshots.firstWhere(
+              (value) => value.transferredBytes == downloaded,
+            );
+            task
+              ..downloaded = downloaded
+              ..speed = speed;
+            emit(GopeedTaskEventType.progress);
+            final next = await updated.timeout(deadline);
+            expect(next.status, DownloadTransportStatus.running);
+            expect(next.totalBytes, total);
+            expect(next.progress, downloaded / total);
+            expect(next.networkSpeedMBps, speed / (1024 * 1024));
+            expect(next.activeConnections, 2);
+          }
+          await Future<void>.delayed(Duration.zero);
+          expect(emitted, hasLength(240));
+          expect(localTransport.statusPolls, 241);
+          _c57StatusPhase('progress', localTransport.statusPolls);
+
+          // Old parser builds/validates the file rows before the malformed
+          // top-level status cast. Preserve the rejected native read, not
+          // an updated snapshot or an extra retry.
+          final previous = handle.current;
+          advance();
+          localTransport.nextRawStatusReply = malformed;
+          emit(GopeedTaskEventType.progress);
+          await Future<void>.delayed(Duration.zero);
+          expect(handle.current, same(previous));
+          expect(emitted, hasLength(240));
+          expect(localTransport.statusPolls, 242);
+          _c57StatusPhase('malformed', localTransport.statusPolls);
+
+          // Real failure/renewal/pause/continue flow preserves bytes and
+          // status ownership; stale progress after PATCH cannot poll.
+          advance();
+          final failed = handle.snapshots.firstWhere(
+            (value) => value.status == DownloadTransportStatus.failed,
+          );
+          task
+            ..status = GopeedTaskStatus.error
+            ..errorCode = 'http_403'
+            ..errorDetail = 'http request fail, code:403';
+          emit(GopeedTaskEventType.error, error: task.errorDetail);
+          final error = await failed.timeout(deadline);
+          expect(error.failureCategory, DownloadFailureCategory.sourceExpired);
+          expect(error.transferredBytes, 240 * 1024);
+          await (handle as CompletingDownloadTransportHandleV2)
+              .completion.timeout(deadline);
+          final renewable = handle as SourceRenewingDownloadTransportHandleV2;
+          final paused = handle.snapshots.firstWhere(
+            (value) => value.status == DownloadTransportStatus.paused,
+          );
+          expect(await renewable.replaceSource(
+            url: 'https://fixture.invalid/renewed.mp4',
+            headers: const {'X-Fixture': 'fresh'},
+            expectedBytes: total,
+          ).timeout(deadline), isTrue);
+          expect((await paused.timeout(deadline)).transferredBytes, 240 * 1024);
+          expect(localTransport.patchPayloads, hasLength(1));
+          expect(task.url, 'https://fixture.invalid/renewed.mp4');
+          expect(task.headers, {'X-Fixture': 'fresh'});
+          advance();
+          emit(GopeedTaskEventType.progress);
+          await Future<void>.delayed(Duration.zero);
+          expect(handle.current.status, DownloadTransportStatus.paused);
+          expect(localTransport.statusPolls, 242);
+
+          final resumed = handle.snapshots.firstWhere(
+            (value) => value.status == DownloadTransportStatus.running &&
+                value.transferredBytes == 241 * 1024,
+          );
+          task
+            ..downloaded = 241 * 1024
+            ..speed = 64 * 1024
+            ..errorCode = null
+            ..errorDetail = null;
+          expect(await handle.resume().timeout(deadline), isTrue);
+          final resumedValue = await resumed.timeout(deadline);
+          expect(resumedValue.totalBytes, total);
+          expect(resumedValue.activeConnections, 2);
+          expect(localTransport.statusPolls, 243);
+          _c57StatusPhase('renewed', localTransport.statusPolls);
+
+          advance();
+          final completed = handle.snapshots.firstWhere(
+            (value) => value.status == DownloadTransportStatus.complete,
+          );
+          task
+            ..status = GopeedTaskStatus.done
+            ..downloaded = total
+            ..speed = 0;
+          emit(GopeedTaskEventType.done);
+          final terminal = await completed.timeout(deadline);
+          expect(terminal.progress, 1);
+          expect(terminal.transferredBytes, total);
+          expect(terminal.totalBytes, total);
+          expect(terminal.activeConnections, 0);
+          await (handle as CompletingDownloadTransportHandleV2)
+              .completion.timeout(deadline);
+          expect(localTransport.statusPolls, 244);
+          expect(summaries.last.$2, 0);
+          _c57StatusPhase('completed', localTransport.statusPolls);
+
+          // Same public full API still gives independent, immutable file
+          // rows and retains its original malformed/error contract.
+          final a = (await localClient.getTaskStatus(nativeId).timeout(deadline))!;
+          final b = (await localClient.getTaskStatus(nativeId).timeout(deadline))!;
+          expect(a.status, GopeedTaskStatus.done);
+          for (final status in [a, b]) {
+            final file = status.files.single;
+            expect((file.index, file.size, file.downloaded), (0, total, total));
+            expect(status.downloaded, total);
+            expect(status.total, total);
+            expect(() => status.files.clear(), throwsUnsupportedError);
+            wire.add([status.status.wireName, status.downloaded, status.total,
+              file.index, file.size, file.downloaded]);
+          }
+          expect(identical(a.files, b.files), isFalse);
+          expect(identical(a.files.single, b.files.single), isFalse);
+          expect(localTransport.statusPolls, 246);
+          _c57StatusPhase('public', localTransport.statusPolls);
+
+          localTransport.nextRawStatusReply = malformed;
+          await expectLater(
+            localClient.getTaskStatus(nativeId).timeout(deadline),
+            throwsA(isA<TypeError>()),
+          );
+          expect(await localClient.getTaskStatus('missing').timeout(deadline), isNull);
+          expect(localTransport.statusPolls, 248);
+          _c57StatusPhase('public-error', localTransport.statusPolls);
+          wire.add(snapshot(handle.current));
+          wire.add(localTransport.patchPayloads);
+          await Future<void>.delayed(Duration.zero);
+          expect(emitted, hasLength(245));
+          wire.add([for (final value in emitted) snapshot(value)]);
+          final statusRequests = requests.where((call) => call.$2.endsWith('/status')).toList();
+          expect(statusRequests, hasLength(248));
+          expect(statusRequests.every((call) =>
+              call.$1 == 'GET' && call.$3.isEmpty && call.$4.isEmpty), isTrue);
+        } finally {
+          await subscription?.cancel();
+          await localGateway.dispose().timeout(deadline);
+          await localClient.dispose().timeout(deadline);
+          await localTransport.close().timeout(deadline);
+        }
+        // Include the exact native request wire, all aggregate snapshots,
+        // actual lifecycle/summary order, and final disposal notification.
+        wire.add([for (final call in requests) [call.$1, call.$2, call.$3, call.$4]]);
+        wire.add([for (final summary in summaries) [summary.$1, summary.$2, summary.$3]]);
+        expect(summaries.last, (now.difference(origin).inMilliseconds, 0, 0.0));
+        expect(localTransport.statusPolls, 248);
+        expect(localTransport._events.isClosed, isTrue);
+        // ignore: avoid_print
+        print('C57_GOPEED_STATUS_WIRE ${localTransport.statusPolls} ${emitted.length} '
+            '${requests.length} ${summaries.length} '
+            '${sha256.convert(utf8.encode(jsonEncode(wire)))}');
+      });
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );

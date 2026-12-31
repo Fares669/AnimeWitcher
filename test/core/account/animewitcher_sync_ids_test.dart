@@ -7,6 +7,24 @@ import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/utils/safe_uri.dart';
 
+// Exact parent-ID decoder before the canonical shortcut. This intentionally
+// retains its permissive historic host/path handling and decode exceptions;
+// it is not the stricter preview validator.
+String? _previousAnimeId(String rawUrl) {
+  final uri = safeTryParseUri(rawUrl);
+  if (uri == null) return null;
+  final host = uri.host.toLowerCase();
+  if (host != 'animewitcher.com' && host != 'www.animewitcher.com') {
+    return null;
+  }
+  final segments = uri.pathSegments;
+  if (segments.length < 2 || segments.first.toLowerCase() != 'watch') {
+    return null;
+  }
+  final animeId = segments[1].trim();
+  return animeId.isEmpty ? null : animeId;
+}
+
 String? _previousEpisodeId(String rawUrl) {
   final parts = rawUrl.trim().split('|');
   if (parts.length < 2) return null;
@@ -89,6 +107,70 @@ void main() {
         ),
         isNull,
       );
+    });
+
+    test('canonical parent shortcut preserves the complete prior URI decoder', () {
+      const prefix = 'https://animewitcher.com/watch/';
+      final asciiIds = [
+        'a', 'A', '-', '_', '0', 'Az_09-zY',
+        for (var code = 48; code <= 57; code++) String.fromCharCode(code),
+        for (var code = 65; code <= 90; code++) String.fromCharCode(code),
+        for (var code = 97; code <= 122; code++) String.fromCharCode(code),
+        'a' * (249 - prefix.length),
+        'b' * (250 - prefix.length),
+        'c' * (251 - prefix.length),
+        'd' * (1501 - prefix.length),
+      ];
+      for (final id in asciiIds) {
+        final url = '$prefix$id';
+        expect(_previousAnimeId(url), id);
+        expect(AnimeWitcherSyncIds.animeIdFromUrl(url), id);
+      }
+
+      // All these inputs retain the old parser, not the canonical guard's
+      // acceptance rules. Compare actual legacy results *and* exceptions,
+      // including malformed UTF-8 raised by the decoded segment access.
+      Object? outcome(String? Function() read) {
+        try {
+          return read();
+        } catch (error) {
+          return (error.runtimeType, error.toString());
+        }
+      }
+      final inputs = <String>[
+        '', ' ', prefix, '$prefix/', '$prefix//id',
+        '${prefix}id/', '${prefix}id/extra', '${prefix}id//extra',
+        '${prefix}id?from=home', '${prefix}id#anchor', '${prefix}id?', '${prefix}id#',
+        ' ${prefix}id ', '\t${prefix}id\n', '\uFEFF${prefix}id\uFEFF',
+        'https://www.animewitcher.com/watch/id',
+        'https://ANIMEWITCHER.COM/watch/id', 'HTTPS://animewitcher.com/watch/id',
+        'https://animewitcher.com/WATCH/id', 'https://animewitcher.com/Watch/id',
+        'https://animewitcher.com/w%61tch/id',
+        'https://animewitcher.com:443/watch/id', 'https://animewitcher.com:8443/watch/id',
+        'https://user@animewitcher.com/watch/id',
+        'https://animewitcher.com@other.invalid/watch/id',
+        'https://animewitcher.com.invalid/watch/id',
+        'http://animewitcher.com/watch/id', 'ftp://animewitcher.com/watch/id',
+        '//animewitcher.com/watch/id', 'animewitcher.com/watch/id', 'watch/id',
+        'https://animewitcher.com/manga/id', 'https://other.invalid/watch/id',
+        '${prefix}a.b', '${prefix}a~b', '${prefix}a+b', '${prefix}a b',
+        '$prefix.', '$prefix..', '$prefix%2e', '$prefix%2e%2e',
+        '${prefix}a%2Fb', '${prefix}a%5Cb', '${prefix}a%20b', '${prefix}%20id%20',
+        '$prefix%20', '${prefix}%2520', '${prefix}literal%252F', '${prefix}100%',
+        '${prefix}bad%zz', '${prefix}bad%0', '${prefix}bad%2x',
+        '${prefix}a%FFb', '${prefix}a%C0%AFb', '${prefix}a%E2%82b',
+        '${prefix}a%ED%A0%80b', '${prefix}a%00b', '${prefix}a%7fb',
+        '${prefix}أنمي', '${prefix}日本', '${prefix}é😀',
+        '${prefix}x${String.fromCharCode(0xd800)}y',
+        '${prefix}x${String.fromCharCode(0xdc00)}y',
+        // Exhaust ordinary ASCII, including controls and URI delimiters.
+        for (var code = 0; code < 128; code++)
+          '${prefix}a${String.fromCharCode(code)}b',
+      ];
+      for (final rawUrl in inputs) {
+        expect(outcome(() => AnimeWitcherSyncIds.animeIdFromUrl(rawUrl)),
+          outcome(() => _previousAnimeId(rawUrl)), reason: rawUrl.codeUnits.toString());
+      }
     });
 
     test('preview IDs require a native catalogue title and one safe ID', () {

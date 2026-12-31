@@ -7762,9 +7762,17 @@ class _MangaCatalog {
     // Scope the bounded memo to this one catalogue projection. The prepared
     // view and raw catalog never retain the derived label lists.
     final genreMemo = filter._genres.isEmpty ? null : <String, List<String>>{};
+    // A prepared view never retains this raw facet normalization memo.
+    final facetMemo = filter._statuses.isNotEmpty ||
+            filter._types.isNotEmpty ||
+            filter._years.isNotEmpty
+        ? <String, String>{}
+        : null;
     final hits = AnimeWitcherNativeProvider.sortMangaHits(
       _hits
-          .where((hit) => filter.matches(hit, genreMemo: genreMemo))
+          .where((hit) => filter.matches(
+                hit, genreMemo: genreMemo, facetMemo: facetMemo,
+              ))
           .toList(growable: false),
       filter.sort,
     );
@@ -7851,12 +7859,32 @@ class _MangaCatalogFilter {
       setEquals(_years, other._years) &&
       setEquals(_genres, other._genres);
 
-  static bool _accepts(Set<String> wanted, Object? value) =>
-      wanted.isEmpty || wanted.contains(_looseArabic('${value ?? ''}'));
+  static const _maxFacetMemoEntries = 128;
+  static const _maxFacetMemoLabelLength = 256;
+
+  static bool _accepts(
+    Set<String> wanted,
+    Object? value,
+    Map<String, String>? memo,
+  ) {
+    if (wanted.isEmpty) return true;
+    // Preserve every raw conversion and its error/side-effect order. Only
+    // the pure normalization of that resulting string is shared.
+    final label = '${value ?? ''}';
+    final eligible = label.length <= _maxFacetMemoLabelLength ? memo : null;
+    final cached = eligible?[label];
+    if (cached != null) return wanted.contains(cached);
+    final normalized = _looseArabic(label);
+    if (eligible != null && eligible.length < _maxFacetMemoEntries) {
+      eligible[label] = normalized;
+    }
+    return wanted.contains(normalized);
+  }
 
   bool matches(
     Map<String, Object?> hit, {
     Map<String, List<String>>? genreMemo,
+    Map<String, String>? facetMemo,
   }) {
     final rawDetails = hit['details'];
     final details = switch (rawDetails) {
@@ -7864,9 +7892,9 @@ class _MangaCatalogFilter {
       Map<Object?, Object?> value => Map<String, Object?>.from(value),
       _ => const <String, Object?>{},
     };
-    if (!_accepts(_statuses, details['status'] ?? details['state']) ||
-        !_accepts(_types, hit['type']) ||
-        !_accepts(_years, details['year'])) {
+    if (!_accepts(_statuses, details['status'] ?? details['state'], facetMemo) ||
+        !_accepts(_types, hit['type'], facetMemo) ||
+        !_accepts(_years, details['year'], facetMemo)) {
       return false;
     }
     if (_genres.isEmpty) return true;

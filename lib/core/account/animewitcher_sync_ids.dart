@@ -7,7 +7,32 @@ import 'animewitcher_comment_models.dart';
 class AnimeWitcherSyncIds {
   const AnimeWitcherSyncIds._();
 
+  static String? _canonicalRawAnimeId(String rawUrl) {
+    const prefix = 'https://animewitcher.com/watch/';
+    if (rawUrl.length <= prefix.length ||
+        rawUrl.length > 250 ||
+        !rawUrl.startsWith(prefix)) {
+      return null;
+    }
+    for (var i = prefix.length; i < rawUrl.length; i++) {
+      final code = rawUrl.codeUnitAt(i);
+      if (!((code >= 48 && code <= 57) ||
+          (code >= 65 && code <= 90) ||
+          (code >= 97 && code <= 122) ||
+          code == 45 ||
+          code == 95)) {
+        return null;
+      }
+    }
+    return rawUrl.substring(prefix.length);
+  }
+
   static String? animeIdFromUrl(String rawUrl) {
+    // On the exact short canonical route these unescaped ASCII characters
+    // already are the decoded, trimmed second path segment. Preserve the
+    // full original parser for every other URL and legacy/error case.
+    final canonicalId = _canonicalRawAnimeId(rawUrl);
+    if (canonicalId != null) return canonicalId;
     final uri = safeTryParseUri(rawUrl);
     if (uri == null) return null;
     final host = uri.host.toLowerCase();

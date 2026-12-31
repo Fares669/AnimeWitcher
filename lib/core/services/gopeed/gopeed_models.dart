@@ -424,11 +424,23 @@ final class GopeedFileRuntimeStatus {
   final int size;
   final int downloaded;
 
-  factory GopeedFileRuntimeStatus.fromJson(Map<String, dynamic> json) {
+  factory GopeedFileRuntimeStatus.fromJson(Map<String, dynamic> json) =>
+      _decode(json, materialize: true)!;
+
+  static GopeedFileRuntimeStatus? _decode(
+    Map<String, dynamic> json, {
+    required bool materialize,
+  }) {
+    // Aggregate-only consumers still validate the same fields in the same
+    // order, including any numeric conversion failure.
+    final index = _asInt(json['index']) ?? 0;
+    final size = _asInt(json['size']) ?? 0;
+    final downloaded = _asInt(json['downloaded']) ?? 0;
+    if (!materialize) return null;
     return GopeedFileRuntimeStatus(
-      index: _asInt(json['index']) ?? 0,
-      size: _asInt(json['size']) ?? 0,
-      downloaded: _asInt(json['downloaded']) ?? 0,
+      index: index,
+      size: size,
+      downloaded: downloaded,
     );
   }
 }
@@ -459,14 +471,33 @@ final class GopeedTaskRuntimeStatus {
   final int extractProgress;
   final List<GopeedFileRuntimeStatus> files;
 
-  factory GopeedTaskRuntimeStatus.fromJson(Map<String, dynamic> json) {
+  /// Decode the full status by default. Aggregate consumers may opt out of
+  /// retaining the file rows, without skipping their wire validation.
+  factory GopeedTaskRuntimeStatus.fromJson(
+    Map<String, dynamic> json, {
+    bool includeFiles = true,
+  }) {
     final rawFiles = json['files'];
-    final files = <GopeedFileRuntimeStatus>[
-      if (rawFiles is List)
-        for (final item in rawFiles)
-          if (item is Map)
-            GopeedFileRuntimeStatus.fromJson(item.cast<String, dynamic>()),
-    ];
+    final files = includeFiles
+        ? <GopeedFileRuntimeStatus>[
+            if (rawFiles is List)
+              for (final item in rawFiles)
+                if (item is Map)
+                  GopeedFileRuntimeStatus.fromJson(
+                    item.cast<String, dynamic>(),
+                  ),
+          ]
+        : const <GopeedFileRuntimeStatus>[];
+    if (!includeFiles && rawFiles is List) {
+      for (final item in rawFiles) {
+        if (item is Map) {
+          GopeedFileRuntimeStatus._decode(
+            item.cast<String, dynamic>(),
+            materialize: false,
+          );
+        }
+      }
+    }
     return GopeedTaskRuntimeStatus(
       status:
           GopeedTaskStatus.tryFromWireName(json['status'] as String?) ??
@@ -479,7 +510,9 @@ final class GopeedTaskRuntimeStatus {
       uploaded: _asInt(json['uploaded']) ?? 0,
       extractStatus: json['extractStatus'] as String? ?? '',
       extractProgress: _asInt(json['extractProgress']) ?? 0,
-      files: List<GopeedFileRuntimeStatus>.unmodifiable(files),
+      files: includeFiles
+          ? List<GopeedFileRuntimeStatus>.unmodifiable(files)
+          : files,
     );
   }
 }
