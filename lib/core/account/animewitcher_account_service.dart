@@ -5401,9 +5401,19 @@ class AnimeWitcherAccountService {
     required String animeType,
   }) async {
     if (!_isCurrentProfile(profile)) return;
-    final values = Set<String>.from(await watchedEpisodeIds(mainUrl));
+    final Set<String>? values;
+    if (!watched && runtimeType == AnimeWitcherAccountService) {
+      // The initial read still establishes the same cache and error ordering.
+      // Unwatch confirms the remote state below rather than publishing this
+      // provisional set. Do not clone a snapshot only to discard it.
+      await watchedEpisodeIds(mainUrl);
+      values = null;
+    } else {
+      // Preserve virtual implementations' iterable and failure behavior.
+      values = Set<String>.from(await watchedEpisodeIds(mainUrl));
+    }
     if (watched) {
-      values.add(episodeId);
+      values!.add(episodeId);
       await _authenticated(
         (token) => _firestore.transformArrayField(
           'users/${profile.documentId}/episodes_watched/$animeId',
@@ -5419,7 +5429,7 @@ class AnimeWitcherAccountService {
         ),
       );
     } else {
-      values.remove(episodeId);
+      values?.remove(episodeId);
       // AnimeWitcher v1.4.6 removes a single watched episode with only
       // FieldValue.arrayRemove(episodeId). Do the REST equivalent here: no
       // extra field updates are bundled into the unwatch write.
@@ -5441,7 +5451,7 @@ class AnimeWitcherAccountService {
       _watchedEpisodeCache[animeId] = Set<String>.from(remoteValues);
       _allEpisodesWatchedAnime.remove(animeId);
     } else {
-      _watchedEpisodeCache[animeId] = values;
+      _watchedEpisodeCache[animeId] = values!;
     }
     _loadedWatchedAnime.add(animeId);
   }

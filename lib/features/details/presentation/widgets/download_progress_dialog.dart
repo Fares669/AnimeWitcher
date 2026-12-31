@@ -15,14 +15,38 @@ import '../../../library/presentation/downloads_provider.dart';
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
+typedef _SelectedDownloadTask = ({String taskId, TaskStatus status});
+
 typedef _SelectedDownloadProgress = ({
-  String taskId,
   TaskStatus status,
   double progress,
   int totalSize,
   int? completedPages,
   int? totalPages,
 });
+
+_SelectedDownloadProgress? _watchProgress(WidgetRef ref, String lookupKey) =>
+    ref.watch(
+      downloadProgressProvider.select((progressMap) {
+        final progress = progressMap[lookupKey];
+        if (progress == null) return null;
+        return (
+          status: progress.status,
+          progress: progress.progress,
+          totalSize: progress.totalSize,
+          completedPages: progress.completedPages,
+          totalPages: progress.totalPages,
+        );
+      }),
+    );
+
+double? _fraction(_SelectedDownloadProgress data) {
+  final unknownPageTotal =
+      data.completedPages != null &&
+      (data.totalPages ?? 0) <= 0 &&
+      data.status != TaskStatus.complete;
+  return unknownPageTotal ? null : visibleDownloadFraction(data.progress);
+}
 
 class DownloadProgressDialog extends ConsumerStatefulWidget {
   final String title;
@@ -72,7 +96,7 @@ class _DownloadProgressDialogState
     return null;
   }
 
-  Future<void> _cancelDownload(_SelectedDownloadProgress data) async {
+  Future<void> _cancelDownload(_SelectedDownloadTask data) async {
     if (_dismissRequested || _commandInFlight) return;
     final item = _itemForTask(data.taskId);
     final logical = item?.logicalId?.trim();
@@ -100,7 +124,7 @@ class _DownloadProgressDialogState
     }
   }
 
-  Future<void> _togglePause(_SelectedDownloadProgress data) async {
+  Future<void> _togglePause(_SelectedDownloadTask data) async {
     if (_commandInFlight || _dismissRequested) return;
     setState(() => _commandInFlight = true);
     try {
@@ -136,14 +160,11 @@ class _DownloadProgressDialogState
       downloadProgressProvider.select((progressMap) {
         final progress = progressMap[lookupKey];
         if (progress == null) return null;
-        // Select both the raw display values and the exact task used by controls.
+        // Only the selected task and its status affect the dialog chrome
+        // and commands. The two live rows below read the raw display values.
         return (
           taskId: progress.taskId,
           status: progress.status,
-          progress: progress.progress,
-          totalSize: progress.totalSize,
-          completedPages: progress.completedPages,
-          totalPages: progress.totalPages,
         );
       }),
     );
@@ -158,13 +179,7 @@ class _DownloadProgressDialogState
 
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
-    final unknownPageTotal =
-        data.completedPages != null &&
-        (data.totalPages ?? 0) <= 0 &&
-        data.status != TaskStatus.complete;
-    final fraction = unknownPageTotal
-        ? null
-        : visibleDownloadFraction(data.progress);
+    final pageLabel = appText(context, english: 'pages', arabic: 'صفحة');
     return Directionality(
       textDirection: TextDirection.ltr,
       child: Dialog(
@@ -213,55 +228,68 @@ class _DownloadProgressDialogState
                   ),
                 ),
                 const SizedBox(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: LinearProgressIndicator(
-                        value: fraction,
-                        borderRadius: BorderRadius.circular(4),
-                        minHeight: 8,
-                        backgroundColor: theme.dividerColor.withValues(
-                          alpha: 0.1,
+                // Keep the original Rows in this Column: Consumer adds no
+                // render object, and a progress-only notification no longer
+                // rebuilds the surrounding dialog, title, or action buttons.
+                Consumer(
+                  builder: (_, rowRef, _) {
+                    final progress = _watchProgress(rowRef, lookupKey);
+                    if (progress == null) return const SizedBox.shrink();
+                    final fraction = _fraction(progress);
+                    return Row(
+                      children: [
+                        Expanded(
+                          child: LinearProgressIndicator(
+                            value: fraction,
+                            borderRadius: BorderRadius.circular(4),
+                            minHeight: 8,
+                            backgroundColor: theme.dividerColor.withValues(
+                              alpha: 0.1,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Text(
-                      fraction == null ? '--%' : '${(fraction * 100).toInt()}%',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ],
+                        const SizedBox(width: 16),
+                        Text(
+                          fraction == null ? '--%' : '${(fraction * 100).toInt()}%',
+                          style: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Icon(
-                      Icons.data_usage_rounded,
-                      size: 16,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      data.completedPages != null
-                          ? formatDownloadPageCount(
-                              completedPages: data.completedPages,
-                              totalPages: data.totalPages,
-                              pageLabel: appText(
-                                context,
-                                english: 'pages',
-                                arabic: 'صفحة',
-                              ),
-                            )
-                          : fraction == null && data.totalSize > 0
-                          ? '-- / ${formatFileSize(data.totalSize)}'
-                          : formatDownloadSizePair(
-                              totalBytes: data.totalSize,
-                              progress: fraction ?? 0,
-                              fractionDigits: 2,
-                            ),
-                      textDirection: TextDirection.ltr,
-                    ),
-                  ],
+                Consumer(
+                  builder: (_, rowRef, _) {
+                    final progress = _watchProgress(rowRef, lookupKey);
+                    if (progress == null) return const SizedBox.shrink();
+                    final fraction = _fraction(progress);
+                    return Row(
+                      children: [
+                        Icon(
+                          Icons.data_usage_rounded,
+                          size: 16,
+                          color: theme.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          progress.completedPages != null
+                              ? formatDownloadPageCount(
+                                  completedPages: progress.completedPages,
+                                  totalPages: progress.totalPages,
+                                  pageLabel: pageLabel,
+                                )
+                              : fraction == null && progress.totalSize > 0
+                              ? '-- / ${formatFileSize(progress.totalSize)}'
+                              : formatDownloadSizePair(
+                                  totalBytes: progress.totalSize,
+                                  progress: fraction ?? 0,
+                                  fractionDigits: 2,
+                                ),
+                          textDirection: TextDirection.ltr,
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 24),
                 Row(

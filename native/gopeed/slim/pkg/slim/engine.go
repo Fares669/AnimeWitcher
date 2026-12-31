@@ -984,9 +984,16 @@ func (e *Engine) filterTaskRefs(filter *TaskFilter) []*Task {
 
 func (e *Engine) GetTasksByFilter(filter *TaskFilter) []*Task {
 	refs := e.filterTaskRefs(filter)
-	out := make([]*Task, 0, len(refs))
-	for _, t := range refs {
-		out = append(out, t.cloneSnapshot())
+	// The selection owns its backing slice. When already exact-sized,
+	// replace every private ref with its clone instead of allocating a
+	// second pointer array. Sparse filters still return a smaller backing
+	// array rather than retaining capacity for the whole archive.
+	out := refs
+	if cap(refs) != len(refs) {
+		out = make([]*Task, len(refs))
+	}
+	for i, t := range refs {
+		out[i] = t.cloneSnapshot()
 	}
 	return out
 }

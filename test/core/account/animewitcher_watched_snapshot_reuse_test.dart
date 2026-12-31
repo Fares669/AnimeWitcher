@@ -336,6 +336,148 @@ class _RouteFirestore extends _Firestore {
   }
 }
 
+class _UnwatchStorage extends _RouteStorage {
+  _UnwatchStorage(this.events);
+
+  final List<String> events;
+  int pendingRemovals = 0;
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    await super.setString(key, value);
+    if (key == _pendingEpisodeKey) events.add('persist');
+  }
+
+  @override
+  Future<void> remove(String key) async {
+    await super.remove(key);
+    if (key == _pendingEpisodeKey) {
+      pendingRemovals++;
+      events.add('remove');
+    }
+  }
+}
+
+/// Simulates an actual authoritative arrayRemove followed by its point GET.
+/// The production account service, queue, and journal run unchanged.
+class _UnwatchFirestore extends _RouteFirestore {
+  _UnwatchFirestore(super.dio, this.events);
+
+  final List<String> events;
+  final baseFieldsSeen = <Map<String, dynamic>>[];
+  Object? rejectInitialRead;
+  Object? rejectTransform;
+  Object? rejectConfirmation;
+  void Function()? beforeConfirmation;
+  Completer<void>? confirmationHold;
+  Completer<void>? confirmationStarted;
+  bool _needsConfirmation = false;
+
+  @override
+  Future<FirestoreDocument?> getDocument(String path, String idToken) async {
+    final result = await super.getDocument(path, idToken);
+    if (_needsConfirmation) {
+      _needsConfirmation = false;
+      events.add('confirm');
+      beforeConfirmation?.call();
+      final error = rejectConfirmation;
+      if (error != null) throw error;
+      confirmationStarted?.complete();
+      await confirmationHold?.future;
+    } else {
+      final error = rejectInitialRead;
+      if (error != null) throw error;
+    }
+    return result;
+  }
+
+  @override
+  Future<void> transformArrayFieldValues(
+    String path, {
+    required String idToken,
+    required String field,
+    required Iterable<dynamic> values,
+    required bool append,
+    Map<String, dynamic> baseFields = const {},
+  }) async {
+    events.add('transform');
+    final error = rejectTransform;
+    if (error != null) throw error;
+    final submitted = values.toList();
+    baseFieldsSeen.add(Map<String, dynamic>.of(baseFields));
+    await super.transformArrayFieldValues(path, idToken: idToken,
+      field: field, values: submitted, append: append, baseFields: baseFields);
+    final docs = snapshots[field]!;
+    final index = docs.indexWhere((doc) => doc.path == path);
+    final old = docs[index];
+    final next = List<dynamic>.of(old.fields[field] as List);
+    if (append) {
+      for (final value in submitted) {
+        if (!next.contains(value)) next.add(value);
+      }
+    } else {
+      next.removeWhere(submitted.contains);
+    }
+    docs[index] = FirestoreDocument(id: old.id, path: old.path,
+      fields: {...old.fields, ...baseFields, field: next});
+    _needsConfirmation = !append;
+  }
+}
+
+class _FailingWatchSnapshot extends SetBase<String> {
+  _FailingWatchSnapshot(this.failure);
+  final StateError failure;
+  int iterations = 0;
+
+  @override
+  Iterator<String> get iterator {
+    iterations++;
+    throw failure;
+  }
+
+  @override
+  Set<String> toSet() {
+    iterations++;
+    throw failure;
+  }
+
+  @override
+  int get length => 1;
+
+  @override
+  bool contains(Object? element) => element == 'old';
+
+  @override
+  String? lookup(Object? element) => contains(element) ? 'old' : null;
+
+  @override
+  bool add(String value) => throw UnsupportedError('fixture set');
+
+  @override
+  bool remove(Object? value) => throw UnsupportedError('fixture set');
+}
+
+class _VirtualUnwatchAccount extends AnimeWitcherAccountService {
+  _VirtualUnwatchAccount({
+    required super.storage,
+    required super.secureStorage,
+    super.auth,
+    super.firestore,
+    super.cloudStorage,
+    super.functions,
+    super.diagnostics,
+  });
+
+  final watchedReads = <(String, bool)>[];
+  final failingSnapshot = _FailingWatchSnapshot(StateError('fixture virtual iterator failure'));
+
+  @override
+  Future<Set<String>> watchedEpisodeIds(String mainUrl, {bool refresh = false}) async {
+    watchedReads.add((mainUrl, refresh));
+    return failingSnapshot;
+  }
+}
+
 typedef _EpisodeRouteFixture = ({String url, String id});
 
 _EpisodeRouteFixture _routeFixture(int i) {
@@ -406,6 +548,250 @@ class _Fixture {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('reopened unwatch journal confirms every removal without a provisional cache publish', () async {
+    final root = await Directory.systemTemp.createTemp('aw-unwatch-copy-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    const boxName = 'episode_unwatch_copy_fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    await box.put('fixture-unrelated-setting', 'unchanged');
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final events = <String>[];
+    final storage = _UnwatchStorage(events)..debugBindSettingsBox(box);
+    final secure = _SecureStorage(storage)..seed('fixture-token');
+    final offline = _offlineTransport();
+    addTearDown(() => offline.close(force: true));
+    final firestore = _UnwatchFirestore(offline, events);
+    const initialCount = 1100;
+    const removals = 100;
+    final mainUrl = AnimeWitcherSyncIds.mainUrl('anime');
+    final documentPath = 'users/${_profile.documentId}/$_episodes/anime';
+    final routes = List<_EpisodeRouteFixture>.generate(initialCount, _routeFixture);
+    final original = routes.map((route) => route.id).toList();
+    expect(original.toSet(), hasLength(initialCount));
+    firestore.snapshots[_episodes] = [_doc(_episodes, 'anime', original)];
+    final service = AnimeWitcherAccountService(storage: storage, secureStorage: secure,
+      auth: _Auth(offline), firestore: firestore, cloudStorage: FirebaseStorageRestClient(dio: offline),
+      functions: _Functions(offline), diagnostics: AppDiagnostics(sink: const NoopDownloadDiagnosticsV2()));
+    expect((await service.restoreCachedSession()).isSignedIn, isTrue);
+    final held = await service.watchedEpisodeIds(mainUrl);
+    expect(held, orderedEquals(original));
+    expect(() => held.add('outside'), throwsUnsupportedError);
+    final stableDigests = <String>[];
+    final observedRevisions = <String>{};
+    String? pendingAtTransform;
+    var index = 0;
+    firestore.beforeTransform = () {
+      final route = routes[index];
+      final wire = box.get(_pendingEpisodeKey) as String;
+      final decoded = jsonDecode(wire) as Map<String, dynamic>;
+      final row = decoded[_episodeJournalKey(route.id)] as Map<String, dynamic>;
+      final revision = row['revision'] as String;
+      expect(revision, isNotEmpty);
+      expect(observedRevisions.add(revision), isTrue);
+      final expected = {
+        _episodeJournalKey(route.id): {
+          'anime_id': 'anime', 'episode_id': route.id, 'main_url': mainUrl,
+          'episode_url': route.url, 'watched': false, 'anime_type': 'anime',
+          'owner_uid': _profile.uid, 'revision': revision,
+        },
+      };
+      expect(wire, jsonEncode(expected));
+      expect(storage.pendingWrites.last, wire);
+      expect(service.isEpisodeWatchedCached(mainUrl, route.url), isTrue);
+      pendingAtTransform = wire;
+      // The generated revision is the only wall-clock-derived value. Verify
+      // all actual persisted bytes first, then normalize it for paired hashing.
+      row['revision'] = 'REVISION';
+      stableDigests.add(_routeDigest(jsonEncode(decoded)));
+    };
+    firestore.beforeConfirmation = () {
+      expect(box.get(_pendingEpisodeKey), pendingAtTransform);
+      expect(service.isEpisodeWatchedCached(mainUrl, routes[index].url), isTrue);
+    };
+
+    // UNWATCH_DISCARDED_COPY_TRACE_BEGIN
+    for (index = 0; index < removals; index++) {
+      final route = routes[index];
+      await service.setEpisodeWatched(
+        mainUrl: mainUrl, episodeUrl: route.url, watched: false,
+      );
+      expect(box.containsKey(_pendingEpisodeKey), isFalse);
+      expect(service.isEpisodeWatchedCached(mainUrl, route.url), isFalse);
+      expect(service.isEpisodeWatchedCached(mainUrl, routes[index + 1].url), isTrue);
+    }
+    // UNWATCH_DISCARDED_COPY_TRACE_END
+
+    expect(storage.pendingReads, removals * 2);
+    expect(storage.pendingWrites, hasLength(removals));
+    expect(storage.pendingRemovals, removals);
+    expect(events, [
+      for (var i = 0; i < removals; i++) ...['persist', 'transform', 'confirm', 'remove'],
+    ]);
+    expect(firestore.documentReads, [
+      for (var i = 0; i <= removals; i++) (documentPath, 'fixture-token'),
+    ]);
+    expect(firestore.transformPaths, List.filled(removals, documentPath));
+    expect(firestore.writes, hasLength(removals));
+    for (var i = 0; i < removals; i++) {
+      expect(firestore.writes[i].$1, _episodes);
+      expect(firestore.writes[i].$2, [routes[i].id]);
+      expect(firestore.writes[i].$3, isFalse);
+    }
+    expect(firestore.baseFieldsSeen, List.generate(removals, (_) => <String, dynamic>{}));
+    expect(firestore.reads, isEmpty);
+    final current = await service.watchedEpisodeIds(mainUrl);
+    expect(current, orderedEquals(original.skip(removals)));
+    expect(held, orderedEquals(original));
+    expect(() => current.remove(original.last), throwsUnsupportedError);
+    expect(box.get('fixture-unrelated-setting'), 'unchanged');
+    debugPrint('UNWATCH_DISCARDED_COPY_WIRE initial=$initialCount removals=$removals '
+      'gets=${firestore.documentReads.length} transforms=${firestore.writes.length} '
+      'pendingReads=${storage.pendingReads} pendingWrites=${storage.pendingWrites.length} '
+      'pendingRemoves=${storage.pendingRemovals} '
+      'idsSha=${_routeDigest(jsonEncode(current.toList()))} '
+      'heldSha=${_routeDigest(jsonEncode(held.toList()))} '
+      'journalSha=${_routeDigest(jsonEncode(stableDigests))} '
+      'eventsSha=${_routeDigest(jsonEncode(events))}');
+
+    // Existing initial-read, remote-transform, and confirmation failures
+    // leave the local cache and the correctly owner-scoped outbox unchanged.
+    firestore.beforeTransform = null;
+    firestore.beforeConfirmation = null;
+    final failure = StateError('fixture remote failure');
+    final route = routes[removals];
+    final key = _episodeJournalKey(route.id);
+    storage.rejectPendingWrite = true;
+    await expectLater(service.setEpisodeWatched(
+      mainUrl: mainUrl, episodeUrl: route.url, watched: false,
+    ), throwsA(same(storage.failure)));
+    storage.rejectPendingWrite = false;
+    expect(box.containsKey(_pendingEpisodeKey), isFalse);
+    expect(firestore.writes, hasLength(removals));
+
+    firestore.rejectTransform = failure;
+    await expectLater(service.setEpisodeWatched(
+      mainUrl: mainUrl, episodeUrl: route.url, watched: false,
+    ), throwsA(same(failure)));
+    final failedWire = box.get(_pendingEpisodeKey) as String;
+    final failed = (jsonDecode(failedWire) as Map<String, dynamic>)[key] as Map;
+    expect(failed['owner_uid'], _profile.uid);
+    expect(failed['watched'], isFalse);
+    expect(service.isEpisodeWatchedCached(mainUrl, route.url), isTrue);
+    expect(firestore.writes, hasLength(removals));
+    firestore.rejectTransform = null;
+
+    firestore.rejectConfirmation = failure;
+    await expectLater(service.setEpisodeWatched(
+      mainUrl: mainUrl, episodeUrl: route.url, watched: false,
+    ), throwsA(same(failure)));
+    expect(service.isEpisodeWatchedCached(mainUrl, route.url), isTrue);
+    expect((jsonDecode(box.get(_pendingEpisodeKey) as String) as Map)[key], isNotNull);
+    expect(firestore.writes, hasLength(removals + 1));
+    firestore.rejectConfirmation = null;
+    await service.setEpisodeWatched(mainUrl: mainUrl, episodeUrl: route.url, watched: false);
+    expect(box.containsKey(_pendingEpisodeKey), isFalse);
+    expect(service.isEpisodeWatchedCached(mainUrl, route.url), isFalse);
+    expect(current, orderedEquals(original.skip(removals)));
+
+    final coldUrl = AnimeWitcherSyncIds.mainUrl('cold');
+    final coldEpisode = AnimeWitcherSyncIds.episodeUrl('cold', 'cold-episode');
+    firestore.snapshots[_episodes]!.add(_doc(_episodes, 'cold', ['cold-episode']));
+    final submittedBeforeCold = firestore.writes.length;
+    firestore.rejectInitialRead = failure;
+    await expectLater(service.setEpisodeWatched(
+      mainUrl: coldUrl, episodeUrl: coldEpisode, watched: false,
+    ), throwsA(same(failure)));
+    expect(firestore.writes, hasLength(submittedBeforeCold));
+    final coldPending = jsonDecode(box.get(_pendingEpisodeKey) as String) as Map;
+    final coldRow = coldPending['cold|cold-episode'] as Map;
+    expect(coldRow['owner_uid'], _profile.uid);
+    expect(coldRow['watched'], isFalse);
+    firestore.rejectInitialRead = null;
+    await service.setEpisodeWatched(mainUrl: coldUrl, episodeUrl: coldEpisode, watched: false);
+    expect(firestore.writes, hasLength(submittedBeforeCold + 1));
+    expect(box.containsKey(_pendingEpisodeKey), isFalse);
+    expect(service.isEpisodeWatchedCached(coldUrl, coldEpisode), isFalse);
+
+    // A real confirmation response for an old profile must not replace
+    // another profile's cache while the confirmation GET is in flight.
+    final hold = firestore.confirmationHold = Completer<void>();
+    final started = firestore.confirmationStarted = Completer<void>();
+    final lateRoute = routes[removals + 1];
+    final late = service.setEpisodeWatched(
+      mainUrl: mainUrl, episodeUrl: lateRoute.url, watched: false,
+    );
+    final other = _profile.copyWith(uid: 'other-owner', documentId: 'other-profile');
+    try {
+      await started.future.timeout(const Duration(seconds: 10));
+      await service.signOut();
+      secure.seed('other-token', profile: other);
+      expect((await service.restoreCachedSession()).isSignedIn, isTrue);
+      firestore.snapshots[_episodes]!.add(FirestoreDocument(
+        id: 'anime', path: 'users/${other.documentId}/$_episodes/anime',
+        fields: {_episodes: ['other-only']},
+      ));
+      expect(await service.watchedEpisodeIds(mainUrl), {'other-only'});
+    } finally {
+      hold.complete();
+    }
+    await late;
+    expect(await service.watchedEpisodeIds(mainUrl), {'other-only'});
+    expect(service.isEpisodeWatchedCached(mainUrl, lateRoute.url), isFalse);
+    expect(held, orderedEquals(original));
+    // Acknowledged old-owner mutations continue to clear their own journal.
+    expect(box.containsKey(_pendingEpisodeKey), isFalse);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    expect(box.containsKey(_pendingEpisodeKey), isFalse);
+    expect(box.get('fixture-unrelated-setting'), 'unchanged');
+  });
+
+  test('virtual watched snapshot iteration failure still prevents an unwatch write', () async {
+    final root = await Directory.systemTemp.createTemp('aw-virtual-unwatch-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    const name = 'virtual_unwatch_copy_fixture';
+    var box = await Hive.openBox<dynamic>(name);
+    await box.close();
+    box = await Hive.openBox<dynamic>(name);
+    final storage = _RouteStorage()..debugBindSettingsBox(box);
+    final secure = _SecureStorage(storage)..seed('fixture-token');
+    final offline = _offlineTransport();
+    addTearDown(() => offline.close(force: true));
+    final firestore = _RouteFirestore(offline);
+    final service = _VirtualUnwatchAccount(storage: storage, secureStorage: secure,
+      auth: _Auth(offline), firestore: firestore, cloudStorage: FirebaseStorageRestClient(dio: offline),
+      functions: _Functions(offline), diagnostics: AppDiagnostics(sink: const NoopDownloadDiagnosticsV2()));
+    expect((await service.restoreCachedSession()).isSignedIn, isTrue);
+    final mainUrl = AnimeWitcherSyncIds.mainUrl('anime');
+    final episodeUrl = AnimeWitcherSyncIds.episodeUrl('anime', 'old');
+    await expectLater(service.setEpisodeWatched(
+      mainUrl: mainUrl, episodeUrl: episodeUrl, watched: false,
+    ), throwsA(same(service.failingSnapshot.failure)));
+    expect(service.watchedReads, [(mainUrl, false)]);
+    expect(service.failingSnapshot.iterations, greaterThan(0));
+    expect(firestore.writes, isEmpty);
+    expect(firestore.documentReads, isEmpty);
+    expect(firestore.transformPaths, isEmpty);
+    final durable = box.get(_pendingEpisodeKey) as String;
+    final row = (jsonDecode(durable) as Map<String, dynamic>)[_episodeJournalKey('old')] as Map;
+    expect(row['owner_uid'], _profile.uid);
+    expect(row['watched'], isFalse);
+    expect(row['episode_id'], 'old');
+    expect(storage.pendingWrites, [durable]);
+    await box.close();
+    box = await Hive.openBox<dynamic>(name);
+    expect(box.get(_pendingEpisodeKey), durable);
+  });
 
   test('reopened episode routes preserve cached and pending membership and exact durable IDs', () async {
     final root = await Directory.systemTemp.createTemp('aw-episode-route-lookup-');

@@ -6548,17 +6548,22 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       item['image_url'] ??
       item['thumbnail'];
 
-  ({Object? artwork, Map<String, dynamic>? exactRow}) Function(int)
+  ({Object? artwork, Object? exactTitles}) Function(int)
   _aniZipEpisodeArtworkLookup(Map<String, dynamic> episodes) {
     Map<int, Object?>? byAbsolute;
     Iterator<dynamic>? remaining;
 
     return (number) {
-      if (number <= 0) return (artwork: null, exactRow: null);
-      final direct = _map(episodes['$number']);
+      if (number <= 0) return (artwork: null, exactTitles: null);
+      final direct = _readEpisodeMap(episodes['$number']);
       // A nonempty exact key wins even if it has no usable artwork.
       if (direct.isNotEmpty) {
-        return (artwork: _aniZipArtworkValue(direct), exactRow: direct);
+        // Snapshot both fields at the same point as the old shallow row
+        // copy, before the caller samples its live artwork setting.
+        return (
+          artwork: _aniZipArtworkValue(direct),
+          exactTitles: direct['title'],
+        );
       }
 
       // All-hit payloads never allocate the index or scan absolute numbers.
@@ -6570,10 +6575,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       }
       final index = byAbsolute!;
       if (index.containsKey(number)) {
-        return (artwork: index[number], exactRow: null);
+        return (artwork: index[number], exactTitles: null);
       }
       final entries = remaining;
-      if (entries == null) return (artwork: null, exactRow: null);
+      if (entries == null) return (artwork: null, exactTitles: null);
       while (entries.moveNext()) {
         final item = _map(entries.current);
         final absolute = _positiveInt(
@@ -6581,10 +6586,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         );
         if (absolute <= 0 || index.containsKey(absolute)) continue;
         final image = index[absolute] = _aniZipArtworkValue(item);
-        if (absolute == number) return (artwork: image, exactRow: null);
+        if (absolute == number) return (artwork: image, exactTitles: null);
       }
       remaining = null;
-      return (artwork: null, exactRow: null);
+      return (artwork: null, exactTitles: null);
     };
   }
 
@@ -6676,12 +6681,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         final image = _text(match.artwork);
         final useArtwork = _useAniZipEpisodeImages && image.isNotEmpty;
         String? englishTitle;
-        final row = match.exactRow;
         if (hasVerifiedTitleWork &&
             useArtwork &&
             match.artwork is String &&
-            row != null &&
-            AniZipEnglishEpisodeTitles.containsEnglishField(row)) {
+            AniZipEnglishEpisodeTitles.containsEnglishTitleMap(
+              match.exactTitles,
+            )) {
           // A missing/fractional number derived from a document id or a
           // truncated season special is not proof of title correspondence.
           if (aniZipMatchesSourceEpisodeNumber(
