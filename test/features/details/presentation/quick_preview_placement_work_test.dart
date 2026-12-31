@@ -36,6 +36,7 @@ const _preview = ValueKey('anime-quick-preview');
 const _summary = ValueKey('quick-preview-summary');
 const _art = ValueKey('quick-preview-artwork');
 const _story = ValueKey('quick-preview-synopsis');
+const _title = ValueKey('quick-preview-title');
 const _choose = ValueKey('anime-preview-choose-list');
 const _detail = ValueKey('preview-placement-details');
 
@@ -154,12 +155,14 @@ class _Fixture {
   final bool reduced;
   final bool virtual;
   final bool cached;
+  String readyTitle = 'رحلة النجوم';
   String readyStory = 'تبدأ الرحلة.';
   late final item = virtual ? _VirtualItem() : _item();
   final storage = MemoryStorageService();
   late final owner = _Owner(storage);
   final responses = <Completer<MultimediaItem?>>[];
   final requestedItems = <MultimediaItem>[];
+  final cachedResults = <MultimediaItem>[];
   final disposed = <int>[];
   final opened = <DetailsRouteExtra>[];
   final hashes = <String>[];
@@ -235,7 +238,11 @@ class _Fixture {
           ref.onDispose(() => disposed.add(generation));
           // The actual native seed provider returns a synchronously warmed
           // projection when cached. This fixture exercises that path too.
-          if (cached) return requested.copyWith(description: readyStory);
+          if (cached) {
+            final value = requested.copyWith(title: readyTitle, description: readyStory);
+            cachedResults.add(value);
+            return value;
+          }
           final gate = Completer<MultimediaItem?>();
           responses.add(gate);
           return gate.future;
@@ -523,6 +530,7 @@ void main() {
         expect(size.duration, Duration.zero);
       }
       expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(t.widget<Text>(find.byKey(_title)).data, f.readyTitle);
       expect(t.widget<Text>(find.byKey(_story)).data, f.readyStory);
       expect(t.takeException(), isNull);
       final route = ModalRoute.of(t.element(f.preview));
@@ -536,9 +544,18 @@ void main() {
       await f.capture(t);
 
       final edges = <({int placements, int painterScales})>[];
-      for (final story in ['تستمر الرحلة.', 'تنتهي الرحلة.']) {
+      // Description alone is not part of MultimediaItem equality, so two
+      // synchronous cached results with only its description changed do not
+      // notify AsyncData listeners. Publish a real changed display title too;
+      // both titles and stories still fit the exact same single-line height.
+      for (final (title, story) in [
+        ('رحلة القمر', 'تستمر الرحلة.'),
+        ('رحلة الشمس', 'تنتهي الرحلة.'),
+      ]) {
         final previous = f.requestedItems.length;
+        final priorSeed = f.cachedResults.last;
         final work = await f.work.during(() async {
+          f.readyTitle = title;
           f.readyStory = story;
           f.invalidate();
           await f.frames(t);
@@ -546,7 +563,13 @@ void main() {
         edges.add(work);
         expect(f.requestedItems, hasLength(previous + 1));
         expect(f.disposed, List<int>.generate(previous, (i) => i));
+        expect(f.cachedResults, hasLength(previous + 1));
+        expect(f.cachedResults.last, isNot(equals(priorSeed)));
+        expect(f.cachedResults.last.url, priorSeed.url);
+        expect(f.cachedResults.last.provider, priorSeed.provider);
+        expect(f.cachedResults.last.contentType, priorSeed.contentType);
         expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(t.widget<Text>(find.byKey(_title)).data, title);
         expect(t.widget<Text>(find.byKey(_story)).data, story);
         expect(t.getRect(summary), summaryRect);
         expect(t.getRect(f.banner), artRect);
@@ -578,6 +601,7 @@ void main() {
       await t.pump();
       expect(find.byKey(_detail), findsOneWidget);
       expect(f.opened, hasLength(1));
+      expect(f.opened.single.item.title, f.item.title);
       expect(f.opened.single.item.description, f.item.description);
       expect(f.taps, 1);
       expect(f.disposed, [0, 1, 2]);
@@ -594,6 +618,7 @@ void main() {
       await t.longPress(f.card);
       await f.frames(t);
       expect(f.requestedItems, hasLength(4));
+      expect(t.widget<Text>(find.byKey(_title)).data, f.readyTitle);
       expect(t.widget<Text>(find.byKey(_story)).data, f.readyStory);
       expect(t.getRect(summary), summaryRect);
       await f.capture(t);
