@@ -13,6 +13,7 @@ jobs:
       github.repository == 'Fares669/AnimeWitcher' &&
       !contains(github.event.head_commit.message, '[character-cast]') &&
       !contains(github.event.head_commit.message, '[instant-details]') &&
+      !contains(github.event.head_commit.message, '[cycle36-gate]') &&
       !contains(github.event.head_commit.message, '[profile-polish]') &&
       !contains(github.event.head_commit.message, '[upcoming-episodes]') &&
       !contains(github.event.head_commit.message, '[compact-preview]') &&
@@ -119,7 +120,8 @@ jobs:
             test/features/search/presentation/search_character_preview_isolation_test.dart
 
   instant-details:
-    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[instant-details]')
+    # A cycle gate must activate its enclosing verification job even on a fixture-only correction.
+    if: github.repository == 'Fares669/AnimeWitcher' && (contains(github.event.head_commit.message, '[instant-details]') || contains(github.event.head_commit.message, '[cycle36-gate]'))
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -149,7 +151,7 @@ jobs:
         run: flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/download_v2/download_background_admission_lifecycle_test.dart --reporter expanded
       - name: Verify tile retirement and physical reader resume before captures
         id: reader_cycle14_gate
-        if: contains(github.event.head_commit.message, '[cycle14-reader-gate]')
+        if: contains(github.event.head_commit.message, '[cycle14-reader-gate]') || contains(github.event.head_commit.message, '[cycle36-gate]')
         timeout-minutes: 6
         run: |
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_reader_tile_budget_test.dart test/features/manga/reader/manga_reader_bmp_bulk_test.dart test/shared/widgets/airing_card_lifecycle_observer_test.dart --reporter expanded
@@ -901,7 +903,7 @@ jobs:
           mapfile -t tests < <({
             git diff --name-only --diff-filter=ACM f34ec66468b52208ec07601c2a886a1670bc372f HEAD -- test | grep '_test.dart$'
             find test/features/details/presentation test/features/manga/presentation test/features/search/presentation test/features/home/presentation test/core/router test/shared/widgets -name '*_test.dart'
-            if [[ "$(git log -1 --format=%B)" == *'[performance-cycle]'* ]]; then
+            if [[ "$(git log -1 --format=%B)" == *'[performance-cycle]'* || "$(git log -1 --format=%B)" == *'[cycle36-gate]'* ]]; then
               find test/core/storage test/core/network test/core/services/gopeed -name '*_test.dart'
               printf '%s\n' test/core/extensions/providers/animewitcher_{cast_batch,details_seed,poster_quality,characters,upcoming_airing}_test.dart
               printf '%s\n' test/features/player/presentation/tizen_video_backend_test.dart
@@ -3495,7 +3497,7 @@ jobs:
 
 
   cycle36-paired-baseline:
-    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle36-baseline]')
+    if: github.repository == 'Fares669/AnimeWitcher' && (contains(github.event.head_commit.message, '[cycle36-baseline]') || contains(github.event.head_commit.message, '[cycle36-gate]'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
