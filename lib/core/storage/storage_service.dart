@@ -1788,6 +1788,30 @@ class StorageService {
     _invalidateHistorySnapshot();
   }
 
+  static ({
+    Object? position,
+    Object? duration,
+    Object? lastStreamUrl,
+    Object? lastEpisodeUrl,
+  }) _historyOpenSnapshot(Object? raw) {
+    // Ordinary eager Hive rows need only these four shallow references.
+    // Snapshot them at the original map-copy point, before a later box
+    // lookup or an item getter can change the prior row. Leave custom or
+    // legacy map validation to the original defensive copy.
+    final row = raw is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(raw.runtimeType)
+        ? raw
+        : raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : null;
+    return (
+      position: row?['position'],
+      duration: row?['duration'],
+      lastStreamUrl: row?['lastStreamUrl'],
+      lastEpisodeUrl: row?['lastEpisodeUrl'],
+    );
+  }
+
   Future<void> recordHistoryOpen(
     MultimediaItem item, {
     String? lastEpisodeUrl,
@@ -1802,24 +1826,27 @@ class StorageService {
     final mainRaw =
         _historyBox.get(_getKey(canonicalUrl)) ??
         _latestHistoryMainEntry(canonicalUrl);
-    final main = mainRaw is Map
-        ? Map<String, dynamic>.from(mainRaw)
-        : <String, dynamic>{};
-    Map<String, dynamic> progressSource = main;
+    final main = _historyOpenSnapshot(mainRaw);
+    var progressSource = main;
     if (lastEpisodeUrl != null && lastEpisodeUrl.isNotEmpty) {
       final episodeRaw = _historyBox.get('EP_${_getKey(lastEpisodeUrl)}');
       if (episodeRaw is Map) {
-        progressSource = Map<String, dynamic>.from(episodeRaw);
-      } else if (main['lastEpisodeUrl'] != lastEpisodeUrl) {
-        progressSource = <String, dynamic>{};
+        progressSource = _historyOpenSnapshot(episodeRaw);
+      } else if (main.lastEpisodeUrl != lastEpisodeUrl) {
+        progressSource = const (
+          position: null,
+          duration: null,
+          lastStreamUrl: null,
+          lastEpisodeUrl: null,
+        );
       }
     }
 
     await saveProgress(
       item,
-      (progressSource['position'] as int?) ?? 0,
-      (progressSource['duration'] as int?) ?? 0,
-      lastStreamUrl: progressSource['lastStreamUrl'] as String?,
+      (progressSource.position as int?) ?? 0,
+      (progressSource.duration as int?) ?? 0,
+      lastStreamUrl: progressSource.lastStreamUrl as String?,
       lastEpisodeUrl: lastEpisodeUrl,
       season: season,
       episode: episode,

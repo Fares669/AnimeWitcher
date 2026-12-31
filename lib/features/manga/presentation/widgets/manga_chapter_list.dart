@@ -363,6 +363,13 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   }
 
   static const _revealStart = Offset(0, -0.045);
+  ({Animation<double> animation, ListRowRevealMotion motion})? _readyReveal;
+  bool _hasReadyRevealRows = false;
+
+  bool get _canShareReadyReveal =>
+      widget.runtimeType == MangaChapterList &&
+      widget.embedded &&
+      !widget.loading;
 
   MangaChapterFilter _filter = MangaChapterFilter.all;
   final _query = ValueNotifier<String>('');
@@ -390,7 +397,15 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   @override
   void didUpdateWidget(covariant MangaChapterList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final reveal = _readyReveal;
+    if (reveal != null &&
+        (!_canShareReadyReveal ||
+            !identical(reveal.animation, widget.transition))) {
+      _readyReveal = null;
+      _hasReadyRevealRows = false;
+    }
     if (!identical(oldWidget.chapters, widget.chapters)) {
+      _hasReadyRevealRows = false;
       _selectedChapterIds.clear();
       _narrowed = null;
       _unread = null;
@@ -423,6 +438,7 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
   @override
   void dispose() {
+    _readyReveal = null;
     final listener = _routeStatusListener;
     if (listener != null) {
       _routeSecondaryAnimation?.removeStatusListener(listener);
@@ -979,6 +995,31 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         )
       : row;
 
+  Widget _revealReadyRow(Widget row) {
+    if (!_hasReadyRevealRows || !_canShareReadyReveal) {
+      _readyReveal = null;
+      return _revealRow(row);
+    }
+    // Lazy delegates can outlive the build that supplied them. Sample the
+    // current widget's animation at admission, as _revealRow always did.
+    final animation = widget.transition;
+    if (animation == null) {
+      _readyReveal = null;
+      return row;
+    }
+    var reveal = _readyReveal;
+    if (reveal == null || !identical(reveal.animation, animation)) {
+      reveal = (
+        animation: animation,
+        motion: ListRowRevealMotion(animation, _revealStart),
+      );
+      _readyReveal = reveal;
+    }
+    // The shared motion is only a projection. Each row keeps its original
+    // fade, render object, listener and current animation-value resample.
+    return reveal.motion.wrap(row);
+  }
+
   Widget _loadingRows(BuildContext context) {
     final loadingLabel =
         AppLocalizations.of(context)?.loading ?? 'جارٍ التحميل...';
@@ -1010,6 +1051,8 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
   @override
   Widget build(BuildContext context) {
     if (widget.chapters.isEmpty) {
+      _readyReveal = null;
+      _hasReadyRevealRows = false;
       if (widget.loading) {
         return _layoutList(context, rows: _loadingRows(context));
       }
@@ -1049,6 +1092,9 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
         downloadedProgress,
       ),
     };
+    final noChapters = chapters.isEmpty;
+    _hasReadyRevealRows = !noChapters && _canShareReadyReveal;
+    if (!_hasReadyRevealRows) _readyReveal = null;
     // Slivers need random access to individual displayed rows, not a
     // second list holding all the same references just to reverse them.
     MangaChapter chapterAt(int index) =>
@@ -1115,11 +1161,11 @@ class _MangaChapterListState extends ConsumerState<MangaChapterList> {
 
     return _layoutList(
       context,
-      emptyNote: chapters.isEmpty ? emptyNote() : null,
+      emptyNote: noChapters ? emptyNote() : null,
       rows: SliverList.separated(
         itemCount: chapters.length,
         separatorBuilder: (_, _) => const Divider(height: 1),
-        itemBuilder: (_, index) => _revealRow(row(chapterAt(index))),
+        itemBuilder: (_, index) => _revealReadyRow(row(chapterAt(index))),
       ),
     );
   }
