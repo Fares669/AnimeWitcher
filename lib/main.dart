@@ -676,12 +676,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) {
-        final mq = MediaQuery.of(context);
         Widget result = child!;
 
         // Phase 1: Density override for TV devices
         // Android TV often reports inflated pixel density; we clamp to 1.0 for standard scaling.
         if (isTv) {
+          final mq = MediaQuery.of(context);
           result = MediaQuery(
             data: mq.copyWith(
               devicePixelRatio: 1.0,

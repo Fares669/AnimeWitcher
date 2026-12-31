@@ -437,7 +437,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         raw = jsonDecode(body);
       } on FormatException {
         if (body.isEmpty) rethrow;
-        for (final line in const LineSplitter().convert(body)) {
+        for (final line in LineSplitter.split(body)) {
           if (line.trim().isEmpty) continue;
           final row = jsonDecode(line);
           if (row is! Map) {

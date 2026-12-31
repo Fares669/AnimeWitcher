@@ -1,0 +1,69 @@
+name: Cycle 62 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle62-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle62-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '377a905965b85ce12d5d3c9117d3a79a0cddc75b' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 62 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/extensions/providers/animewitcher_strict_ndjson_line_work_test.dart test/tools/cycle62_strict_ndjson_line_probe.py test/app_root_media_query_work_test.dart test/tools/cycle62_app_root_media_probe.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure actual strict native NDJSON line work
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle62_strict_ndjson_line_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle62_ndjson-$MODE.log"
+      - name: Measure actual root MediaQuery and inset wrapper creation
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle62_app_root_media_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle62_root_media-$MODE.log"
+      - name: Verify adjacent candidate regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub test/core/extensions/providers/animewitcher_strict_ndjson_line_work_test.dart test/core/extensions/providers/animewitcher_cast_hydrate_work_test.dart test/core/extensions/providers/animewitcher_cast_batch_test.dart test/core/extensions/providers/animewitcher_details_seed_test.dart test/core/extensions/providers/animewitcher_detail_seed_projection_work_test.dart test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart test/core/extensions/providers/animewitcher_mal_batch_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub test/app_root_media_query_work_test.dart test/app_root_theme_reuse_test.dart test/app_root_render_test.dart test/core/widgets/m3_toast_overlay_test.dart --reporter expanded || rc=1
+          exit "$rc"
