@@ -6295,6 +6295,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return 0;
   }
 
+  // Both canonical ListDocuments wrappers and decoded summary rows are
+  // read-only. Ordinary string-key JSON maps already have the semantics of
+  // _map's normalized output. Preserve legacy/custom-map normalization.
+  static final _plainEpisodeMapType = <String, dynamic>{}.runtimeType;
+
+  Map<String, dynamic> _readEpisodeMap(dynamic raw) =>
+      raw is Map<String, dynamic> && raw.runtimeType == _plainEpisodeMapType
+      ? raw
+      : _map(raw);
+
   Future<List<_EpisodeRecord>> _fetchEpisodeSummary(String animeId) async {
     final path = 'anime_list/$animeId/episodes_summery/summery';
     final result = await _getJsonResult(_firestoreUrl(path));
@@ -6307,7 +6317,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (rawEpisodes.isEmpty) return const <_EpisodeRecord>[];
     final output = <_EpisodeRecord>[];
     for (var i = 0; i < rawEpisodes.length; i++) {
-      final source = _map(rawEpisodes[i]);
+      final source = _readEpisodeMap(rawEpisodes[i]);
       output.add(
         _episodeRecord(
           source,
@@ -6393,7 +6403,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       reachedServer = true;
       final documents = _list(result.json['documents']);
       for (final rawDocument in documents) {
-        final document = _map(rawDocument);
+        final document = _readEpisodeMap(rawDocument);
         final wireFields = _readHitMap(document['fields']);
         final fields = _episodeCollectionFields(wireFields);
         final documentId = _text(document['name']).split('/').last;

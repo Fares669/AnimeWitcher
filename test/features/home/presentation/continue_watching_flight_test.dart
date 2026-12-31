@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart'
@@ -10,6 +11,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -27,21 +29,32 @@ import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/player_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
+import 'package:file/file.dart' as package_file;
+import 'package:file/local.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart'
-    show SynchronousFuture, defaultTargetPlatform, listEquals;
+    show SynchronousFuture, defaultTargetPlatform, listEquals, debugPrintSynchronously;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show OffsetLayer, RenderOpacity, RenderParagraph, RenderRepaintBoundary, RenderTransform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as fixture_image;
+import 'package:octo_image/octo_image.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/haptic_probe.dart';
 import '../../../support/memory_storage_service.dart';
+
+part 'continue_watching_preview_native_copy_cases.dart';
 
 class _Local extends MemoryStorageService {
   @override
@@ -215,9 +228,12 @@ class _Journey {
     bool reduced = false,
     TargetPlatform platform = TargetPlatform.iOS,
     Locale locale = const Locale('ar'),
+    Size viewport = _phone,
+    double dpr = 1,
+    DeviceProfile device = const DeviceProfile(),
   }) async {
-    t.view.physicalSize = _phone;
-    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = viewport * dpr;
+    t.view.devicePixelRatio = dpr;
     addTearDown(t.view.reset);
     await t.runAsync(loadArabicSurfaceFonts);
     final storage = _Local();
@@ -256,7 +272,7 @@ class _Journey {
             ),
           ),
           deviceProfileProvider.overrideWith(
-            (_) async => const DeviceProfile(),
+            (_) async => device,
           ),
           downloadsProvider.overrideWith(_Downloads.new),
           downloadedFilesProvider.overrideWith(_Files.new),
@@ -377,6 +393,7 @@ enum _SlotChange {
 }
 
 void main() {
+  continueWatchingPreviewNativeCopyCases();
   final preview = find.byKey(const ValueKey('continue-watching-preview'));
   final artwork = find.byKey(const ValueKey('continue-preview-episode-art'));
   final menu = find.byKey(const ValueKey('continue-preview-actions'));

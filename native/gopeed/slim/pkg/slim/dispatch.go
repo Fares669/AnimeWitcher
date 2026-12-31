@@ -99,9 +99,14 @@ func Dispatch(method, rawPath, rawQuery, body string) string {
 
 	method = strings.ToUpper(strings.TrimSpace(method))
 	cleanPath := strings.TrimSpace(rawPath)
-	query, _ := url.ParseQuery(rawQuery)
-	if query == nil {
-		query = url.Values{}
+	// The common status request has no query. All query consumers only
+	// read values, so a nil map has the same result as an empty one.
+	var query url.Values
+	if rawQuery != "" {
+		query, _ = url.ParseQuery(rawQuery)
+		if query == nil {
+			query = url.Values{}
+		}
 	}
 	bodyBytes := []byte(body)
 
@@ -171,13 +176,13 @@ func Dispatch(method, rawPath, rawQuery, body string) string {
 
 	if strings.HasPrefix(cleanPath, "/api/v1/tasks/") {
 		rest := strings.TrimPrefix(cleanPath, "/api/v1/tasks/")
-		parts := strings.Split(rest, "/")
-		id, err := url.PathUnescape(parts[0])
+		rawID, suffix, hasSuffix := strings.Cut(rest, "/")
+		id, err := url.PathUnescape(rawID)
 		if err != nil || id == "" {
 			return marshalResult(NewErrorResult("param invalid: id", CodeInvalidParam))
 		}
 
-		if len(parts) == 1 {
+		if !hasSuffix {
 			switch method {
 			case "GET":
 				task := eng.GetTask(id)
@@ -203,8 +208,10 @@ func Dispatch(method, rawPath, rawQuery, body string) string {
 				}
 				return marshalResult(NewNilResult())
 			}
-		} else if len(parts) == 2 {
-			switch parts[1] {
+		} else if !strings.Contains(suffix, "/") {
+			// Accept exactly one suffix, as with the previous two-part
+			// route. Never interpret an extra segment as an action.
+			switch suffix {
 			case "status":
 				if method == "GET" {
 					status, err := eng.RuntimeStatus(id)

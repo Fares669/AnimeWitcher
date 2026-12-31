@@ -208,13 +208,11 @@ class EpisodeWatchRepository {
 
   Future<void> _persist(Map<String, _EpisodeWatchState> states) async {
     _cachedStates = states;
+    // The JSON encoder invokes each immutable state's toJson directly.
+    // Avoid eagerly materializing a second map of every watched episode.
     await _storageService.setString(
       _storageKey,
-      jsonEncode(
-        states.map<String, dynamic>(
-          (key, value) => MapEntry(key, value.toJson()),
-        ),
-      ),
+      jsonEncode(states),
     );
     await _storageService.remove(_legacyStorageKey);
     _notifyChanged();

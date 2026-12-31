@@ -3,11 +3,15 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_episode_display.dart';
@@ -578,13 +582,20 @@ class _EpisodePreviewFace extends StatelessWidget {
     }.toList(growable: false);
     Widget image(int i, int? decodeWidth) => i >= artwork.length
         ? const SizedBox.shrink()
-        : CachedNetworkImage(
-            imageUrl: artwork[i],
+        : OctoImage(
+            // The preview gets its own display-sized decode. Reuse the
+            // existing default-cache native loader rather than copying the
+            // entire encoded artwork into Dart again at this larger size.
+            image: !kIsWeb &&
+                    defaultTargetPlatform != TargetPlatform.windows &&
+                    decodeWidth != null
+                ? QueuedPosterImageProvider.defaultCacheDisk(artwork[i])
+                : CachedNetworkImageProvider(artwork[i]),
             fit: BoxFit.cover,
             memCacheWidth: decodeWidth,
             filterQuality: FilterQuality.medium,
-            placeholder: (_, _) => const SizedBox.shrink(),
-            errorWidget: (_, _, _) => image(i + 1, decodeWidth),
+            placeholderBuilder: (_) => const SizedBox.shrink(),
+            errorBuilder: (_, _, _) => image(i + 1, decodeWidth),
           );
     return Material(
       color: Theme.of(context).colorScheme.surfaceContainer,

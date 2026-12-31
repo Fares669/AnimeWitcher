@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -506,3 +506,54 @@ jobs:
           cp test/tools/gopeed_speed_window_probe.py "$stock/test/tools/"
           (cd "$stock" && python3 test/tools/gopeed_speed_window_probe.py --stock --upstream "$UP") | tee "$stocklog"
           diff <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$stocklog") <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$candidate")
+
+  cycle38-gopeed-dispatch-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle38-native]')
+    name: Compare original and current native Gopeed dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native dispatch race, allocation and route witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c38-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c38-candidate.log"
+          stocklog="$RUNNER_TEMP/c38-stock.log"
+          python3 test/tools/gopeed_dispatch_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 6c7a60c5bf2ae77fca89b06bb1ff4ce528a7200e
+          stock="$RUNNER_TEMP/c38-stock"
+          git worktree add --detach "$stock" 6c7a60c5bf2ae77fca89b06bb1ff4ce528a7200e
+          cp native/gopeed/slim/pkg/slim/dispatch_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_dispatch_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_dispatch_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C38_DISPATCH_(STATUS_WIRE|ROUTE_WIRE|ACTION_WIRE|INSTRUMENTED_STATUS_WIRE|CONTROL_WIRE) ' "$stocklog") <(grep -E '^C38_DISPATCH_(STATUS_WIRE|ROUTE_WIRE|ACTION_WIRE|INSTRUMENTED_STATUS_WIRE|CONTROL_WIRE) ' "$candidate")
+
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C38_DISPATCH_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"status", "nonempty", "inactive"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          assert s["status"][0] > c["status"][0] and s["status"][1] > c["status"][1], (s, c)
+          assert all(a <= b for a,b in zip(c["nonempty"], s["nonempty"])), (s,c)
+          assert s["inactive"] == c["inactive"], (s,c)
+          print("C38 native optimized allocation gate passed:", s, c)
+          PY_ALLOC
