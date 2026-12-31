@@ -260,12 +260,14 @@ class _Fixture {
     // next 28-point ring. Measure the real render-object traversal, not a
     // calculated GPU-utilization percentage.
     expect(bodyCount, _stock ? 30 : 0);
-    expect(ancestorsCount, _stock ? greaterThanOrEqualTo(30) : 0);
-    expect(panelCount, _stock ? inInclusiveRange(0, 30) : 0);
-    if (!_stock) {
-      expect(headerCount, 0);
-      expect(catalogueCount, 0);
-    }
+    expect(ancestorsCount, _stock ? 120 : 0);
+    expect(panelCount, _stock ? 30 : 0);
+    // The already-isolated editor still finishes its own focus-loss
+    // transition after unfocus is delivered on the first pump. This costs
+    // ten header paint visits in both stock and candidate; spinner isolation
+    // must neither add nor remove them (or touch the covered catalogue).
+    expect(headerCount, 10);
+    expect(catalogueCount, 0);
     expect(frames.skip(startFrames).toSet().length, greaterThan(1));
     masked(t);
     expect(t.takeException(), isNull);

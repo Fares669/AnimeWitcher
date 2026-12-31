@@ -95,7 +95,68 @@ void customListCoverNativeCopyCases() {
           debugPrintSynchronously('C39_COVER_ROUTE $tag $phase $url size=${geometry.width}x${geometry.height} budget=$budget decoded=${frame.width}x${frame.height} requests=$requests results=$results reads=$reads bytes=$bytes rgba=$hash');
           return hash;
         }
-        Future<void> paint(String phase) async => debugPrintSynchronously('C39_COVER_FRAME $tag $phase ${await coverFrameHash(t, _capture)}');
+        Future<void> paint(String phase) async {
+          // A real file decode can finish on the frame after an animation
+          // was sampled. Require the complete, unmasked tree to have no
+          // scheduled animation/layout frame and the exact same pixels on
+          // three successive real-time polls. Do not record a transient
+          // dialog or image fade as a settled frame.
+          String? previous;
+          var stable = 0;
+          for (var i = 0; i < 80; i++) {
+            await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+            await t.pump(const Duration(milliseconds: 16));
+            if (t.binding.hasScheduledFrame || t.binding.transientCallbackCount != 0) {
+              previous = null;
+              stable = 0;
+              continue;
+            }
+            final hash = await coverFrameHash(t, _capture);
+            stable = hash == previous ? stable + 1 : 1;
+            previous = hash;
+            if (stable == 3) {
+              debugPrintSynchronously('C39_COVER_FRAME $tag $phase $hash');
+              return;
+            }
+          }
+          fail('$tag $phase did not paint three stable idle full frames; ${diag()}');
+        }
+        Finder gridLeaf(MultimediaItem item) => find.descendant(
+          of: _posterCard(item.title),
+          matching: find.byWidgetPredicate((w) => coverFixtureSource(w)?.url == item.posterUrl),
+        );
+        Finder gridRaw(MultimediaItem item) => find.descendant(
+          of: gridLeaf(item),
+          matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+        );
+        Future<void> verifyGridBackdrop() async {
+          // The picker is translucent: the actual details grid still paints
+          // behind its barrier. A mounted card is not proof its separate
+          // poster-cache image has decoded. Wait for and verify the real
+          // larger grid artwork before pushing the dialog, then settle its
+          // existing fade. The corrupt default-cache cover has a deliberately
+          // valid, separately seeded grid image.
+          final photos = [(itemA, first), (itemB, second), (itemBad, third)];
+          await waitFor(() => photos.every((entry) => gridRaw(entry.$1).evaluate().length == 1), 'all three actual grid backdrop frames');
+          for (final (item, source) in photos) {
+            expect(gridLeaf(item), findsOneWidget);
+            final mounted = t.widget<OctoImage>(gridLeaf(item));
+            final provider = coverFixtureSource(mounted)!;
+            expect(provider.cacheManager, same(posterCacheManager));
+            final width = mounted.image is ResizeImage ? (mounted.image as ResizeImage).width : null;
+            final key = await mounted.image.obtainKey(ImageConfiguration.empty);
+            final expected = await ResizeImage.resizeIfNeeded(width, null, CachedNetworkImageProvider(item.posterUrl, cacheManager: posterCacheManager)).obtainKey(ImageConfiguration.empty);
+            expect(key, expected);
+            expect(imageCache.statusForKey(key).pending, isFalse);
+            expect(imageCache.statusForKey(key).keepAlive, isTrue);
+            final image = t.widget<RawImage>(gridRaw(item)).image!;
+            final hash = await verifyCoverRgba(t, image, source, width ?? 640);
+            debugPrintSynchronously('C39_COVER_GRID $tag ${item.posterUrl} budget=$width decoded=${image.width}x${image.height} rgba=$hash');
+          }
+          await settle();
+          await t.pumpAndSettle();
+          expect(ModalRoute.of(t.element(_posterCard(itemA.title)))?.animation?.status, AnimationStatus.completed);
+        }
         void cold(String url) => expect(local.counts(url), (1, 1, native ? 0 : 1, native ? 0 : encoded[url]!.length));
         const rowSize = Size.square(48), choiceSize = Size.square(44);
         ui.Image? initialImage, pickedImage;
@@ -116,6 +177,7 @@ void customListCoverNativeCopyCases() {
           expect(_posterCard(itemA.title), findsOneWidget);
           expect(_posterCard(itemB.title), findsOneWidget);
           expect(_posterCard(itemBad.title), findsOneWidget);
+          await verifyGridBackdrop();
           await _tap(t, _action('custom-list-actions'));
           await _tap(t, _action('custom-list-choose-cover'));
           // Selected poster cover starts with its public title choices shown.
@@ -138,6 +200,8 @@ void customListCoverNativeCopyCases() {
           expect(find.descendant(of: cover(badChoice), matching: find.text(coverBad.preset.symbol)), findsOneWidget);
           expect(t.getSize(cover(badChoice)), choiceSize);
           for (final url in [a,b,bad]) cold(url);
+          expect(ModalRoute.of(t.element(find.byType(AlertDialog)))?.animation?.status, AnimationStatus.completed);
+          for (final item in [itemA, itemB, itemBad]) expect(gridRaw(item), findsOneWidget);
           final (requests, results, reads, bytes) = local.counts(bad);
           debugPrintSynchronously('C39_COVER_ERROR $tag $bad requests=$requests results=$results reads=$reads bytes=$bytes fallback=true');
           await paint('picker');
