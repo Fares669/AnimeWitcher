@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_identity.dart';
+import 'package:crypto/crypto.dart';
 
 void main() {
   test('logical id is stable for the same logical episode', () {
@@ -165,6 +168,42 @@ void main() {
       providerId: 'anime3rb',
     );
     expect({nativeId, witanimeId, anime3rbId}, hasLength(3));
+  });
+
+  test('built-in provider scope reuse keeps exact legacy SHA and logical IDs', () {
+    String digest(String value) => sha256.convert(utf8.encode(value)).toString();
+    String? oldScope(String? raw) {
+      final id = raw?.trim() ?? '';
+      if (id.isEmpty || id == 'com.fares669.animewitcher.native' ||
+          id == 'AnimeWitcher' || id == 'Local' || id == 'Remote') {
+        return null;
+      }
+      return digest(id);
+    }
+    const providers = <String?>[
+      null, '', '   ', 'com.fares669.animewitcher.native', ' AnimeWitcher ',
+      'Local', 'Remote', 'witanime', 'anime3rb', ' witanime ', '\tanime3rb\n',
+      'Witanime', 'ANIME3RB', 'witanime-custom', 'anime3rb-custom',
+      'local', ' remote-provider ', 'مزود آخر', '🌙-provider',
+      'witanime\u001funknown',
+    ];
+    const animeId = ' sample / title ';
+    const episodeKey = ' ep:07 ';
+    const variantKey = ' sub|1080p ';
+    for (final provider in providers) {
+      final scope = oldScope(provider);
+      expect(downloadProviderScopeV2(provider), scope, reason: provider);
+      final canonical = scope == null
+          ? [animeId.trim(), episodeKey.trim(), variantKey.trim()].join('\u001f')
+          : jsonEncode(['provider', scope, animeId.trim(), episodeKey.trim(), variantKey.trim()]);
+      final expected = 'dl_${digest(canonical).substring(0, 32)}';
+      expect(logicalDownloadIdFor(animeId: animeId, episodeKey: episodeKey,
+        variantKey: variantKey, providerId: provider).value, expected, reason: provider);
+    }
+    expect(downloadProviderScopeV2('witanime'),
+      'caeffbfd5b24e2e5f6e8722016262d16283572acf0a991be2be52be3100c70b6');
+    expect(downloadProviderScopeV2('anime3rb'),
+      '99b036b0c265d63d13d5bad84b7251b42bd4f8343fb6cccd4de60979b6f39a88');
   });
 
   test('generated task parser rejects malformed IDs without broad prefix ownership', () {

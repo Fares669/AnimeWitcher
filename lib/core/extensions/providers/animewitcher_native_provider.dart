@@ -681,12 +681,17 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return output;
   }
 
+  // Firestore resource identity uses the literal final segment. Unlike
+  // _lastPathSegment, a trailing separator denotes an empty segment.
+  String _literalDocumentId(String name) =>
+      name.substring(name.lastIndexOf('/') + 1);
+
   Map<String, dynamic> _firestoreDocumentHit(dynamic raw) {
     final document = _readHitMap(raw);
     if (document.isEmpty) return <String, dynamic>{};
     final hit = _firestoreFields(document['fields']);
     final name = _text(document['name']);
-    final id = name.isEmpty ? '' : name.split('/').last;
+    final id = name.isEmpty ? '' : _literalDocumentId(name);
     if (id.isNotEmpty) {
       hit.putIfAbsent('objectID', () => id);
       hit.putIfAbsent('anime_id', () => id);
@@ -4038,7 +4043,8 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         : _map(rawDocument);
     if (document.isEmpty) return null;
     final documentName = _text(document['name']);
-    final documentId = documentName.isEmpty ? '' : documentName.split('/').last;
+    final documentId =
+        documentName.isEmpty ? '' : _literalDocumentId(documentName);
     return _mangaChapterFromFields(
       _firestoreFields(document['fields']),
       mangaId: mangaId,
@@ -6528,7 +6534,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         final document = _readEpisodeMap(rawDocument);
         final wireFields = _readHitMap(document['fields']);
         final fields = _episodeCollectionFields(wireFields);
-        final documentId = _text(document['name']).split('/').last;
+        final documentId = _literalDocumentId(_text(document['name']));
         var id = _text(fields['doc_id']);
         if (id.isEmpty) id = documentId;
         output.add(
