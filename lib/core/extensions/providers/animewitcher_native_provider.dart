@@ -6399,7 +6399,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       'ep',
       'number',
     ]) {
-      final raw = rawEpisodeNumberForDisplay(source[key]);
+      final value = source[key];
+      // A native int already stringifies to the exact signed decimal text
+      // accepted by the display validator. Preserve web and all other inputs.
+      final raw = !kIsWeb && value is int
+          ? value.toString()
+          : rawEpisodeNumberForDisplay(value);
       if (raw != null) return raw;
     }
     return null;

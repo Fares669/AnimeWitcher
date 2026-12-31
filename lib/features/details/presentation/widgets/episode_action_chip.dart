@@ -49,6 +49,19 @@ class _EpisodeActionChipState extends State<EpisodeActionChip> {
 
   static void _consumeDisabledTap() {}
 
+  void _hoverChanged(bool hovered) {
+    if (widget.runtimeType == EpisodeActionChip &&
+        widget.enabled &&
+        (widget.color != null || widget.child != null)) {
+      // A fixed-colour glyph or supplied child cannot change with this
+      // hover. Keep the latent state for a later ordinary-glyph config;
+      // Tooltip and InkWell still receive their own pointer events.
+      _hovered = hovered;
+      return;
+    }
+    setState(() => _hovered = hovered);
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -89,8 +102,8 @@ class _EpisodeActionChipState extends State<EpisodeActionChip> {
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+        onEnter: (_) => _hoverChanged(true),
+        onExit: (_) => _hoverChanged(false),
         child: Semantics(
           button: true,
           label: widget.tooltip,

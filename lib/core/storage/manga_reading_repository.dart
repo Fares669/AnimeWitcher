@@ -338,6 +338,15 @@ class MangaReadingRepository {
     final pageCount = progress.pageCount < 0 ? 0 : progress.pageCount;
     final maxPage = pageCount <= 0 ? 0 : pageCount - 1;
     final pageIndex = progress.pageIndex.clamp(0, maxPage).toInt();
+    // The final progress model is immutable and this private result is only
+    // serialized or read for scalar sync fields. Normal native checkpoints
+    // need no second model. Keep the old clamp/copy for changed values and
+    // for the web's numeric representation.
+    if (!kIsWeb &&
+        pageIndex == progress.pageIndex &&
+        pageCount == progress.pageCount) {
+      return progress;
+    }
     return progress.copyWith(pageIndex: pageIndex, pageCount: pageCount);
   }
 

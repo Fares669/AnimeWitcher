@@ -127,6 +127,166 @@ int _previousReadInt(Object? raw) => int.tryParse(raw?.toString() ?? '') ?? 0;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('240 native manga checkpoints keep exact writes syncs and clamp behavior', () async {
+    var box = await _openFixture();
+    const chapters = 4;
+    const pages = 60;
+    final ids = [for (var chapter = 0; chapter < chapters; chapter++) 'checkpoint-$chapter'];
+    final keys = [for (final id in ids) _key(_manga, id)];
+    await box.putAll({
+      for (var chapter = 0; chapter < chapters; chapter++) keys[chapter]:
+        jsonEncode(MangaReadingProgress(mangaId: _manga, chapterId: ids[chapter],
+          pageIndex: 0, pageCount: pages, updatedAt: 100 + chapter,
+          isBookmarked: chapter.isEven).toJson()),
+    });
+    await box.close();
+    box = await Hive.openBox<dynamic>(_boxName);
+    final storage = _Storage()..debugBindSettingsBox(box);
+    var owner = 'account-a';
+    final cloudReads = <(String, String, String)>[];
+    final enqueues = <(String, String, List<String>, bool)>[];
+    final foregroundSyncs = <(String, String, List<String>, bool)>[];
+    List<List<Object?>> syncProjection(
+      Iterable<(String, String, List<String>, bool)> rows,
+    ) => [for (final row in rows) [row.$1, row.$2, row.$3, row.$4]];
+    var changes = 0;
+    final repo = MangaReadingRepository(storage,
+      isCloudRead: (manga, chapter) {
+        cloudReads.add((owner, manga, chapter));
+        return owner == 'account-b' && chapter == ids.last;
+      },
+      enqueueReadStates: (manga, ids, read) async {
+        enqueues.add((owner, manga, ids.toList(growable: false), read));
+      },
+      syncReadStates: (manga, ids, read) async {
+        foregroundSyncs.add((owner, manga, ids.toList(growable: false), read));
+      },
+      onChanged: () => changes++,
+    );
+    final expectedWrites = <(String, String?)>[];
+    final expectedReads = <String>[];
+    final expectedCloudReads = <(String, String, String)>[];
+    final finalWires = <String>[];
+
+    // Actual autosave-shaped writes: four chapters, each with a valid
+    // checkpoint on every page, including the completion transition. The
+    // second owner has already read its last chapter remotely, so that
+    // save must still avoid a duplicate enqueue.
+    // C59_MANGA_CHECKPOINT_TRACE_BEGIN
+    for (var chapter = 0; chapter < chapters; chapter++) {
+      owner = chapter < 2 ? 'account-a' : 'account-b';
+      for (var page = 0; page < pages; page++) {
+        final progress = MangaReadingProgress(
+          mangaId: _manga, chapterId: ids[chapter], pageIndex: page,
+          pageCount: pages, updatedAt: 1000 + chapter * pages + page,
+          isRead: page == pages - 1, isBookmarked: chapter.isEven,
+        );
+        final wire = jsonEncode(progress.toJson());
+        await repo.save(progress);
+        expect(storage.writes.last, (keys[chapter], wire));
+        expect(box.get(keys[chapter]), wire);
+        expect(jsonEncode(progress.toJson()), wire);
+        expectedWrites.add((keys[chapter], wire));
+        expectedReads.add(keys[chapter]);
+        expectedCloudReads.add((owner, _manga, ids[chapter]));
+        if (page == pages - 1) finalWires.add(wire);
+      }
+    }
+    // C59_MANGA_CHECKPOINT_TRACE_END
+
+    expect(storage.reads, expectedReads);
+    expect(storage.writes, expectedWrites);
+    expect(storage.writes, hasLength(chapters * pages));
+    expect(cloudReads, expectedCloudReads);
+    expect(changes, chapters * pages);
+    expect(syncProjection(enqueues), [
+      ['account-a', _manga, [ids[0]], true],
+      ['account-a', _manga, [ids[1]], true],
+      ['account-b', _manga, [ids[2]], true],
+    ]);
+    expect(foregroundSyncs, isEmpty);
+    expect([for (final key in keys) box.get(key)], finalWires);
+    await box.close();
+    box = await Hive.openBox<dynamic>(_boxName);
+    storage.debugBindSettingsBox(box);
+    expect([for (final key in keys) box.get(key)], finalWires);
+    final writesWire = jsonEncode([for (final write in storage.writes) [write.$1, write.$2]]);
+    final enqueuesWire = jsonEncode([for (final sync in enqueues)
+      [sync.$1, sync.$2, sync.$3, sync.$4]]);
+    debugPrint('C59_MANGA_CHECKPOINT_WIRE saves=${chapters * pages} '
+        'reads=${storage.reads.length} writes=${storage.writes.length} '
+        'cloudReads=${cloudReads.length} notifications=$changes enqueues=${enqueues.length} '
+        'writesSha=${_digest(writesWire)} reopenedSha=${_digest(jsonEncode(finalWires))} '
+        'syncSha=${_digest(enqueuesWire)}');
+
+    // The old clamp and copy remain necessary for invalid/out-of-range
+    // values. Include already-normalized zero/single/very large native int
+    // boundaries, whose saved scalar values also match the old writer.
+    const large = 1 << 62;
+    final limits = <(int, int)>[
+      (-4, 10), (99, 10), (1, -5), (0, 0), (8, 0), (-4, 0),
+      (0, 1), (1, 1), (large, large), (large - 1, large),
+      (-large, large), (large, -large),
+    ];
+    owner = 'account-a';
+    storage.reads.clear();
+    storage.writes.clear();
+    cloudReads.clear();
+    enqueues.clear();
+    changes = 0;
+    final expectedEdges = <(String, String?)>[];
+    final expectedEdgeEnqueues = <(String, String, List<String>, bool)>[];
+    // C59_MANGA_CLAMP_TRACE_BEGIN
+    for (var i = 0; i < limits.length; i++) {
+      final (index, count) = limits[i];
+      final input = MangaReadingProgress(mangaId: _manga, chapterId: 'edge-$i',
+        pageIndex: index, pageCount: count, updatedAt: 5000 + i,
+        isRead: i % 3 == 0, isBookmarked: i.isOdd);
+      final key = _key(input.mangaId, input.chapterId);
+      final original = jsonEncode(input.toJson());
+      // Exact old normalization oracle. Its copy is test-only and does not
+      // invoke the repository's private normalization path.
+      final oldCount = count < 0 ? 0 : count;
+      final oldMax = oldCount <= 0 ? 0 : oldCount - 1;
+      final oldIndex = index.clamp(0, oldMax).toInt();
+      final wire = jsonEncode(input.copyWith(pageIndex: oldIndex, pageCount: oldCount).toJson());
+      await repo.save(input);
+      expectedEdges.add((key, wire));
+      if (input.isRead) expectedEdgeEnqueues.add((owner, _manga, [input.chapterId], true));
+      expect(box.get(key), wire);
+      expect(jsonEncode(input.toJson()), original);
+    }
+    // C59_MANGA_CLAMP_TRACE_END
+    expect(storage.writes, expectedEdges);
+    expect(storage.reads, [for (final edge in expectedEdges) edge.$1]);
+    expect(cloudReads, [for (var i = 0; i < limits.length; i++) (owner, _manga, 'edge-$i')]);
+    expect(syncProjection(enqueues), syncProjection(expectedEdgeEnqueues));
+    expect(changes, limits.length);
+    expect(foregroundSyncs, isEmpty);
+    debugPrint('C59_MANGA_CLAMP_WIRE saves=${limits.length} writes=${storage.writes.length} '
+        'enqueues=${enqueues.length} wireSha=${_digest(jsonEncode([for (final write in storage.writes) [write.$1, write.$2]]))}');
+
+    // Rejected writes keep the prior durable value and do not notify or
+    // enqueue, even for the newly reused already-normalized input.
+    storage.rejectKey = keys.first;
+    final beforeFailure = box.get(keys.first);
+    final writesBeforeFailure = storage.writes.length;
+    final changesBeforeFailure = changes;
+    final enqueuesBeforeFailure = enqueues.length;
+    final readsBeforeFailure = storage.reads.length;
+    final cloudBeforeFailure = cloudReads.length;
+    await expectLater(repo.save(MangaReadingProgress(mangaId: _manga,
+      chapterId: ids.first, pageIndex: 2, pageCount: pages, updatedAt: 9000,
+      isBookmarked: true)), throwsA(same(storage.failure)));
+    expect(box.get(keys.first), beforeFailure);
+    expect(storage.writes, hasLength(writesBeforeFailure));
+    expect(changes, changesBeforeFailure);
+    expect(enqueues, hasLength(enqueuesBeforeFailure));
+    expect(storage.reads, hasLength(readsBeforeFailure + 1));
+    expect(cloudReads, hasLength(cloudBeforeFailure + 1));
+    expect(cloudReads.last, (owner, _manga, ids.first));
+  });
+
   test('reopened manga progress preserves visible and bulk-write wire across typed integer hydration', () async {
     var box = await _openFixture();
     final seeds = List<MangaReadingProgress>.generate(_count, _seed);
