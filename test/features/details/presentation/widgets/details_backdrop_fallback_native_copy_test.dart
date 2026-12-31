@@ -163,7 +163,10 @@ void main() {
       MultimediaItem item(String id, {String poster = '', String? banner}) => MultimediaItem(title: 'رحلة مصورة $id', url: '$prefix/title/$id', posterUrl: poster, bannerUrl: banner, contentType: MultimediaContentType.manga);
       final sparse = item('first');
       final resolved = item('first', poster: cover);
-      final state = ValueNotifier((item: sparse, loading: true));
+      // A metadata publication is an edge even when catalogue identity is
+      // unchanged. MultimediaItem equality deliberately omits bannerUrl;
+      // ValueNotifier must not swallow an artwork-only fixture update.
+      final state = ValueNotifier((item: sparse, loading: true, revision: 0));
       final hero = find.byType(DetailsDesktopHero);
       Finder backdrop() => find.descendant(of: hero, matching: find.byWidgetPredicate((w) => w is FallbackPosterImage && w.preferBanner));
       final small = find.byKey(_small);
@@ -263,7 +266,7 @@ void main() {
                 ),
               ),
               home: Scaffold(
-                body: ValueListenableBuilder<({MultimediaItem item, bool loading})>(
+                body: ValueListenableBuilder<({MultimediaItem item, bool loading, int revision})>(
                   valueListenable: state,
                   builder: (_, value, _) {
                     final current = value.item;
@@ -292,7 +295,7 @@ void main() {
         expect(find.byKey(const ValueKey('details-poster-loading')), findsOneWidget);
         expect(defaultFiles.requests, isEmpty);
         await paint('metadata-pending');
-        state.value = (item: resolved, loading: false);
+        state.value = (item: resolved, loading: false, revision: state.value.revision + 1);
         await t.pump();
         await waitFor(() => service.lookups == 1 && raw(small,cover).evaluate().length == 1, 'lookup pending; small real cover ready');
         final smallHash = await verify(small, cover, gridCover, smallBudget(), 'small-first', fallback: false, isSmall: true);
@@ -332,8 +335,15 @@ void main() {
           await paint('restored');
         }
         final previous = defaultFiles.counts(cover), previousGrid = gridCounts(cover);
-        state.value = (item: item('first', poster: cover, banner: banner), loading: false);
+        final retainedHero = t.element(hero);
+        final healthy = item('first', poster: cover, banner: banner);
+        expect(healthy, state.value.item, reason: 'Same catalogue identity; the banner-only publication must still reach Details.');
+        expect(healthy.bannerUrl, banner);
+        state.value = (item: healthy, loading: false, revision: state.value.revision + 1);
         await t.pump();
+        expect(t.element(hero), same(retainedHero));
+        expect(t.widget<DetailsDesktopHero>(hero).displayItem.bannerUrl, banner);
+        expect(t.widget<FallbackPosterImage>(backdrop()).imageUrl, banner);
         await verify(backdrop(), banner, healthyBanner, largeBudget(), 'healthy-replacement', fallback: false, isSmall: false, sourceWidth: 960);
         expect(leaf(backdrop(),cover), findsNothing);
         expect(await verify(small, cover, gridCover, smallBudget(), 'small-unchanged', fallback: false, isSmall: true), smallHash);
@@ -347,7 +357,7 @@ void main() {
         // be confused. An actual terminal decode error shows the stock
         // backdrop error placeholder, not an invented new source.
         final badHold = defaultFiles.gates[bad] = Completer<void>();
-        state.value = (item: item('second', poster: bad), loading: false);
+        state.value = (item: item('second', poster: bad), loading: false, revision: state.value.revision + 1);
         await t.pump();
         await waitFor(() => (defaultFiles.results[bad] ?? 0) == 1 && leaf(backdrop(),bad).evaluate().length == 1, 'corrupt explicit backdrop held');
         final badLeaf = t.widget<OctoImage>(leaf(backdrop(),bad));
