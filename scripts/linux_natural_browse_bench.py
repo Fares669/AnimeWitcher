@@ -59,6 +59,7 @@ def pixels(path):
 
 def wait_window(proc, directory):
     last=''
+    activated=set()
     deadline=time.monotonic()+120
     attempt=0
     while time.monotonic()<deadline:
@@ -75,9 +76,12 @@ def wait_window(proc, directory):
             wid=fields[0]
             info=command("xwininfo","-id",wid,check=False)
             if "IsViewable" not in info:continue
-            command("wmctrl","-ia",wid,check=False)
-            command("wmctrl","-ir",wid,"-b","add,maximized_vert,maximized_horz",check=False)
-            time.sleep(3)
+            if wid not in activated:
+                command("wmctrl","-ia",wid,check=False)
+                activated.add(wid)
+                time.sleep(3)
+            # Keep the app's ordinary default size; resizing before its first
+            # frame can make the Impeller embedder wait for a different size.
             active=command("xprop","-root","_NET_ACTIVE_WINDOW",check=False)
             path=snapshot(directory/"window-check.png")
             colors,count=pixels(path)
@@ -103,16 +107,18 @@ def wait_window(proc, directory):
     raise RuntimeError("no actual nonblack AnimeWitcher window frames")
 
 def safe_native_diagnostics(path):
-    # Guest-only app, but avoid publishing raw logs or URLs/secrets.
-    allow=re.compile(r"(flutter|impeller|vulkan|egl|glx|gdk|gtk|opengl|window|render|fatal|segmentation|unhandled exception)",re.I)
-    lines=[]
-    for line in path.read_text(errors="replace").splitlines():
-        if not allow.search(line):continue
-        line=re.sub(r'https?://\S+', '[url redacted]', line)
-        line=re.sub(r'(?i)(bearer|token|api[_ -]?key|secret|password)[:= ]+\S+',r'\1=[redacted]',line)
-        line=re.sub(r'[A-Za-z0-9_-]{28,}', '[redacted]', line)
-        lines.append(line[:240])
-    print("LINUX_AB_NATIVE_DIAGNOSTICS "+json.dumps({"matching_lines":len(lines),"tail":lines[-20:]},ensure_ascii=False),flush=True)
+    # Category counts only; never publish arbitrary log contents.
+    log=path.read_text(errors="replace").lower()
+    categories={
+        "impeller_opengles": r"using the impeller rendering backend \(opengles",
+        "impeller_vulkan": r"using the impeller rendering backend \(vulkan",
+        "gl_frame_size_timeout": r"timed out waiting for opengl frame of size",
+        "alsa_mixer_missing": r"can.t attach card to mixer",
+        "egl_failure": r"egl_bad|failed to create egl",
+        "unhandled_exception": r"unhandled exception",
+        "fatal": r"fatal error|segmentation fault",
+    }
+    print("LINUX_AB_NATIVE_DIAGNOSTICS "+json.dumps({k:len(re.findall(v,log)) for k,v in categories.items()}),flush=True)
 
 def process_stats(proc):
     try:

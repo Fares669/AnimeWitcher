@@ -27,7 +27,7 @@ jobs:
       - name: Install same Linux runtime and GUI test tools
         run: |
           sudo apt-get update -o Acquire::Retries=5
-          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev xvfb xauth xdotool wmctrl openbox x11-apps x11-xserver-utils dbus-x11 imagemagick tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng python3-psutil python3-pil mesa-utils mesa-vulkan-drivers vulkan-tools
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config libgtk-3-dev libx11-dev libxi-dev liblzma-dev libmpv-dev libasound2-dev libsecret-1-dev xvfb xauth xdotool wmctrl openbox x11-apps x11-utils x11-xserver-utils dbus-x11 imagemagick tesseract-ocr tesseract-ocr-ara tesseract-ocr-eng python3-psutil python3-pil mesa-utils mesa-vulkan-drivers vulkan-tools
           uname -a
           lscpu | grep -E '^(Architecture|CPU\(s\)|Model name)'
       - name: Download and verify exact public v1.7.0 Linux release
@@ -57,6 +57,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
           set -euo pipefail
+          for tool in xwininfo xprop xwd wmctrl xdotool import tesseract; do command -v "$tool"; done
           mkdir -p "$RUNNER_TEMP/linux-ab-results"
           dbus-run-session -- xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX' bash -c '
             openbox >/dev/null 2>&1 &
