@@ -14,6 +14,7 @@ import '../../../support/memory_storage_service.dart';
 import 'firestore_wire_fixture.dart';
 
 const _stock = bool.fromEnvironment('AW_MANGA_CHAPTER_PREFIX_STOCK');
+const _rowCopyStock = _stock || bool.fromEnvironment('AW_MANGA_CHAPTER_ROW_COPY_STOCK');
 const _root = 'projects/animewitcher-1c66d/databases/(default)/documents/';
 const _count = 1000;
 const _date = '2026-01-02T03:04:05Z';
@@ -31,6 +32,32 @@ double _number(int n) => n.toDouble() + (n.isEven ? 0.5 : 0.0);
 
 // Only temporary paired jobs wire the actual source encoding counter.
 int? _encodes(AnimeWitcherNativeProvider provider) => null;
+int? _summaryCopies(AnimeWitcherNativeProvider provider) => null;
+
+void _rowWork(
+  AnimeWitcherNativeProvider provider, {
+  required int beforeMap,
+  required int? beforeSummary,
+  required String phase,
+  required int oldMaps,
+  required int newMaps,
+  required int oldSummary,
+}) {
+  final maps = provider.debugMapNormalizations - beforeMap;
+  expect(maps, _rowCopyStock ? oldMaps : newMaps, reason: phase);
+  final after = _summaryCopies(provider);
+  final copies = beforeSummary == null || after == null
+      ? null
+      : after - beforeSummary;
+  if (copies != null) {
+    expect(copies, _rowCopyStock ? oldSummary : 0, reason: phase);
+  }
+  debugPrintSynchronously(
+    'MANGA_CHAPTER_ROW_WORK stock=$_rowCopyStock phase=$phase '
+    'maps=$maps summary_copies=$copies',
+  );
+}
+
 
 String _digest(Object value) =>
     sha256.convert(utf8.encode(jsonEncode(value))).toString();
@@ -288,6 +315,8 @@ void main() {
     addTearDown(f.dio.close);
     final p = f.provider;
     final before = _encodes(p);
+    final beforeMap = p.debugMapNormalizations;
+    final beforeSummary = _summaryCopies(p);
     final rows = await p.getMangaChapters(_url(f.mangaId));
     final actual = _json(rows);
     expect(actual, _json([
@@ -297,6 +326,10 @@ void main() {
     expect(rows, hasLength(1004));
     expect(f.trace, ['summary']);
     _work(f, before, phase: 'summary', oldCalls: 1005, newCalls: 1);
+    _rowWork(
+      p, beforeMap: beforeMap, beforeSummary: beforeSummary,
+      phase: 'summary', oldMaps: 1, newMaps: 1, oldSummary: 1008,
+    );
     expect(() => rows.add(rows.first), throwsUnsupportedError);
 
     // URI path decoding and cache use the same canonical title ID as stock.
@@ -306,6 +339,10 @@ void main() {
     expect(identical(warm.first, rows.first), isTrue);
     expect(f.trace, ['summary']);
     _work(f, before, phase: 'summary_warm', oldCalls: 1005, newCalls: 1);
+    _rowWork(
+      p, beforeMap: beforeMap, beforeSummary: beforeSummary,
+      phase: 'summary_warm', oldMaps: 1, newMaps: 1, oldSummary: 1008,
+    );
     debugPrintSynchronously(
       'MANGA_CHAPTER_PREFIX_SUMMARY stock=$_stock rows=${rows.length} '
       'requests=1 json_sha=${_digest(actual)} request_sha=${f.requestDigest}',
@@ -317,6 +354,8 @@ void main() {
     addTearDown(f.dio.close);
     final p = f.provider;
     final before = _encodes(p);
+    final beforeMap = p.debugMapNormalizations;
+    final beforeSummary = _summaryCopies(p);
     final rows = await p.getMangaChapters(_url(f.mangaId));
     final actual = _json(rows);
     final extras = _extrasExpected(f.mangaId, direct: true);
@@ -334,12 +373,20 @@ void main() {
     // Invalid summary rows never compute a prefix. The collection creates
     // exactly one on first valid row, despite two independent loaders.
     _work(f, before, phase: 'collection', oldCalls: 1005, newCalls: 1);
+    _rowWork(
+      p, beforeMap: beforeMap, beforeSummary: beforeSummary,
+      phase: 'collection', oldMaps: 2017, newMaps: 1, oldSummary: 3,
+    );
     expect(() => rows.add(rows.first), throwsUnsupportedError);
     final warm = await p.getMangaChapters('${_url(f.mangaId)}/');
     expect(_json(warm), actual);
     expect(identical(warm.first, rows.first), isTrue);
     expect(f.trace, ['summary', 'collection']);
     _work(f, before, phase: 'collection_warm', oldCalls: 1005, newCalls: 1);
+    _rowWork(
+      p, beforeMap: beforeMap, beforeSummary: beforeSummary,
+      phase: 'collection_warm', oldMaps: 2017, newMaps: 1, oldSummary: 3,
+    );
     debugPrintSynchronously(
       'MANGA_CHAPTER_PREFIX_COLLECTION stock=$_stock rows=${rows.length} '
       'requests=2 json_sha=${_digest(actual)} request_sha=${f.requestDigest}',

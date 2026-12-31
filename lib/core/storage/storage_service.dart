@@ -199,12 +199,15 @@ class StorageService {
   }
 
   static const _canonicalNativeWatchPrefix = 'https://animewitcher.com/watch/';
+  static const _canonicalNativeMangaPrefix = 'https://animewitcher.com/manga/';
 
-  static bool _isCanonicalAsciiNativeWatchUrl(String value) {
+  static bool _isCanonicalAsciiNativeMediaUrl(String value) {
+    // Both native route prefixes have the same length.
     final prefixLength = _canonicalNativeWatchPrefix.length;
     if (value.length <= prefixLength ||
         value.length > 250 ||
-        !value.startsWith(_canonicalNativeWatchPrefix)) {
+        (!value.startsWith(_canonicalNativeWatchPrefix) &&
+            !value.startsWith(_canonicalNativeMangaPrefix))) {
       return false;
     }
     for (var i = prefixLength; i < value.length; i++) {
@@ -224,9 +227,10 @@ class StorageService {
     final value = rawUrl.trim();
     // Normal persisted native rows already have the exact canonical scheme,
     // authority and a single unescaped, nonempty identifier segment. These
-    // ASCII characters survive both URI decoding and reconstruction unchanged.
+    // ASCII characters survive watch URI reconstruction unchanged. Manga
+    // routes were already returned verbatim by the original legacy parser.
     // Keep the full legacy parser for every other URL, including long IDs.
-    if (_isCanonicalAsciiNativeWatchUrl(value)) return value;
+    if (_isCanonicalAsciiNativeMediaUrl(value)) return value;
     final uri = safeTryParseUri(value);
     if (uri == null) return value;
     final host = uri.host.toLowerCase();

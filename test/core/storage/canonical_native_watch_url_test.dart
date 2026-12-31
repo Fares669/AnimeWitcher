@@ -11,12 +11,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
 const _prefix = 'https://animewitcher.com/watch/';
+const _mangaPrefix = 'https://animewitcher.com/manga/';
 const _ordinaryRows = 1200;
 const _legacyRows = 100;
 const _passes = 10;
 
 String _canonical(int i) => '${_prefix}FiX_$i-ABC';
 String _alias(int i) => 'https://www.animewitcher.com/watch/FiX_$i-ABC/episode?legacy=1';
+String _canonicalManga(int i) => '${_mangaPrefix}FiX_$i-ABC';
 
 // The exact original normalizer remains an independent reference for edge
 // cases and the complete ordered/deduplicated persisted shelf.
@@ -59,6 +61,30 @@ String _legacyUrl(int i) {
   ][i - 90];
 }
 
+// Include 20 exact canonical anime rows (already fast on the prior tree),
+// 20 watch aliases, and 60 other URLs that must retain the legacy parser.
+String _mixedMangaShelfUrl(int i) {
+  if (i < 20) return _canonical(i);
+  if (i < 40) return _alias(i - 20);
+  if (i < 50) return 'https://www.animewitcher.com/manga/Legacy_$i';
+  if (i < 60) return '${_canonicalManga(i)}/?source=old#fragment';
+  if (i < 70) return '${_mangaPrefix}percent%20$i';
+  if (i < 80) return 'https://animewitcher.com:8443/manga/Mixed_$i';
+  if (i < 90) return 'https://fixture.invalid/manga/other-$i';
+  return [
+    _mangaPrefix,
+    '${_mangaPrefix}a.b',
+    '${_mangaPrefix}a%2Fb',
+    '${_mangaPrefix}space%20',
+    'https://sample-user@animewitcher.com/manga/FiX_4-ABC',
+    '$_mangaPrefix%',
+    '${_mangaPrefix}عربي',
+    '${_mangaPrefix}..',
+    _mangaPrefix.padRight(251, 'a'),
+    'not-a-uri',
+  ][i - 90];
+}
+
 Map<String, dynamic> _row(int i, String raw) => {
   'title': 'Fixture $i',
   'url': raw,
@@ -76,6 +102,12 @@ Map<String, dynamic> _row(int i, String raw) => {
   'updatedAt': i,
   'animeWitcherSyncedUid': i.isEven ? 'owner-a' : 'owner-b',
   'animeWitcherSyncedAt': i - 1,
+};
+
+Map<String, dynamic> _mangaRow(int i, String raw) => {
+  ..._row(i, raw),
+  'type': 'manga',
+  'catalogType': 'Manga',
 };
 
 List<Object?> _modelCard(MultimediaItem item) => [
@@ -146,6 +178,11 @@ MultimediaItem _item(String url) => MultimediaItem(
   contentType: MultimediaContentType.anime, provider: 'AnimeWitcher',
 );
 
+MultimediaItem _mangaItem(String url) => MultimediaItem(
+  title: 'Fixture edited manga', url: url, posterUrl: '',
+  contentType: MultimediaContentType.manga, provider: 'AnimeWitcher',
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -207,6 +244,255 @@ void main() {
     storage.debugBindLibraryBox(box);
     expect(_boxWire(box), after);
     expect(storage.getLibraryItems().map(_modelCard).toList(), edited.cards);
+  });
+
+  test('returning-user manga library scans retain exact cards counts and owner metadata', () async {
+    await _temporaryHive();
+    var box = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    await box.putAll({
+      for (var i = 0; i < _ordinaryRows; i++)
+        i: _mangaRow(i, i % 7 == 0
+            ? ' \t${_canonicalManga(i)} \n'
+            : _canonicalManga(i)),
+      for (var i = 0; i < _legacyRows; i++)
+        _ordinaryRows + i: i < 40
+            ? _row(_ordinaryRows + i, _mixedMangaShelfUrl(i))
+            : _mangaRow(_ordinaryRows + i, _mixedMangaShelfUrl(i)),
+    });
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    final storage = StorageService()..debugBindLibraryBox(box);
+    expect(box.length, _ordinaryRows + _legacyRows);
+    final rawBefore = _boxWire(box);
+    final reference = _reference(box);
+    expect(reference.cards, hasLength(_ordinaryRows + _legacyRows - 20));
+    var hydrations = 0;
+    storage.debugLibraryHydrate = () => hydrations++;
+
+    String? visibleWire;
+    // C51_CANONICAL_MANGA_URL_TRACE_BEGIN
+    for (var i = 0; i < _passes ~/ 2; i++) {
+      final counts = storage.getLocalLibraryCounts();
+      final items = storage.getLibraryItems();
+      expect(counts, reference.counts);
+      expect(items.map(_modelCard).toList(), reference.cards);
+      final wire = jsonEncode({
+        'counts': {for (final entry in counts.entries)
+          entry.key: [entry.value.anime, entry.value.manga]},
+        'cards': [for (final item in items) item.toJson()],
+      });
+      if (visibleWire != null) expect(wire, visibleWire);
+      visibleWire = wire;
+    }
+    // C51_CANONICAL_MANGA_URL_TRACE_END
+    expect(hydrations, reference.cards.length * (_passes ~/ 2));
+    expect(_boxWire(box), rawBefore);
+    debugPrint('C51_CANONICAL_MANGA_URL_WIRE rows=${box.length} '
+        'passes=$_passes canonicalManga=$_ordinaryRows mixed=$_legacyRows '
+        'cards=${reference.cards.length} hydrations=$hydrations '
+        'visibleSha=${sha256.convert(utf8.encode(visibleWire!))} '
+        'rawSha=${sha256.convert(utf8.encode(rawBefore))}');
+
+    // The held presentation snapshot is detached; direct edits still take
+    // effect in fresh scans and metadata point reads, including changed owner.
+    final canonical = _canonicalManga(0);
+    final held = storage.getLibraryItems().singleWhere((item) => item.url == canonical);
+    expect(storage.getLibraryItemSyncedAccountUid(canonical), 'owner-a');
+    final moved = '${_mangaPrefix}Moved%20ID-0/?source=legacy';
+    final replacement = _mangaRow(0, moved)
+      ..['animeWitcherSyncedUid'] = 'owner-b'
+      ..['animeWitcherSyncedAt'] = 123;
+    await box.put(0, replacement);
+    final edited = _reference(box);
+    expect(storage.getLocalLibraryCounts(), edited.counts);
+    expect(storage.getLibraryItems().map(_modelCard).toList(), edited.cards);
+    expect(held.url, canonical);
+    expect(storage.getLibraryItemSyncedAccountUid(canonical), isNull);
+    expect(storage.getLibraryItemSyncedAccountUid(moved), 'owner-b');
+    expect(storage.getLibraryItemSyncedAt(moved), 123);
+    final after = _boxWire(box);
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    storage.debugBindLibraryBox(box);
+    expect(_boxWire(box), after);
+    expect(storage.getLibraryItems().map(_modelCard).toList(), edited.cards);
+    expect(storage.getLibraryItemSyncedAccountUid(moved), 'owner-b');
+  });
+
+  test('canonical manga URI boundaries keep old history keys and malformed-route behavior', () async {
+    await _temporaryHive();
+    final library = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    final history = await Hive.openBox<dynamic>(StorageService.kHistoryBox);
+    final resume = await Hive.openBox<dynamic>(StorageService.kContinueWatchingBox);
+    final storage = StorageService()..debugBindLibraryBox(library);
+    final samples = <String>[
+      for (final code in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_'.codeUnits)
+        '$_mangaPrefix${String.fromCharCode(code)}',
+      ' ${_canonicalManga(2)} \t\n',
+      _mangaPrefix.padRight(250, 'A'),
+      _mangaPrefix.padRight(251, 'B'),
+      _mangaPrefix,
+      '',
+      '  ',
+      'https://ANIMEWITCHER.COM/manga/Upper',
+      'HTTPS://animewitcher.com/manga/Upper',
+      'https://www.animewitcher.com/manga/Id',
+      'https://sample-user@animewitcher.com/manga/Id',
+      'https://animewitcher.com:8443/manga/Id',
+      'http://animewitcher.com/manga/Id',
+      'ftp://animewitcher.com/manga/Id',
+      'https://animewitcher.com.invalid/manga/Id',
+      'https://animewitcher.com/MANGA/Id',
+      'https://animewitcher.com//manga//Id',
+      '${_mangaPrefix}Id/?q=1',
+      '${_mangaPrefix}Id#fragment',
+      '${_mangaPrefix}Id/',
+      '${_mangaPrefix}Id/chapter',
+      '${_mangaPrefix}Id%2Fmore',
+      '${_mangaPrefix}Id%5Cmore',
+      '${_mangaPrefix}%20Id%20',
+      '${_mangaPrefix}a.b',
+      '${_mangaPrefix}a~b',
+      '${_mangaPrefix}a+b',
+      '${_mangaPrefix}.',
+      '${_mangaPrefix}../other',
+      // Dot segments may make a nominal manga pathname into a watch route.
+      // The original legacy parser still owns that normalization.
+      '${_mangaPrefix}../watch/FiX_0-ABC',
+      '${_mangaPrefix}%2e%2e/watch/FiX_0-ABC',
+      '$_mangaPrefix%',
+      '${_mangaPrefix}%FF',
+      '${_mangaPrefix}%ED%A0%80',
+      '${_mangaPrefix}%E2%82',
+      '${_mangaPrefix}عربى',
+      '${_mangaPrefix}a\u0000b',
+      '${_mangaPrefix}a\\b',
+      'not-a-uri',
+    ];
+    for (final raw in samples) {
+      await library.clear();
+      await library.put(0, _mangaRow(0, raw));
+      await history.clear();
+      storage.debugBindHistoryBoxes(history: history, continueWatching: resume);
+      String? normalized;
+      Object? referenceError;
+      try {
+        normalized = _previousCanonical(raw).url;
+      } catch (error) {
+        referenceError = error;
+      }
+      if (referenceError != null) {
+        final expectedError = referenceError;
+        final matcher = predicate<Object>((error) =>
+            error.runtimeType == expectedError.runtimeType &&
+            error.toString() == expectedError.toString());
+        expect(() => storage.getLibraryItems(), throwsA(matcher), reason: raw);
+        await expectLater(
+          storage.saveProgress(_mangaItem(raw), 10, 100, timestamp: 1),
+          throwsA(matcher),
+        );
+        expect(history.isEmpty, isTrue);
+        continue;
+      }
+      final url = normalized!;
+      expect(storage.getLibraryItems().map((item) => item.url),
+          url.isEmpty ? <String>[] : [url], reason: raw);
+      if (url.isEmpty) continue;
+      await storage.saveProgress(_mangaItem(raw), 10, 100, timestamp: 1);
+      final oldKey = url.length <= 250 ? url : md5.convert(utf8.encode(url)).toString();
+      expect(history.keys, [oldKey], reason: raw);
+      expect((history.get(oldKey) as Map<dynamic, dynamic>)['url'], url, reason: raw);
+      expect(resume.isEmpty, isTrue);
+    }
+  });
+
+  test('canonical manga mutations preserve independent legacy aliases and owner guards', () async {
+    await _temporaryHive();
+    var library = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    var history = await Hive.openBox<dynamic>(StorageService.kHistoryBox);
+    final resume = await Hive.openBox<dynamic>(StorageService.kContinueWatchingBox);
+    final canonical = _canonicalManga(1);
+    final alias = '$canonical/?source=legacy';
+    expect(_previousCanonical(canonical).url, canonical);
+    expect(_previousCanonical(alias).url, alias);
+    final storage = StorageService()
+      ..debugBindLibraryBox(library)
+      ..debugBindHistoryBoxes(history: history, continueWatching: resume);
+    final originalAlias = _mangaRow(0, alias)
+      ..['animeWitcherSyncedUid'] = 'other-owner'
+      ..['animeWitcherSyncedAt'] = 19
+      ..['libraryCategory'] = 'completed'
+      ..['isFavorite'] = true;
+    await library.putAll({
+      0: originalAlias,
+      canonical: (_mangaRow(1, canonical)
+        ..['animeWitcherSyncedUid'] = 'current-owner'
+        ..['animeWitcherSyncedAt'] = 21
+        ..['libraryCategory'] = 'watching'
+        ..['isFavorite'] = false),
+    });
+    final aliasWire = jsonEncode(library.get(0));
+    await storage.addToLibrary(_mangaItem(canonical), updatedAt: 99);
+    expect(library.keys, [0, canonical]);
+    final saved = library.get(canonical) as Map<dynamic, dynamic>;
+    expect(saved['url'], canonical);
+    expect(saved['libraryCategory'], 'watching');
+    expect(saved['isFavorite'], isFalse);
+    expect(saved['animeWitcherSyncedUid'], 'current-owner');
+    expect(saved['animeWitcherSyncedAt'], 21);
+    expect(jsonEncode(library.get(0)), aliasWire);
+    await storage.markLibraryItemSynced(canonical, accountUid: 'current-owner', syncedAt: 25);
+    expect(storage.getLibraryItemSyncedAt(canonical), 25);
+    expect(storage.getLibraryItemSyncedAccountUid(alias), 'other-owner');
+    expect(jsonEncode(library.get(0)), aliasWire);
+
+    await history.putAll({
+      'legacy-manga-alias': {
+        'url': alias, 'title': 'Alias', 'timestamp': 1,
+        'animeWitcherSyncedUid': 'other-owner',
+        'animeWitcherSyncedAt': 5,
+        'contentType': 'manga', 'provider': 'AnimeWitcher',
+      },
+      'canonical-main': {
+        'url': canonical, 'title': 'Previous', 'timestamp': 2,
+        'animeWitcherSyncedUid': 'current-owner',
+        'animeWitcherSyncedAt': 8,
+        'contentType': 'manga', 'provider': 'AnimeWitcher',
+      },
+    });
+    final aliasHistoryWire = jsonEncode(history.get('legacy-manga-alias'));
+    await storage.saveProgress(_mangaItem(canonical), 20, 200, timestamp: 9);
+    expect(history.keys.toSet(), {'legacy-manga-alias', canonical});
+    final updated = history.get(canonical) as Map<dynamic, dynamic>;
+    expect(updated['url'], canonical);
+    expect(updated['animeWitcherSyncedUid'], 'current-owner');
+    expect(updated['animeWitcherSyncedAt'], 8);
+    expect(updated['position'], 20);
+    expect(jsonEncode(history.get('legacy-manga-alias')), aliasHistoryWire);
+    final held = storage.getWatchHistory();
+    expect(held.map((row) => row['url']), [canonical, alias]);
+    expect(await storage.removeSelectedHistory(_mangaItem(canonical),
+        ownerUid: 'other-owner'), isFalse);
+    expect(storage.getWatchHistory(), same(held));
+    expect(await storage.removeSelectedHistory(_mangaItem(canonical),
+        ownerUid: 'current-owner'), isTrue);
+    expect(history.keys, ['legacy-manga-alias']);
+    expect(storage.getWatchHistory().single['url'], alias);
+    expect(held.map((row) => row['url']), [canonical, alias]);
+    expect(jsonEncode(history.get('legacy-manga-alias')), aliasHistoryWire);
+    await storage.removeFromLibrary(canonical);
+    expect(library.keys, [0]);
+    expect(jsonEncode(library.get(0)), aliasWire);
+    expect(resume.isEmpty, isTrue);
+
+    final libraryWire = _boxWire(library);
+    final historyWire = _boxWire(history);
+    await library.close();
+    await history.close();
+    library = await Hive.openBox<dynamic>(StorageService.kLibraryBox);
+    history = await Hive.openBox<dynamic>(StorageService.kHistoryBox);
+    expect(_boxWire(library), libraryWire);
+    expect(_boxWire(history), historyWire);
   });
 
   test('ASCII character and length boundaries preserve the original URI and persisted history key semantics', () async {

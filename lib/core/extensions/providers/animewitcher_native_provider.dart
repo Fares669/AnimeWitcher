@@ -3971,6 +3971,26 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   String _mangaChapterRoutePrefix(String mangaId) =>
       'https://animewitcher.com/manga/${Uri.encodeComponent(mangaId)}/chapters/';
 
+  bool _mangaChapterStringOrNull(dynamic value) =>
+      value == null || value is String;
+
+  Map<String, dynamic> _readMangaChapterSummaryFields(Map raw) {
+    // This synchronous projection retains only scalar DTO fields. A plain
+    // string-key row with scalar consumed values needs no second snapshot.
+    // Preserve the original strict Map.from key checks, custom traversal,
+    // and shallow snapshot before any value stringification.
+    if (raw is Map<String, dynamic> &&
+        raw.runtimeType == _plainEpisodeMapType &&
+        _mangaChapterStringOrNull(raw['doc_id']) &&
+        _mangaChapterStringOrNull(raw['name']) &&
+        _mangaChapterStringOrNull(
+          raw['date'] ?? raw['published_at'] ?? raw['publishedAt'],
+        )) {
+      return raw;
+    }
+    return Map<String, dynamic>.from(raw);
+  }
+
   MangaChapter? _mangaChapterFromFields(
     Map<String, dynamic> fields, {
     required String mangaId,
@@ -4001,7 +4021,21 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     required String mangaId,
     required String Function() chapterUrlPrefix,
   }) {
-    final document = _map(_map(raw)['document']);
+    // Only inspect ordinary decoded wrappers directly. The row is used
+    // for one immediate document lookup, without invoking user conversions.
+    final row = raw is Map<String, dynamic> &&
+            raw.runtimeType == _plainEpisodeMapType
+        ? raw
+        : _map(raw);
+    final rawDocument = row['document'];
+    if (rawDocument == null) return null;
+    // A non-string/custom name may mutate the original document during
+    // stringification. Preserve the old shallow snapshot in that case.
+    final document = rawDocument is Map<String, dynamic> &&
+            rawDocument.runtimeType == _plainEpisodeMapType &&
+            _mangaChapterStringOrNull(rawDocument['name'])
+        ? rawDocument
+        : _map(rawDocument);
     if (document.isEmpty) return null;
     final documentName = _text(document['name']);
     final documentId = documentName.isEmpty ? '' : documentName.split('/').last;
@@ -4028,7 +4062,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     for (final raw in _list(summary['chapters'])) {
       if (raw is! Map) continue;
       final chapter = _mangaChapterFromFields(
-        Map<String, dynamic>.from(raw),
+        _readMangaChapterSummaryFields(raw),
         mangaId: mangaId,
         chapterUrlPrefix: chapterUrlPrefix,
       );
