@@ -117,8 +117,10 @@ void _work(_Harness f, int calls, int slots, String phase) {
 }
 
 Map<String, dynamic> _document(
-  int i, Map<String, dynamic> fields, {bool equivalent = false},
-) => {
+  int i,
+  Map<String, dynamic> fields, {
+  bool equivalent = false,
+}) => {
   if (!equivalent && i != 7) 'name': _names[i],
   'fields': FirestoreValueCodec.encodeFields(fields),
 };
