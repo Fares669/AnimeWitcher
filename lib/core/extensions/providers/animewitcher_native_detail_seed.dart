@@ -269,17 +269,21 @@ class _NativeDetailsSeedCache {
     return null;
   }
 
+  bool _acceptFields(
+    AnimeWitcherNativeProvider provider,
+    Map<String, dynamic> fields,
+  ) =>
+      fields.isNotEmpty &&
+      !(provider.hidesEcchiInDiscovery &&
+          provider._containsEcchiTag(provider._stringList(fields['tags'])));
+
   MultimediaItem? _merge(
     AnimeWitcherNativeProvider provider,
     MultimediaItem item,
     String id,
     Map<String, dynamic> fields,
   ) {
-    if (fields.isEmpty) return null;
-    if (provider.hidesEcchiInDiscovery &&
-        provider._containsEcchiTag(provider._stringList(fields['tags']))) {
-      return null;
-    }
+    if (!_acceptFields(provider, fields)) return null;
     final details = provider._map(fields['details']);
     final type = provider._catalogTypeFromHit(fields, details);
     final state = provider._text(
@@ -365,6 +369,59 @@ class _NativeDetailsSeedCache {
     final fields = _projectFields(provider, source);
     final merged = _merge(provider, item, id, fields);
     if (merged != null && _completeItem(merged)) _remember(id, fields);
+  }
+
+  bool _readyFields(
+    AnimeWitcherNativeProvider provider,
+    MultimediaItem item,
+    String id,
+    Map<String, dynamic> fields,
+  ) {
+    // Projected parents are ordinary owned maps. Numeric HTML character
+    // references can have special parser behavior and nonfinite durations
+    // may throw during conversion. Preserve the original full path for
+    // those inputs, including the order of the live preference reads.
+    final rawDetails = fields['details'];
+    final details = rawDetails is Map<String, dynamic>
+        ? rawDetails
+        : const <String, dynamic>{};
+    final story = fields['story'] ??
+        fields['description'] ??
+        details['story'] ??
+        details['description'];
+    final nestedDuration = details['duration'];
+    final duration = fields['duration'];
+    if ((story is String && story.contains('&#')) ||
+        (nestedDuration is num && !nestedDuration.isFinite) ||
+        (duration is num && !duration.isFinite)) {
+      return _merge(provider, item, id, fields) != null;
+    }
+    if (!_acceptFields(provider, fields)) return false;
+    // The full mapper samples this live artwork preference once. Preserve
+    // that read (and storage errors), without constructing its discarded
+    // artwork/model; injected storage callbacks still see the same sample.
+    provider._settings.isHighQualityPostersEnabled();
+    return true;
+  }
+
+  /// Same authoritative-before-mask order, LRU touch, negative entry and
+  /// card eligibility as lookup. A ready viewport never consumes the model.
+  bool isReady(
+    AnimeWitcherNativeProvider provider,
+    MultimediaItem item,
+  ) {
+    final id = _id(provider, item);
+    if (id == null) return false;
+    final full = _fullSource(provider, id);
+    if (full != null) {
+      return _readyFields(provider, item, id, _projectFields(provider, full));
+    }
+    final entry = _cached(id);
+    if (entry != null) {
+      final fields = entry.fields;
+      return fields != null && _readyFields(provider, item, id, fields);
+    }
+    return _completeItem(item);
   }
 
   MultimediaItem? lookup(

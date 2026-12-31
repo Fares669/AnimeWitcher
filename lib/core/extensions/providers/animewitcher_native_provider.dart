@@ -5294,6 +5294,28 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   MultimediaItem? cachedDetailsSeed(MultimediaItem item) =>
       _detailsSeedCache.lookup(this, item);
 
+  static final _plainSeedSyncMapType = <String, String>{}.runtimeType;
+  static final _constSeedSyncMapType = const <String, String>{}.runtimeType;
+
+  /// For speculative viewport admission only. A true result means no
+  /// additional warmup read is useful; it does not promise mapping a seed
+  /// cannot throw. Actual Details/preview opens must use cachedDetailsSeed.
+  bool hasCachedDetailsSeed(MultimediaItem item) {
+    if (runtimeType != AnimeWitcherNativeProvider ||
+        _settings.runtimeType != SettingsRepository ||
+        item.runtimeType != MultimediaItem ||
+        item.episodes != null) {
+      return cachedDetailsSeed(item) != null;
+    }
+    final sync = item.syncData;
+    if (sync != null &&
+        sync.runtimeType != _plainSeedSyncMapType &&
+        sync.runtimeType != _constSeedSyncMapType) {
+      return cachedDetailsSeed(item) != null;
+    }
+    return _detailsSeedCache.isReady(this, item);
+  }
+
   /// Join an existing preview read, without starting new speculative IO.
   /// A just-opened detail route can race this against its full source.
   Future<MultimediaItem?>? pendingDetailsSeed(MultimediaItem item) =>

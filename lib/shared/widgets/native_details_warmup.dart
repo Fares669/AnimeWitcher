@@ -66,7 +66,7 @@ final nativeDetailsWarmupCoordinatorProvider =
         isReady: (item) => native == null ||
             (item.contentType == MultimediaContentType.manga
                 ? native.hasCachedMangaPreview(item)
-                : native.cachedDetailsSeed(item) != null),
+                : native.hasCachedDetailsSeed(item)),
       );
       // Account revisions are an existing in-memory invalidation signal.
       // Do not restore/read a session or perform account-specific I/O just
@@ -325,7 +325,7 @@ class _RenderWarmupMarker extends RenderProxyBox {
   _RenderWarmupMarker(this._config);
 
   _WarmupMarker _config;
-  DateTime? _lastOffer;
+  DateTime? _nextOfferAt;
   int _generation = 0;
   int? _queuedProbe;
 
@@ -359,7 +359,7 @@ class _RenderWarmupMarker extends RenderProxyBox {
         _config.horizontal != next.horizontal) {
       if (attached) _watch(_config, false);
       _generation++;
-      _lastOffer = null;
+      _nextOfferAt = null;
       _queuedProbe = null;
       _config = next;
       if (attached) {
@@ -375,7 +375,7 @@ class _RenderWarmupMarker extends RenderProxyBox {
   void detach() {
     _watch(_config, false);
     _generation++;
-    _lastOffer = null;
+    _nextOfferAt = null;
     _queuedProbe = null;
     super.detach();
   }
@@ -480,11 +480,9 @@ class _RenderWarmupMarker extends RenderProxyBox {
 
   void _queueProbe() {
     if (!_config.ticker.value || _config.route?.isCurrent == false) return;
+    if (_queuedProbe == _generation) return;
     final now = DateTime.now();
-    if (_queuedProbe == _generation ||
-        _lastOffer?.add(const Duration(seconds: 4)).isAfter(now) == true) {
-      return;
-    }
+    if (_nextOfferAt?.isAfter(now) == true) return;
     final generation = _generation;
     _queuedProbe = generation;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -502,7 +500,9 @@ class _RenderWarmupMarker extends RenderProxyBox {
         // Cache-extent children may have been laid out or independently
         // painted as retained layers; only a successful visibility test
         // consumes the offer cooldown.
-        _lastOffer = now;
+        // Keep the original queued wall-clock sample, but derive its
+        // deadline once rather than on every subsequent scroll/paint.
+        _nextOfferAt = now.add(const Duration(seconds: 4));
         // Source/filter updates replace the marker or its group, making
         // previously queued anchors ineligible.
         config.container.read(nativeDetailsWarmupCoordinatorProvider).offer(

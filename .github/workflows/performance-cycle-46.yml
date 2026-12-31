@@ -1,0 +1,86 @@
+name: Cycle 46 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle46-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle46-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '3b03b873ad12b2c3c79362da01dd90fd1e22a427' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 46 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/storage/episode_watch_persistence_projection_test.dart test/core/extensions/providers/animewitcher_anime_preview_readiness_test.dart test/tools/cycle46_instrument.py test/tools/cycle46_marker_clock_probe.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure actual episode parent canonicalization and Home seed readiness
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          paths=(lib/core/storage/episode_watch_repository.dart lib/core/extensions/providers/animewitcher_native_provider.dart lib/core/extensions/providers/animewitcher_native_detail_seed.dart test/core/storage/episode_watch_persistence_projection_test.dart)
+          backup="$RUNNER_TEMP/c46-probe-backup"
+          for path in "${paths[@]}"; do
+            mkdir -p "$backup/$(dirname "$path")"
+            cp "$path" "$backup/$path"
+          done
+          restore() { for path in "${paths[@]}"; do cp "$backup/$path" "$path"; done; }
+          trap restore EXIT
+          python3 test/tools/cycle46_instrument.py "$MODE"
+          storage=()
+          network=(--dart-define=AW_ANIME_DETAILS_READINESS_PROBE=true)
+          if [[ "$MODE" == stock ]]; then
+            storage+=(--dart-define=WATCH_RECONCILE_PARENT_STOCK=true)
+            network+=(--dart-define=AW_ANIME_DETAILS_READINESS_STOCK=true)
+          fi
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${storage[@]}" test/core/storage/episode_watch_persistence_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${network[@]}" test/core/extensions/providers/animewitcher_anime_preview_readiness_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Measure actual native warmup marker scroll and wall-clock work
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          marker=()
+          if [[ "$MODE" == stock ]]; then
+            marker+=(--stock)
+          fi
+          python3 test/tools/cycle46_marker_clock_probe.py "${marker[@]}" | tee "$RUNNER_TEMP/c46-marker-$MODE.log"
+      - name: Verify adjacent account, native preview and Home regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/storage/episode_watch_persistence_projection_test.dart test/core/storage/episode_watch_lookup_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_anime_preview_readiness_test.dart test/core/extensions/providers/animewitcher_details_seed_test.dart test/core/extensions/providers/animewitcher_manga_preview_readiness_test.dart test/shared/widgets/native_details_warmup_test.dart test/features/home/presentation/guest_startup_catalog_demand_test.dart --reporter expanded || rc=1
+          exit "$rc"

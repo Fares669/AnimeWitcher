@@ -150,13 +150,19 @@ class EpisodeWatchRepository {
     return _v2Digest(identity);
   }
 
-  String _legacyEpisodeKey(String mainUrl, Episode episode) {
+  String _legacyEpisodeKey(
+    String mainUrl,
+    Episode episode, {
+    String Function()? resolveCanonicalMain,
+  }) {
     final stableEpisodeId = episode.episode > 0
         ? [episode.season, episode.episode, episode.dubStatus.name].join(':')
         : [episode.url, episode.name, episode.dubStatus.name].join(':');
 
     return sha256
-        .convert(utf8.encode('${_canonicalMainUrl(mainUrl)}|$stableEpisodeId'))
+        .convert(utf8.encode(
+          '${resolveCanonicalMain?.call() ?? _canonicalMainUrl(mainUrl)}|$stableEpisodeId',
+        ))
         .toString();
   }
 
@@ -353,17 +359,26 @@ class EpisodeWatchRepository {
     );
     final states = Map<String, _EpisodeWatchState>.from(_readStates());
     final accountUid = _accountService.accountUid;
+    // The parent URL is immutable throughout this reconciliation. Resolve it
+    // at its first original use so legacy getter/error ordering stays intact
+    // even when an alternate account service has no UID.
+    String? canonicalMain;
+    String resolveMain() => canonicalMain ??= _canonicalMainUrl(mainUrl);
     final migrationKey = accountUid == null
         ? null
         : '$_cloudMigrationPrefix:'
-              '${sha256.convert(utf8.encode('$accountUid|${_canonicalMainUrl(mainUrl)}'))}';
+              '${sha256.convert(utf8.encode('$accountUid|${resolveMain()}'))}';
     final firstAccountMerge =
         migrationKey != null && _storageService.getString(migrationKey) != '1';
     var changed = false;
 
     for (final episode in episodes) {
       final currentKey = _episodeKey(episode);
-      final legacyKey = _legacyEpisodeKey(mainUrl, episode);
+      final legacyKey = _legacyEpisodeKey(
+        mainUrl,
+        episode,
+        resolveCanonicalMain: resolveMain,
+      );
       final storedState = states[currentKey] ?? states[legacyKey];
       final visibleState = _visibleState(storedState);
       final explicit = visibleState?.watched;

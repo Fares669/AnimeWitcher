@@ -7,6 +7,7 @@ import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/utils/safe_uri.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
@@ -118,6 +119,70 @@ class _Account extends AnimeWitcherAccountService {
   }
 }
 
+class _ReconcileStorage extends _Storage {
+  _ReconcileStorage(super.box, super.events);
+
+  final reads = <String>[];
+
+  @override
+  String? getString(String key) {
+    reads.add(key);
+    return super.getString(key);
+  }
+}
+
+class _ReconcileAccount extends _Account {
+  _ReconcileAccount(super.storage);
+
+  bool signedInWithoutUid = false;
+  final pendingUrls = <String>{};
+  final pendingQueries = <(String, String)>[];
+  final cachedQueries = <(String, String)>[];
+
+  @override
+  bool get isSignedIn => super.isSignedIn || signedInWithoutUid;
+
+  @override
+  bool hasPendingEpisodeWatched(String mainUrl, String episodeUrl) {
+    pendingQueries.add((mainUrl, episodeUrl));
+    return pendingUrls.contains(episodeUrl);
+  }
+
+  @override
+  bool isEpisodeWatchedCached(String mainUrl, String episodeUrl) {
+    cachedQueries.add((mainUrl, episodeUrl));
+    return false;
+  }
+}
+
+class _FailingLegacyEpisode extends Episode {
+  _FailingLegacyEpisode() : super(name: 'Fixture', url: 'fixture|failing');
+
+  final failure = StateError('fixture legacy getter failure');
+  int numberReads = 0;
+
+  @override
+  int get episode {
+    numberReads++;
+    throw failure;
+  }
+}
+
+// Keep the former normalization as an independent oracle for unusual parent
+// links; the measured workload calls the actual repository reconciliation.
+String _legacyParent(String mainUrl) {
+  final value = mainUrl.trim();
+  final uri = safeTryParseUri(value);
+  if (uri == null) return value;
+  final host = uri.host.toLowerCase();
+  if ((host == 'animewitcher.com' || host == 'www.animewitcher.com') &&
+      uri.pathSegments.isNotEmpty &&
+      uri.pathSegments.first == 'watch') {
+    return uri.replace(query: '', fragment: '').toString();
+  }
+  return value;
+}
+
 EpisodeWatchRepository _repository(_Storage storage, _Account account) =>
     EpisodeWatchRepository(
       storage,
@@ -138,6 +203,220 @@ Future<Box<dynamic>> _temporaryHive() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('reopened detailed episode reconciliation preserves all legacy and owner outcomes', () async {
+    var box = await _temporaryHive();
+    const count = 1100;
+    final episodes = List<Episode>.generate(count, _episode);
+    final seed = <String, Map<String, dynamic>>{};
+    for (var i = 0; i < count; i++) {
+      final episode = episodes[i];
+      final category = i % 5;
+      // Both v2 and legacy-key rows occur in the real stored v2 document.
+      // Pending foreign rows must remain untouched; ownerless legacy rows
+      // migrate only through the original first-account upload path.
+      final key = category == 1 || category == 3
+          ? _legacyKey(episode)
+          : _key(episode);
+      seed[key] = switch (category) {
+        0 => _row(false, 'owner-a'),
+        1 => _row(true, null),
+        2 => _row(true, 'owner-b'),
+        3 => _row(false, 'owner-a'),
+        _ => _row(true, 'owner-b'),
+      };
+    }
+    expect(seed, hasLength(count));
+    final original = jsonEncode(seed);
+    await box.putAll({_v2: original, _v1: '{"obsolete":true}'});
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _ReconcileAccount(storage)
+      ..remote = {for (var i = 0; i < count; i += 5) 'episode-$i'}
+      ..pendingUrls.addAll([
+        for (var i = 0; i < count; i++)
+          if (i % 5 == 3 || i % 5 == 4) episodes[i].url,
+      ]);
+    final repo = _repository(storage, account);
+    final migrationKey = 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_canonicalTitle()}')}';
+    final expected = <String, Map<String, dynamic>>{...seed};
+    final expectedEvents = <String>['remote:$_searchTitle:true:owner-a'];
+    for (var i = 0; i < count; i++) {
+      final episode = episodes[i];
+      final category = i % 5;
+      if (category == 4) continue;
+      final watched = category == 0 || category == 1;
+      expected[_key(episode)] = _row(watched, 'owner-a');
+      if (category == 1 || category == 3) {
+        expectedEvents.add('cloud:$_searchTitle:${episode.url}:$watched:owner-a:anime');
+        expected.remove(_legacyKey(episode));
+      }
+    }
+    expectedEvents.addAll(['set:$migrationKey', 'set:$_v2', 'remove:$_v1', 'notify']);
+    expect(box.get(_v2), original);
+    storage.reads.clear();
+
+    // WATCH_RECONCILE_PARENT_TRACE_BEGIN
+    await repo.reconcileWithCloud(_searchTitle, episodes);
+    // WATCH_RECONCILE_PARENT_TRACE_END
+
+    expect(storage.reads, [_v2, migrationKey]);
+    expect(events, expectedEvents);
+    expect(account.pendingQueries, [
+      for (final episode in episodes) (_searchTitle, episode.url),
+    ]);
+    expect(account.cachedQueries, [
+      for (var i = 0; i < count; i++)
+        if (i % 5 == 1 || i % 5 == 2) (_searchTitle, episodes[i].url),
+    ]);
+    expect(events.where((event) => event.startsWith('cloud:')), hasLength(440));
+    expect(events.where((event) => event.startsWith('remote:')), hasLength(1));
+    expect(expected, hasLength(count));
+    final wire = box.get(_v2) as String;
+    expect(wire, jsonEncode(expected));
+    expect(box.get(migrationKey), '1');
+    expect(box.containsKey(_v1), isFalse);
+    debugPrint('WATCH_RECONCILE_PARENT_WIRE rows=$count pending=${account.pendingQueries.length} '
+      'cached=${account.cachedQueries.length} reads=${storage.reads.length} '
+      'cloudWrites=440 remoteReads=1 notifications=1 '
+      'rowsSha=${_digest(wire)} eventsSha=${_digest(jsonEncode(events))} '
+      'migrationSha=${_digest(migrationKey)}');
+
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(_v2), wire);
+    expect(box.get(migrationKey), '1');
+    expect(box.containsKey(_v1), isFalse);
+    final restored = _repository(storage, account);
+    for (final owner in ['owner-a', 'owner-b', null]) {
+      account.owner = owner;
+      for (var i = 0; i < count; i++) {
+        final category = i % 5;
+        final rowOwner = category == 4 ? 'owner-b' : 'owner-a';
+        final expectedVisible = owner == null || owner == rowOwner
+            ? category == 0 || category == 1 || category == 4
+            : null;
+        expect(restored.getExplicitState(_title, episodes[i]), expectedVisible);
+      }
+    }
+    expect(events, expectedEvents);
+  });
+
+  test('lazy reconciliation parent resolution preserves null-owner and legacy getter ordering', () async {
+    final box = await _temporaryHive();
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _ReconcileAccount(storage)..owner = null;
+    final failing = _FailingLegacyEpisode();
+    const malformed = 'https://animewitcher.com/watch/%FF?source=fixture';
+
+    final signedOut = _repository(storage, account);
+    await signedOut.reconcileWithCloud(malformed, [failing]);
+    expect(events, isEmpty);
+    expect(storage.reads, isEmpty);
+    expect(failing.numberReads, 0);
+    account.signedInWithoutUid = true;
+    final missingOwner = _repository(storage, account);
+    // WATCH_RECONCILE_GETTER_ORDER_TRACE_BEGIN
+    await expectLater(missingOwner.reconcileWithCloud(malformed, [failing]),
+      throwsA(same(failing.failure)));
+    // WATCH_RECONCILE_GETTER_ORDER_TRACE_END
+    expect(failing.numberReads, 1);
+    expect(events, ['remote:$malformed:true:null']);
+    expect(box.containsKey(_v2), isFalse);
+
+    // A present UID still normalizes the migration key before reading an
+    // episode getter. Follow the original URI parser's actual error type,
+    // including SDK-specific malformed path handling.
+    Object? parentError;
+    try {
+      _legacyParent(malformed);
+    } catch (error) {
+      parentError = error;
+    }
+    events.clear();
+    account.owner = 'owner-a';
+    final ownerFailure = _FailingLegacyEpisode();
+    final owned = _repository(storage, account);
+    if (parentError != null) {
+      final expectedType = parentError.runtimeType;
+      await expectLater(owned.reconcileWithCloud(malformed, [ownerFailure]),
+        throwsA(predicate<Object>((caught) => caught.runtimeType == expectedType)));
+      expect(ownerFailure.numberReads, 0);
+    } else {
+      await expectLater(owned.reconcileWithCloud(malformed, [ownerFailure]),
+        throwsA(same(ownerFailure.failure)));
+      expect(ownerFailure.numberReads, 1);
+    }
+    expect(events, ['remote:$malformed:true:owner-a']);
+    expect(box.containsKey(_v2), isFalse);
+
+    // A UID-less virtual session may still reconcile a valid legacy row.
+    // Normalize different actual parents independently, including the old
+    // relative and invalid-percent lenience, without a shared parent cache.
+    account.owner = null;
+    final first = _episode(0);
+    final second = _episode(1);
+    account.remote = {'episode-1'};
+    final parents = [
+      _searchTitle,
+      ' https://www.animewitcher.com/watch/another?test=1#fragment ',
+      'https://animewitcher.com/watch/%zz?source=fixture',
+      'https://other.fixture.invalid/watch/one?query=kept#fragment',
+      'relative/title?query=kept',
+      'https://[invalid',
+    ];
+    for (final parent in parents) {
+      final canonical = _legacyParent(parent);
+      final legacy = {
+        _digest('$canonical|1:${first.episode}:none'): _row(true, null),
+        _digest('$canonical|1:${second.episode}:none'): _row(false, null),
+      };
+      await box.put(_v2, jsonEncode(legacy));
+      events.clear();
+      final repo = _repository(storage, account);
+      await repo.reconcileWithCloud(parent, [first, second]);
+      expect(box.get(_v2), jsonEncode({
+        _key(first): _row(false, null), _key(second): _row(true, null),
+      }));
+      expect(events, ['remote:$parent:true:null', 'set:$_v2', 'remove:$_v1', 'notify']);
+    }
+  });
+
+  test('failed migration marker keeps the existing legacy document and retry order', () async {
+    final box = await _temporaryHive();
+    final first = _episode(0);
+    final original = jsonEncode({_legacyKey(first): _row(true, null)});
+    await box.put(_v2, original);
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _ReconcileAccount(storage);
+    final repo = _repository(storage, account);
+    final migrationKey = 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_canonicalTitle()}')}';
+    final remote = 'remote:$_searchTitle:true:owner-a';
+    final upload = 'cloud:$_searchTitle:${first.url}:true:owner-a:anime';
+    storage.failSetKey = migrationKey;
+    await expectLater(repo.reconcileWithCloud(_searchTitle, [first]),
+      throwsA(same(storage.failure)));
+    expect(events, [remote, upload]);
+    expect(box.get(_v2), original);
+    expect(box.containsKey(migrationKey), isFalse);
+    expect(repo.getExplicitState(_title, first), isTrue);
+
+    storage.failSetKey = null;
+    await repo.reconcileWithCloud(_searchTitle, [first]);
+    expect(events, [
+      remote, upload, remote, upload,
+      'set:$migrationKey', 'set:$_v2', 'remove:$_v1', 'notify',
+    ]);
+    expect(box.get(_v2), jsonEncode({_key(first): _row(true, 'owner-a')}));
+    expect(box.get(migrationKey), '1');
+  });
 
   test('reopened large watch-state document retains exact wire and mutation order', () async {
     var box = await _temporaryHive();
