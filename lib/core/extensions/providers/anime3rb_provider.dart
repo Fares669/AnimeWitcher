@@ -331,7 +331,11 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (latest.isNotEmpty) sections[_homeLatestEpisodesSection] = latest;
 
-    final pinnedContainer = _findSectionByHeading(doc, _homePinnedSection);
+    final (pinnedContainer, recentContainer) = _findSectionsByHeadings(
+      doc,
+      _homePinnedSection,
+      _homeRecentlyAddedSection,
+    );
     final pinned = _parseVideoCards(
       pinnedContainer,
       _origin,
@@ -339,10 +343,6 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (pinned.isNotEmpty) sections[_homePinnedSection] = pinned;
 
-    final recentContainer = _findSectionByHeading(
-      doc,
-      _homeRecentlyAddedSection,
-    );
     final recent = _parseTitleCards(
       recentContainer,
       _origin,
@@ -636,13 +636,18 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     final trailers = _trailers(doc, uri);
     final episodes = _episodes(doc, uri, title);
     final externalIds = _extractExternalIds(doc, json);
+    final (relatedContainer, recommendationsContainer) = _findSectionsByHeadings(
+      doc,
+      'أعمال ذات صلة',
+      'أنميات مشابهة مقترحة',
+    );
     final related = _parseTitleCards(
-      _findSectionByHeading(doc, 'أعمال ذات صلة'),
+      relatedContainer,
       uri,
       excludeClones: true,
     );
     final recommendations = _parseTitleCards(
-      _findSectionByHeading(doc, 'أنميات مشابهة مقترحة'),
+      recommendationsContainer,
       uri,
       excludeClones: true,
     );
@@ -810,21 +815,34 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     await _fetchHtml(uri, headers: headers, cancelToken: cancelToken),
   );
 
-  static Element? _findSectionByHeading(Document doc, String headingText) {
+  // Both independent section lookups read the same immutable DOM. Keep
+  // the first qualifying ancestor for each label in document order.
+  static (Element?, Element?) _findSectionsByHeadings(
+    Document doc,
+    String firstText,
+    String secondText,
+  ) {
+    Element? first;
+    Element? second;
     for (final heading in doc.querySelectorAll('h2, h3')) {
       final txt = _text(heading) ?? '';
-      if (!txt.contains(headingText)) continue;
+      final matchesFirst = first == null && txt.contains(firstText);
+      final matchesSecond = second == null && txt.contains(secondText);
+      if (!matchesFirst && !matchesSecond) continue;
       for (
         var cur = heading.parent;
         cur != null && cur.localName != 'body';
         cur = cur.parent
       ) {
         if (cur.querySelector('.video-card, .title-card') != null) {
-          return cur;
+          if (matchesFirst) first = cur;
+          if (matchesSecond) second = cur;
+          break;
         }
       }
+      if (first != null && second != null) break;
     }
-    return null;
+    return (first, second);
   }
 
   static List<MultimediaItem> _parseVideoCards(

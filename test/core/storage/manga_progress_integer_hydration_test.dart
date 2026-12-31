@@ -69,15 +69,33 @@ class _TrackedString {
   }
 }
 
+class _MutatingProgressValue {
+  _MutatingProgressValue(this.mutate);
+
+  final void Function() mutate;
+  int conversions = 0;
+
+  @override
+  String toString() {
+    conversions++;
+    mutate();
+    return '2';
+  }
+}
+
 class _TrackedProgressMap extends MapBase<String, Object?> {
-  _TrackedProgressMap(this.fields);
+  _TrackedProgressMap(this.fields, {this.throwFor});
 
   final Map<String, Object?> fields;
+  final String? throwFor;
   final reads = <Object?>[];
 
   @override
   Object? operator [](Object? key) {
     reads.add(key);
+    if (throwFor != null && key == throwFor) {
+      throw StateError('fixture map getter failure');
+    }
     return fields[key];
   }
 
@@ -228,6 +246,71 @@ void main() {
       'pageCount': 0, 'updatedAt': 0, 'isRead': true, 'isBookmarked': false,
     });
     expect(box.containsKey(keys[1]), isFalse);
+  });
+
+  test('injected JSON revivers still snapshot maps before scalar hydration', () async {
+    final box = await _openFixture();
+    final storage = _Storage()..debugBindSettingsBox(box);
+    final seed = _seed(3);
+    final key = _key(_manga, seed.chapterId);
+    final wire = jsonEncode(seed.toJson());
+    await box.put(key, wire);
+    final held = <String, dynamic>{
+      ...seed.toJson(),
+      'pageCount': 9,
+    };
+    final mutating = _MutatingProgressValue(() {
+      held['pageCount'] = 90;
+    });
+    held['pageIndex'] = mutating;
+    // Even an ordinary typed map must be copied when a reviver can retain
+    // it and return scalar-like objects that mutate its later fields.
+    final injected = MangaReadingRepository(
+      storage,
+      localDecoder: JsonDecoder((key, value) => key == null ? held : value),
+    );
+    final first = injected.get(_manga, seed.chapterId)!;
+    expect(first.toJson(), seed.copyWith(pageIndex: 2, pageCount: 9).toJson());
+    expect(held['pageCount'], 90);
+    expect(mutating.conversions, 1);
+    expect(injected.get(_manga, seed.chapterId), same(first));
+    expect(mutating.conversions, 1);
+
+    // A new actual raw value invalidates reuse. It takes a new snapshot,
+    // while the caller holding the previous progress still sees 9 pages.
+    held['pageCount'] = 23;
+    final changed = '$wire ';
+    await box.put(key, changed);
+    final second = injected.get(_manga, seed.chapterId)!;
+    expect(second.toJson(), seed.copyWith(pageIndex: 2, pageCount: 23).toJson());
+    expect(held['pageCount'], 90);
+    expect(first.pageCount, 9);
+    expect(mutating.conversions, 2);
+    expect(box.get(key), changed);
+
+    // A custom map's unused getter and a malformed key both failed before
+    // any model fields were hydrated in the old Map.from path.
+    final broken = _TrackedProgressMap({
+      ...seed.toJson(),
+      'unrelated': 7,
+    }, throwFor: 'unrelated');
+    final brokenRepo = MangaReadingRepository(
+      storage,
+      localDecoder: JsonDecoder((key, value) => key == null ? broken : value),
+    );
+    expect(brokenRepo.get(_manga, seed.chapterId), isNull);
+    expect(broken.reads, contains('unrelated'));
+    final invalid = <Object?, Object?>{
+      ...seed.toJson(),
+      42: 'invalid non-string key',
+    };
+    final invalidRepo = MangaReadingRepository(
+      storage,
+      localDecoder: JsonDecoder((key, value) => key == null ? invalid : value),
+    );
+    expect(invalidRepo.get(_manga, seed.chapterId), isNull);
+    expect(storage.writes, isEmpty);
+    expect(box.get(key), changed);
   });
 
   test('public hydration keeps the original coercion, signed integer boundaries and getter order', () {

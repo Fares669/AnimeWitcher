@@ -219,7 +219,13 @@ class MangaReadingRepository {
       final decoded = _localDecoder.convert(raw);
       if (decoded is! Map) return null;
       final progress = MangaReadingProgress.fromJson(
-        Map<String, Object?>.from(decoded),
+        // The default decoder owns these fresh JSON fields. Hydration only
+        // reads scalars; a second map is unnecessary. Revivers and custom
+        // decoders still need the original defensive snapshot.
+        identical(_localDecoder, const JsonDecoder()) &&
+                decoded is Map<String, dynamic>
+            ? decoded
+            : Map<String, Object?>.from(decoded),
       );
       if (progress.mangaId.isEmpty || progress.chapterId.isEmpty) return null;
       if (cacheable) {

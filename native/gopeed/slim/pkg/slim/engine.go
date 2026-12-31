@@ -631,9 +631,13 @@ func (e *Engine) scheduleNext() {
 	}
 	e.tasksMu.RUnlock()
 
-	sort.Slice(waiting, func(i, j int) bool {
-		return waiting[i].CreatedAt.Before(waiting[j].CreatedAt)
-	})
+	// The empty and single-waiter cases already have their final order.
+	// Only a real ordering decision needs the reflection-based sort.
+	if len(waiting) > 1 {
+		sort.Slice(waiting, func(i, j int) bool {
+			return waiting[i].CreatedAt.Before(waiting[j].CreatedAt)
+		})
+	}
 	for _, t := range waiting {
 		if !e.canStartMore() {
 			return

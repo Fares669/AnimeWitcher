@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -753,4 +753,54 @@ jobs:
               assert c[kind][0] <= s[kind][0] and c[kind][1]*100 <= s[kind][1]*95, (kind, s, c)
           assert s["ignored"] == c["ignored"] == (0, 0, 0), (s, c)
           print("C43 native optimized payload allocation gate passed:", s, c)
+          PY_ALLOC
+
+  cycle44-gopeed-schedule-sort-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle44-native]')
+    name: Compare original and current native Gopeed scheduling allocations
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native scheduler race, allocation and durable order witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c44-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c44-candidate.log"
+          stocklog="$RUNNER_TEMP/c44-stock.log"
+          python3 test/tools/gopeed_schedule_sort_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin f8331df945ad3461ad21b19d252f82fccf2e096a
+          stock="$RUNNER_TEMP/c44-stock"
+          git worktree add --detach "$stock" f8331df945ad3461ad21b19d252f82fccf2e096a
+          cp native/gopeed/slim/pkg/slim/schedule_sort_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_schedule_sort_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_schedule_sort_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C44_SCHEDULE_(WIRE|START_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_START_WIRE) ' "$stocklog") <(grep -E '^C44_SCHEDULE_(WIRE|START_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_START_WIRE) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C44_SCHEDULE_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"empty", "single", "multiple"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          for kind in ("empty", "single"):
+              assert c[kind][0] < s[kind][0] and c[kind][1]*100 <= s[kind][1]*95, (kind, s, c)
+          assert c["multiple"][0] <= s["multiple"][0] and c["multiple"][1] <= s["multiple"][1], (s, c)
+          print("C44 native optimized scheduler allocation gate passed:", s, c)
           PY_ALLOC
