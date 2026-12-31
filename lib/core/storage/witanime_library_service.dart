@@ -168,7 +168,13 @@ class WitanimePendingMutation {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static WitanimePendingMutation? fromJson(Object? raw) {
+  static WitanimePendingMutation? fromJson(Object? raw) =>
+      _fromJson(raw, ownsItemMap: false);
+
+  static WitanimePendingMutation? _fromJson(
+    Object? raw, {
+    required bool ownsItemMap,
+  }) {
     if (raw is! Map) return null;
     final workUrl = raw['workUrl']?.toString().trim() ?? '';
     final field = raw['field']?.toString().trim() ?? '';
@@ -177,7 +183,14 @@ class WitanimePendingMutation {
     final catRaw = raw['category']?.toString().trim() ?? '';
     return WitanimePendingMutation(
       workUrl: workUrl,
-      item: MultimediaItem.fromJson(Map<String, dynamic>.from(itemRaw)),
+      // Only the journal's default JSON decoder owns the new item map.
+      // Public parsing still makes its defensive snapshot; nested fields
+      // and their validation are unchanged in MultimediaItem.fromJson.
+      item: MultimediaItem.fromJson(
+        ownsItemMap && itemRaw is Map<String, dynamic>
+            ? itemRaw
+            : Map<String, dynamic>.from(itemRaw),
+      ),
       field: field,
       category: catRaw.isEmpty ? null : LibraryCategory.fromStorageKey(catRaw),
       favorite: raw['favorite'] as bool?,
@@ -822,7 +835,9 @@ class WitanimeLibraryService extends ChangeNotifier {
       if (decoded is! List) return <WitanimePendingMutation>[];
       return [
         for (final row in decoded)
-          if (WitanimePendingMutation.fromJson(row) case final parsed?) parsed,
+          if (WitanimePendingMutation._fromJson(row, ownsItemMap: true)
+              case final parsed?)
+            parsed,
       ];
     } catch (_) {
       return <WitanimePendingMutation>[];

@@ -68,6 +68,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   final _nearbyCards = <int, _NewsCardConfig>{};
 
   late final ScrollController _scrollController;
+  bool _observingScroll = false;
   final _newsArticleOpener = NewsArticleOpener();
   late AppPageAppBar _appBar;
 
@@ -97,7 +98,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController()..addListener(_onScroll);
+    _scrollController = ScrollController();
     _installPreview();
   }
 
@@ -106,6 +107,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     _items = List<NewsItem>.from(widget.initialItems);
     _nextOffset = widget.initialNextOffset;
     _hasMore = widget.initialHasMore;
+    _syncScrollObservation();
     if (_items.isEmpty && _hasMore) {
       _scheduleLoad();
     }
@@ -165,10 +167,23 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void dispose() {
     _retireRequests();
-    _scrollController
-      ..removeListener(_onScroll)
-      ..dispose();
+    if (_observingScroll) _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  // When the current cursor cannot admit an automatic page, do not inspect
+  // scroll metrics for every offset change. Re-arm on the existing state
+  // transitions, without synthesizing a scroll or changing explicit retries.
+  void _syncScrollObservation() {
+    final observe = _canLoadMore();
+    if (_observingScroll == observe) return;
+    _observingScroll = observe;
+    if (observe) {
+      _scrollController.addListener(_onScroll);
+    } else {
+      _scrollController.removeListener(_onScroll);
+    }
   }
 
   void _onScroll() {
@@ -220,6 +235,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       _pageLoadFailed = false;
       _isLoading = true;
     });
+    _syncScrollObservation();
     final request = _requestPage(offset);
     if (snapshotAppend) _pendingSnapshotAppend = request;
     bool isCurrent() =>
@@ -236,6 +252,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
           if (page.items.isNotEmpty) _appendItems(page.items);
           _pageLoadFailed = true;
         });
+        _syncScrollObservation();
         return;
       }
       setState(() {
@@ -243,14 +260,19 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
+      _syncScrollObservation();
     } catch (_) {
-      if (isCurrent()) setState(() => _pageLoadFailed = true);
+      if (isCurrent()) {
+        setState(() => _pageLoadFailed = true);
+        _syncScrollObservation();
+      }
     } finally {
       if (isCurrent()) {
         setState(() {
           if (snapshotAppend) _pendingSnapshotAppend = null;
           _isLoading = false;
         });
+        _syncScrollObservation();
       }
     }
   }
@@ -315,6 +337,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
+      _syncScrollObservation();
     } catch (_) {
       if (!mounted || generation != _sourceGeneration) return;
       if (_items.isNotEmpty) {
@@ -328,6 +351,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _hasMore = true;
         _pageLoadFailed = true;
       });
+      _syncScrollObservation();
     }
   }
 

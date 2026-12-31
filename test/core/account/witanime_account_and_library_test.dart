@@ -242,7 +242,432 @@ class _OwnedRowsBackend extends _FakeLibraryBackend {
   }
 }
 
+typedef _PendingRequest = (String, String, String, Object?);
+
+class _PendingJournalBackend extends _FakeLibraryBackend {
+  final requests = <_PendingRequest>[];
+  Future<void> Function(_PendingRequest)? beforeAck;
+
+  @override
+  Future<void> setCategory({
+    required String sessionCookie,
+    required String workUrl,
+    required LibraryCategory? category,
+  }) async {
+    final request = (sessionCookie, workUrl, 'category', category);
+    requests.add(request);
+    final callback = beforeAck;
+    if (callback != null) await callback(request);
+    await super.setCategory(
+      sessionCookie: sessionCookie,
+      workUrl: workUrl,
+      category: category,
+    );
+  }
+
+  @override
+  Future<void> setFavorite({
+    required String sessionCookie,
+    required String workUrl,
+    required bool favorite,
+  }) async {
+    final request = (sessionCookie, workUrl, 'favorite', favorite);
+    requests.add(request);
+    final callback = beforeAck;
+    if (callback != null) await callback(request);
+    await super.setFavorite(
+      sessionCookie: sessionCookie,
+      workUrl: workUrl,
+      favorite: favorite,
+    );
+  }
+}
+
 void main() {
+  test('Witanime drains 240 reopened pending edits with exact per-ACK wire',
+      () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-pending-owned-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    const count = 240;
+    String scope(String owner) => base64Url.encode(utf8.encode(owner));
+    final aKey = 'witanime_lib_v1:${scope('acc-a')}';
+    final bKey = 'witanime_lib_v1:${scope('acc-b')}';
+    final aPending = 'witanime_pending_v1:${scope('acc-a')}';
+    final bPending = 'witanime_pending_v1:${scope('acc-b')}';
+    String url(int i) => 'https://witanime.site/anime/queued-$i';
+    MultimediaItem item(int i) => MultimediaItem(
+      title: 'Queued $i', url: url(i), posterUrl: 'https://example.invalid/$i',
+      description: 'Offline edit', provider: WitanimeProvider.id,
+      headers: {'fixture': 'unchanged'}, tags: ['sample', 'action'],
+      syncData: {'fixture-id': '$i'},
+    );
+    WitanimePendingMutation mutation(int i) => WitanimePendingMutation(
+      workUrl: url(i), item: item(i),
+      field: i.isEven ? 'category' : 'favorite',
+      category: i.isEven && i % 4 == 0 ? LibraryCategory.completed : null,
+      favorite: i.isOdd ? i % 4 == 1 : null,
+      updatedAtMillis: 1000 + i,
+    );
+    final aRaw = jsonEncode([for (var i = 0; i < count; i++) mutation(i).toJson()]);
+    final bRaw = jsonEncode([mutation(0).toJson(), mutation(999).toJson()]);
+    String entryWire(Map<String, WitanimeStoredLibraryEntry> entries) =>
+        jsonEncode({for (final entry in entries.entries) entry.key: entry.value.toJson()});
+    final aEntries = <String, WitanimeStoredLibraryEntry>{
+      for (var i = 0; i < 4; i++) url(i): WitanimeStoredLibraryEntry(
+        item: item(i), category: i.isEven ? mutation(i).category : LibraryCategory.watching,
+        confirmedCategory: LibraryCategory.planToWatch,
+        favorite: i.isOdd && mutation(i).favorite == true,
+        confirmedFavorite: true, updatedAtMillis: 1000 + i,
+      ),
+    };
+    final aEntriesRaw = entryWire(aEntries);
+    final bEntriesRaw = entryWire({url(0): WitanimeStoredLibraryEntry(
+      item: item(999), category: LibraryCategory.watching, favorite: true,
+    )});
+    const boxName = 'witanime_pending_owned_fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    await box.putAll({aKey: aEntriesRaw, bKey: bEntriesRaw,
+      aPending: aRaw, bPending: bRaw});
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _OwnedRowsStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _PendingJournalBackend();
+    final library = WitanimeLibraryService(
+      storage: storage, accountService: account, backend: backend,
+    );
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+
+    final decoded = jsonDecode(aRaw) as List;
+    // All 240 concrete writer items have the same field count. Use the
+    // public defensive parser for the old semantic oracle, outside tracing.
+    final fields = ((decoded.first as Map)['item'] as Map).length;
+    expect(fields, greaterThan(20));
+    for (final row in decoded) {
+      expect(((row as Map)['item'] as Map).length, fields);
+    }
+    final expected = decoded.map(WitanimePendingMutation.fromJson)
+        .whereType<WitanimePendingMutation>().toList();
+    expect(expected, hasLength(count));
+    final expectedReads = <String>[aPending];
+    final expectedWrites = <(String, String?)>[];
+    final expectedRequests = <_PendingRequest>[];
+    final beforeAck = <String>[aRaw];
+    final expectedEntries = Map<String, WitanimeStoredLibraryEntry>.of(aEntries);
+    for (var i = 0; i < expected.length; i++) {
+      final row = expected[i];
+      expectedRequests.add(('cookie-a', row.workUrl, row.field,
+        row.field == 'category' ? row.category : row.favorite ?? false));
+      expectedReads.addAll([aKey, aPending]);
+      final prior = expectedEntries[row.workUrl];
+      if (prior != null) {
+        expectedEntries[row.workUrl] = row.field == 'category'
+            ? prior.copyWith(confirmedCategory: row.category,
+                clearConfirmedCategory: row.category == null)
+            : prior.copyWith(confirmedFavorite: row.favorite ?? false);
+        expectedWrites.add((aKey, entryWire(expectedEntries)));
+      }
+      final remaining = jsonEncode([for (final next in expected.skip(i + 1)) next.toJson()]);
+      beforeAck.add(remaining);
+      expectedWrites.add((aPending, remaining));
+    }
+    final finalEntries = entryWire(expectedEntries);
+    var verifiedAcks = 0;
+    backend.beforeAck = (request) async {
+      expect(request, expectedRequests[verifiedAcks]);
+      expect(box.get(aPending), beforeAck[verifiedAcks]);
+      expect(box.get(bPending), bRaw);
+      expect(box.get(bKey), bEntriesRaw);
+      verifiedAcks++;
+    };
+    var notifications = 0;
+    // Do not call syncSnapshot in a listener during tracing: it would
+    // introduce additional journal reads unrelated to the retry itself.
+    library.addListener(() => notifications++);
+    var callbacks = 0;
+    storage.reads.clear();
+    storage.writes.clear();
+
+    // C54_WITANIME_PENDING_TRACE_BEGIN
+    await library.retryPendingSync(onLocalChanged: () => callbacks++);
+    // C54_WITANIME_PENDING_TRACE_END
+
+    expect(verifiedAcks, count);
+    expect(backend.requests, expectedRequests);
+    expect(storage.reads, expectedReads);
+    expect(storage.writes, expectedWrites);
+    expect(storage.reads.where((key) => key == aPending).length, count + 1);
+    expect(storage.writes.where((write) => write.$1 == aPending).length, count);
+    expect(storage.writes.where((write) => write.$1 == aKey).length, 4);
+    expect(notifications, 2);
+    expect(callbacks, 0);
+    expect(box.get(aKey), finalEntries);
+    expect(box.get(aPending), '[]');
+    expect(box.get(bKey), bEntriesRaw);
+    expect(box.get(bPending), bRaw);
+    expect(library.syncSnapshot().isSyncing, isFalse);
+    expect(library.syncSnapshot().lastError, isNull);
+    expect(library.syncSnapshot().hasPending, isFalse);
+    for (final row in expected) {
+      expect(backend.remote[row.workUrl], row.field == 'category'
+          ? (category: row.category, favorite: false)
+          : (category: null, favorite: row.favorite ?? false));
+    }
+    String digest(String raw) => sha256.convert(utf8.encode(raw)).toString();
+    final writesSha = digest(jsonEncode([for (final write in storage.writes) [write.$1, write.$2]]));
+    final requestSha = digest(jsonEncode([for (final req in backend.requests)
+      [req.$1, req.$2, req.$3, req.$4 is LibraryCategory ? (req.$4 as LibraryCategory).storageKey : req.$4]]));
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(aKey), finalEntries);
+    expect(box.get(aPending), '[]');
+    expect(box.get(bKey), bEntriesRaw);
+    expect(box.get(bPending), bRaw);
+    const hydrates = count + count * (count + 1) ~/ 2;
+    debugPrint('C54_WITANIME_PENDING_WIRE edits=$count hydrates=$hydrates '
+        'fieldsPerItem=$fields pendingReads=${count + 1} pendingWrites=$count '
+        'entryReads=$count entryWrites=4 requests=${backend.requests.length} '
+        'writesSha=$writesSha requestsSha=$requestSha '
+        'reopenedSha=${digest(finalEntries)} otherSha=${digest(bEntriesRaw + bRaw)}');
+  });
+
+  test('Witanime pending public parser retains defensive map validation', () {
+    final fields = <String, dynamic>{
+      'title': 'Original',
+      'url': 'https://witanime.site/anime/public-fixture',
+      'posterUrl': '',
+      'headers': {'fixture': 'source'},
+      'tags': ['source'],
+      'syncData': {'fixture': 'source'},
+    };
+    final tracked = _TrackingItemMap(fields);
+    final raw = <String, dynamic>{
+      'workUrl': '  https://witanime.site/anime/public-fixture  ',
+      'field': ' category ', 'category': ' watching ', 'favorite': true,
+      'updatedAtMillis': 4.9, 'item': tracked,
+    };
+    final parsed = WitanimePendingMutation.fromJson(raw)!;
+    expect(tracked.keyTraversals, greaterThan(0));
+    expect(parsed.workUrl, 'https://witanime.site/anime/public-fixture');
+    expect(parsed.field, 'category');
+    expect(parsed.category, LibraryCategory.watching);
+    expect(parsed.favorite, isTrue);
+    expect(parsed.updatedAtMillis, 4);
+    parsed.item.headers!['fixture'] = 'edited';
+    parsed.item.tags!.clear();
+    parsed.item.syncData!['fixture'] = 'edited';
+    expect(fields['headers'], {'fixture': 'source'});
+    expect(fields['tags'], ['source']);
+    expect(fields['syncData'], {'fixture': 'source'});
+    fields['title'] = 'Edited input';
+    expect(parsed.item.title, 'Original');
+    tracked.rejectTraversal = true;
+    expect(() => WitanimePendingMutation.fromJson(raw), throwsA(same(tracked.failure)));
+    expect(WitanimePendingMutation.fromJson({...raw, 'field': ' '}), isNull);
+    expect(() => WitanimePendingMutation.fromJson({...raw,
+      'item': <Object?, Object?>{...fields, 7: 'non-string key'},
+    }), throwsA(isA<TypeError>()));
+    expect(() => WitanimePendingMutation.fromJson({...raw,
+      'item': fields, 'favorite': 'true',
+    }), throwsA(isA<TypeError>()));
+  });
+
+  test('Witanime pending retries preserve malformed, duplicate, rollback and late-owner semantics',
+      () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-pending-controls-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    String scope(String owner) => base64Url.encode(utf8.encode(owner));
+    final aKey = 'witanime_lib_v1:${scope('acc-a')}';
+    final bKey = 'witanime_lib_v1:${scope('acc-b')}';
+    final aPending = 'witanime_pending_v1:${scope('acc-a')}';
+    final bPending = 'witanime_pending_v1:${scope('acc-b')}';
+    const url = 'https://witanime.site/anime/control';
+    const unknownUrl = 'https://witanime.site/anime/unknown-field';
+    const aliasUrl = 'https://witanime.site/anime/alias/';
+    const secondUrl = 'https://witanime.site/anime/second';
+    final item = MultimediaItem(title: 'Control', url: url, posterUrl: '',
+      provider: WitanimeProvider.id, headers: {'fixture': 'source'});
+    WitanimePendingMutation mutation(String workUrl, String field, {
+      LibraryCategory? category, bool? favorite,
+    }) => WitanimePendingMutation(workUrl: workUrl, item: item,
+      field: field, category: category, favorite: favorite, updatedAtMillis: 12);
+    final first = mutation(url, 'category', category: LibraryCategory.watching);
+    final duplicate = mutation(url, 'category', category: LibraryCategory.completed);
+    final favorite = mutation(url, 'favorite', favorite: true);
+    final unknown = mutation(unknownUrl, 'legacy-field');
+    final alias = mutation(aliasUrl, 'favorite', favorite: false);
+    final second = mutation(secondUrl, 'favorite', favorite: true);
+    String journal(Iterable<WitanimePendingMutation> rows) =>
+        jsonEncode([for (final row in rows) row.toJson()]);
+    String entryWire(WitanimeStoredLibraryEntry entry) =>
+        jsonEncode({url: entry.toJson()});
+    final local = WitanimeStoredLibraryEntry(item: item,
+      category: LibraryCategory.watching, confirmedCategory: LibraryCategory.planToWatch,
+      favorite: true, confirmedFavorite: false, updatedAtMillis: 12);
+    final originalEntry = entryWire(local);
+    final otherEntry = entryWire(local.copyWith(category: LibraryCategory.completed));
+    final otherPending = journal([first, second]);
+    const boxName = 'witanime_pending_controls_fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    await box.putAll({aKey: originalEntry, bKey: otherEntry,
+      aPending: journal([first]), bPending: otherPending});
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _OwnedRowsStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final backend = _PendingJournalBackend();
+    final library = WitanimeLibraryService(
+      storage: storage, accountService: account, backend: backend,
+    );
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+
+    // One bad model/cast still invalidates the full parsed journal,
+    // including a valid preceding edit. A failed read must not rewrite it.
+    for (final malformed in [
+      '[',
+      jsonEncode({'not': 'a list'}),
+      jsonEncode([first.toJson(), {...second.toJson(), 'favorite': 'true'}]),
+      jsonEncode([first.toJson(), {...second.toJson(),
+        'item': {...item.toJson(), 'title': 7},
+      }]),
+      jsonEncode([first.toJson(), {...second.toJson(),
+        'item': {...item.toJson(), 'headers': {'bad': 7}},
+      }]),
+    ]) {
+      await box.put(aPending, malformed);
+      storage.writes.clear();
+      expect(library.isItemPending(url), isFalse);
+      expect(library.syncSnapshot().hasPending, isFalse);
+      await library.retryPendingSync();
+      expect(backend.requests, isEmpty);
+      expect(storage.writes, isEmpty);
+      expect(box.get(aPending), malformed);
+      expect(box.get(aKey), originalEntry);
+    }
+
+    // Keep duplicate request order, trimming only the same old fields,
+    // and retain unknown-but-valid rows until their normal removal. Invalid
+    // outer item shapes are ignored as before, not reclassified as edits.
+    final duplicateRaw = jsonEncode([
+      first.toJson(), {...duplicate.toJson(), 'workUrl': ' $url '},
+      favorite.toJson(), unknown.toJson(),
+      {...alias.toJson(), 'workUrl': ' $aliasUrl '},
+      const {'workUrl': 'ignored', 'field': 'favorite', 'item': 7},
+    ]);
+    await box.put(aPending, duplicateRaw);
+    expect(library.syncSnapshot().pendingUrls, {url, unknownUrl, aliasUrl});
+    expect(library.isItemPending(url), isTrue);
+    storage.writes.clear();
+    await library.retryPendingSync();
+    expect(backend.requests, [
+      ('cookie-a', url, 'category', LibraryCategory.watching),
+      ('cookie-a', url, 'category', LibraryCategory.completed),
+      ('cookie-a', url, 'favorite', true),
+      ('cookie-a', aliasUrl, 'favorite', false),
+    ]);
+    final pendingWrites = storage.writes.where((write) => write.$1 == aPending).toList();
+    expect(pendingWrites, [
+      (aPending, journal([favorite, unknown, alias])),
+      (aPending, journal([favorite, unknown, alias])),
+      (aPending, journal([unknown, alias])),
+      (aPending, journal([alias])),
+      (aPending, '[]'),
+    ]);
+    expect(box.get(aKey), entryWire(local.copyWith(
+      confirmedCategory: LibraryCategory.completed, confirmedFavorite: true,
+    )));
+    expect(box.get(aPending), '[]');
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bKey), otherEntry);
+
+    // Offline and permanent failures have their original persistence and
+    // rollback behavior; the optimization does not cache pending decisions.
+    await box.put(aPending, journal([first]));
+    await box.put(aKey, originalEntry);
+    storage.writes.clear();
+    backend.requests.clear();
+    backend.offline = true;
+    await library.retryPendingSync();
+    expect(backend.requests, [('cookie-a', url, 'category', LibraryCategory.watching)]);
+    expect(storage.writes, isEmpty);
+    expect(box.get(aPending), journal([first]));
+    expect(box.get(aKey), originalEntry);
+    expect(library.syncSnapshot().lastError, 'offline');
+    backend.offline = false;
+    backend.permanentErrorCode = 422;
+    backend.requests.clear();
+    var rolledBack = 0;
+    await library.retryPendingSync(onLocalChanged: () => rolledBack++);
+    expect(rolledBack, 1);
+    expect(backend.requests, [('cookie-a', url, 'category', LibraryCategory.watching)]);
+    final rolledBackWire = entryWire(local.copyWith(category: LibraryCategory.planToWatch));
+    expect(storage.writes, [(aKey, rolledBackWire), (aPending, '[]')]);
+    expect(box.get(aKey), rolledBackWire);
+    expect(box.get(aPending), '[]');
+    expect(library.syncSnapshot().lastError, contains('422'));
+    backend.permanentErrorCode = null;
+
+    // A fulfilled old-account request still removes its own acknowledged
+    // journal row, exactly as before. It cannot confirm a replacement
+    // owner's local entry or continue sending the remaining old edits.
+    await box.put(aPending, journal([first, second]));
+    backend.requests.clear();
+    storage.writes.clear();
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    backend.beforeAck = (_) async {
+      entered.complete();
+      await release.future;
+    };
+    final retry = library.retryPendingSync();
+    try {
+      await entered.future;
+      await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+      expect(library.syncSnapshot().pendingUrls, {url, secondUrl});
+      expect(box.get(bPending), otherPending);
+    } finally {
+      release.complete();
+      await retry;
+    }
+    expect(backend.requests, [('cookie-a', url, 'category', LibraryCategory.watching)]);
+    expect(storage.writes, [(aPending, journal([second]))]);
+    expect(box.get(aKey), rolledBackWire);
+    expect(box.get(aPending), journal([second]));
+    expect(box.get(bPending), otherPending);
+    expect(box.get(bKey), otherEntry);
+    expect(library.syncSnapshot().pendingUrls, {url, secondUrl});
+    await account.signOut(notifyRemote: false);
+    expect(library.syncSnapshot().hasPending, isFalse);
+    expect(library.isItemPending(url), isFalse);
+    await library.retryPendingSync();
+    expect(backend.requests, hasLength(1));
+    expect(box.get(aPending), journal([second]));
+    expect(box.get(bPending), otherPending);
+  });
+
   test('Witanime read summary reuses validated scalars within one live session', () async {
     final storage = _LibraryMemoryStorage();
     final accountBackend = _FakeAccountBackend()

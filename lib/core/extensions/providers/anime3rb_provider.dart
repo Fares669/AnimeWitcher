@@ -1275,6 +1275,46 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return false;
   }
 
+  static ({Element? label, Element? title, Element? image}) _episodeCardNodes(
+    Element anchor,
+  ) {
+    Element? label;
+    Element? title;
+    Element? image;
+    var inVideoData = false;
+    // CSS descendant selectors can match an ancestor at or outside the
+    // scoped anchor. Preserve that context, including a class on the anchor.
+    for (Element? node = anchor; node != null; node = node.parent) {
+      if (node.classes.contains('video-data')) {
+        inVideoData = true;
+        break;
+      }
+    }
+
+    // Find the first match of each original selector independently in
+    // document order. A node's own class cannot satisfy its own descendant
+    // selector, and an empty/invalid first match must not use a later node.
+    bool visit(Element parent, bool inVideoData) {
+      for (final node in parent.nodes) {
+        if (node is! Element) continue;
+        if (node.localName == 'img') image ??= node;
+        if (inVideoData) {
+          if (node.localName == 'span') label ??= node;
+          if (node.localName == 'p') title ??= node;
+        }
+        if (label != null && title != null && image != null) return true;
+        if (node.nodes.isNotEmpty &&
+            visit(node, inVideoData || node.classes.contains('video-data'))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    visit(anchor, inVideoData);
+    return (label: label, title: title, image: image);
+  }
+
   static List<Episode> _episodes(Document doc, Uri work, String animeTitle) {
     final container = doc.querySelector('.video-list');
     final anchors = container?.querySelectorAll('a[href*="/episode/"]') ??
@@ -1292,11 +1332,11 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       final epNum = int.tryParse(numberStr) ??
           int.tryParse(_episodeNumberDigits.stringMatch(numberStr) ?? '') ??
           0;
-      final epLabel =
-          _text(anchor.querySelector('.video-data span')) ?? 'الحلقة $epNum';
-      final epTitle = _text(anchor.querySelector('.video-data p'));
+      final nodes = _episodeCardNodes(anchor);
+      final epLabel = _text(nodes.label) ?? 'الحلقة $epNum';
+      final epTitle = _text(nodes.title);
       final name = (epTitle != null && epTitle.isNotEmpty) ? epTitle : epLabel;
-      final poster = _image(anchor.querySelector('img'), work);
+      final poster = _image(nodes.image, work);
 
       episodes[key] = Episode(
         name: name,
