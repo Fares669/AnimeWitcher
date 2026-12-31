@@ -193,7 +193,14 @@ class _Fixture {
 
   Finder resume(WidgetTester t, String id) {
     final l10n = AppLocalizations.of(t.element(find.byType(DownloadsScreen)))!;
-    return find.descendant(of: _row(id), matching: find.byTooltip(l10n.resume));
+    // Find the actual button, not the RawTooltip in its implementation:
+    // the same finder is used to inspect and invoke its onPressed callback.
+    return find.descendant(
+      of: _row(id),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is IconButton && widget.tooltip == l10n.resume,
+      ),
+    );
   }
 
   Future<void> phase(String name, Future<void> Function() action) async {
