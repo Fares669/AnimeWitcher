@@ -6782,9 +6782,16 @@ String _firstString(Iterable<dynamic> values) {
 }
 
 String _lastPathSegment(String value) {
-  final parts = value.split('/').where((part) => part.isNotEmpty).toList();
-  if (parts.isEmpty) return value;
-  final raw = parts.last;
+  // Keep the last nonempty slash-delimited segment without allocating the
+  // other segments or a filtered list. An empty/all-slash reference still
+  // returns the original value, and decoding happens exactly once below.
+  var end = value.length;
+  while (end > 0 && value.codeUnitAt(end - 1) == 47) {
+    end--;
+  }
+  if (end == 0) return value;
+  final start = value.lastIndexOf('/', end - 1) + 1;
+  final raw = value.substring(start, end);
   try {
     return Uri.decodeComponent(raw);
   } catch (_) {

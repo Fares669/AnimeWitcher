@@ -7,12 +7,15 @@ import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_transport_v2.dart';
+import 'package:animewitcher/core/services/gopeed/gopeed_android_foreground_service.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_models.dart';
 import 'package:clock/clock.dart';
 import 'package:crypto/crypto.dart';
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:animewitcher/core/storage/storage_service.dart';
@@ -305,6 +308,121 @@ final class _FakeGopeedTransport implements GopeedTransport {
       const GopeedApiServerOperationResult();
 
   Future<void> close() => _events.close();
+}
+
+// Only the platform boundary is mocked: the actual serialized service,
+// gateway callbacks, status parser, and throttles run in the test zone.
+final class _C58ForegroundAdapter implements ForegroundTaskAdapter {
+  _C58ForegroundAdapter(this.stamp);
+
+  final int Function() stamp;
+  final trace = <Object?>[];
+  final operations = <String>[];
+  int checks = 0;
+  int clocks = 0;
+  bool running = false;
+  String? text;
+  Object? nextCheckError;
+  Object? nextClockError;
+  Object? nextStartIssue;
+  Object? nextUpdateIssue;
+  Completer<void>? updateEntered;
+  Completer<void>? releaseUpdate;
+
+  void mark(String event, [Object? detail]) {
+    trace.add([stamp(), event, detail]);
+  }
+
+  @override
+  void init({
+    required AndroidNotificationOptions androidNotificationOptions,
+    required IOSNotificationOptions iosNotificationOptions,
+    required ForegroundTaskOptions foregroundTaskOptions,
+  }) {
+    expect(androidNotificationOptions.channelId, 'animewitcher_downloads');
+    expect(foregroundTaskOptions.autoRunOnBoot, isTrue);
+    expect(foregroundTaskOptions.allowWakeLock, isTrue);
+    expect(foregroundTaskOptions.allowWifiLock, isTrue);
+    mark('init', androidNotificationOptions.channelId);
+  }
+
+  @override
+  Future<bool> isRunningService() async {
+    checks++;
+    final error = nextCheckError;
+    nextCheckError = null;
+    mark('check', running);
+    if (error != null) throw error;
+    return running;
+  }
+
+  Future<ServiceRequestResult> _publish(
+    String kind,
+    String title,
+    String notificationText,
+    Object? issue,
+  ) async {
+    operations.add(kind);
+    mark(kind, [title, notificationText]);
+    expect(title, 'AnimeWitcher');
+    if (kind == 'update' && releaseUpdate != null) {
+      final release = releaseUpdate!;
+      releaseUpdate = null;
+      updateEntered!.complete();
+      await release.future;
+    }
+    if (issue is ServiceRequestFailure) {
+      mark('failure', kind);
+      return issue;
+    }
+    if (issue != null) {
+      mark('throw', kind);
+      throw issue;
+    }
+    running = true;
+    text = notificationText;
+    mark('ack', kind);
+    return const ServiceRequestSuccess();
+  }
+
+  @override
+  Future<ServiceRequestResult> startService({
+    required int serviceId,
+    required List<ForegroundServiceTypes> serviceTypes,
+    required String notificationTitle,
+    required String notificationText,
+  }) {
+    expect(serviceId, 9001);
+    expect(serviceTypes, [ForegroundServiceTypes.dataSync]);
+    final issue = nextStartIssue;
+    nextStartIssue = null;
+    return _publish('start', notificationTitle, notificationText, issue);
+  }
+
+  @override
+  Future<ServiceRequestResult> updateService({
+    required String notificationTitle,
+    required String notificationText,
+  }) {
+    final issue = nextUpdateIssue;
+    nextUpdateIssue = null;
+    return _publish('update', notificationTitle, notificationText, issue);
+  }
+
+  @override
+  Future<ServiceRequestResult> stopService() async {
+    operations.add('stop');
+    mark('stop');
+    running = false;
+    text = null;
+    mark('ack', 'stop');
+    return const ServiceRequestSuccess();
+  }
+}
+
+void _c58ForegroundPhase(String name, _C58ForegroundAdapter adapter) {
+  // ignore: avoid_print
+  print('C58_FOREGROUND_PHASE $name ${adapter.checks} ${adapter.clocks}');
 }
 
 // Rehydrate an existing fake native task without filesystem or plugin work so
@@ -1106,6 +1224,380 @@ void main() {
             '${requests.length} ${summaries.length} '
             '${sha256.convert(utf8.encode(jsonEncode(wire)))}');
       });
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'C58 actual Gopeed foreground formatting preserves the native adapter wire',
+    () async {
+      const deadline = Duration(seconds: 5);
+      const total = 1024 * 1024;
+      const nativeId = 'gp_foreground_fixture';
+      const logicalId = 'aw_v2_dl_00000000000000000000000000000018_g1';
+      final origin = DateTime.utc(2026, 1, 1);
+      var now = origin;
+      int stamp() => now.difference(origin).inMilliseconds;
+      final wire = <Object?>[];
+
+      GopeedAndroidForegroundService serviceFor(_C58ForegroundAdapter adapter) {
+        return GopeedAndroidForegroundService(
+          adapter: adapter,
+          capabilities: const PlatformCapabilities.forEnvironment(
+            isWeb: false,
+            operatingSystem: 'android',
+          ),
+          readAndroidSdkInt: () async {
+            adapter.mark('sdk');
+            return 34;
+          },
+          now: () {
+            adapter.clocks++;
+            adapter.mark('clock');
+            final error = adapter.nextClockError;
+            adapter.nextClockError = null;
+            if (error != null) throw error;
+            return now;
+          },
+        );
+      }
+
+      await withClock(Clock(() => now), () async {
+        final adapter = _C58ForegroundAdapter(stamp);
+        final service = serviceFor(adapter);
+        final requests = <(String, String, String, String)>[];
+        final summaries = <Object?>[];
+        final snapshots = <Object?>[];
+        final localTransport = _FakeGopeedTransport()..requestTrace = requests;
+        final localClient = GopeedClient(transport: localTransport);
+        var showSpeed = false;
+        var lastCount = 0;
+        var lastSpeed = 0.0;
+        var pending = Future<void>.value();
+        final localGateway = GopeedDownloadGateway(
+          client: localClient,
+          autoStartEngine: false,
+          capabilities: const PlatformCapabilities.forEnvironment(
+            isWeb: false,
+            operatingSystem: 'android',
+          ),
+          onActiveTaskCountChanged: (count, speed) {
+            // Same normalization and notification preference projection as
+            // applyActiveCount in the production download gateway provider.
+            lastCount = count < 0 ? 0 : count;
+            lastSpeed = speed > 0 ? speed : 0;
+            summaries.add([stamp(), lastCount, lastSpeed]);
+            pending = service.update(
+              activeCount: lastCount,
+              bytesPerSec: showSpeed ? lastSpeed : 0,
+            );
+          },
+        );
+        final task = _FakeTaskRecord(
+          id: nativeId,
+          url: 'https://fixture.invalid/foreground.mp4',
+          savePath: tempDir.path,
+          fileName: 'foreground.mp4',
+          headers: const {},
+          labels: const {kGopeedAwTaskIdLabel: logicalId},
+          connections: 2,
+          total: total,
+          downloaded: 1,
+        )..speed = 1024;
+        localTransport.tasks[nativeId] = task;
+
+        List<Object?> snapshot(DownloadTransportSnapshot value) => [
+          stamp(),
+          value.taskId,
+          value.status.name,
+          value.progress,
+          value.transferredBytes,
+          value.totalBytes,
+          value.completedPages,
+          value.totalPages,
+          value.networkSpeedMBps,
+          value.timeRemaining.inMicroseconds,
+          value.configuredConnections,
+          value.activeConnections,
+          value.failureCategory?.name,
+          value.failureMessage,
+        ];
+
+        StreamSubscription<DownloadTransportSnapshot>? subscription;
+        try {
+          final recovered = await localGateway.rehydrate().timeout(deadline);
+          final handle = recovered.single;
+          expect(handle.taskId, logicalId);
+          expect(handle.current.status, DownloadTransportStatus.running);
+          expect(handle.current.transferredBytes, 1);
+          await pending.timeout(deadline);
+          snapshots.add(snapshot(handle.current));
+          subscription = handle.snapshots.listen((value) {
+            snapshots.add(snapshot(value));
+          });
+          expect(adapter.operations, ['start']);
+          expect(adapter.text, 'Downloading 1 download');
+          _c58ForegroundPhase('initial', adapter);
+
+          Future<void> progress(int index) async {
+            now = now.add(const Duration(milliseconds: 350));
+            final downloaded = index * 1024;
+            final speed = (index + 4) * 1024;
+            final updated = handle.snapshots.firstWhere(
+              (value) => value.transferredBytes == downloaded,
+            );
+            task
+              ..downloaded = downloaded
+              ..speed = speed;
+            localTransport.emit(const GopeedTaskEvent(
+              type: GopeedTaskEventType.progress,
+              taskId: nativeId,
+            ));
+            final next = await updated.timeout(deadline);
+            expect(next.status, DownloadTransportStatus.running);
+            expect(next.totalBytes, total);
+            expect(next.progress, downloaded / total);
+            expect(next.networkSpeedMBps, speed / total);
+            expect(next.activeConnections, 2);
+            await pending.timeout(deadline);
+          }
+
+          // Genuine progress polling, 240 of 480 native events deliver a
+          // shared summary at the unchanged 500ms summary throttle.
+          for (var i = 1; i <= 480; i++) {
+            await progress(i);
+          }
+          expect(snapshots, hasLength(481));
+          expect(summaries, hasLength(241));
+          expect(localTransport.statusPolls, 481);
+          expect(adapter.checks, 241);
+          expect(adapter.clocks, 241);
+          expect(adapter.operations, ['start']);
+          expect(adapter.text, 'Downloading 1 download');
+          _c58ForegroundPhase('hidden', adapter);
+
+          // Preference update immediately submits the last accepted summary
+          // just like prefsApplier; changing-speed progress then exercises
+          // the 750ms foreground notification throttle at 700ms summaries.
+          showSpeed = true;
+          await service.update(
+            activeCount: lastCount,
+            bytesPerSec: lastSpeed,
+          ).timeout(deadline);
+          expect(adapter.text, 'Downloading 1 download • 484 KB/s');
+          for (var i = 481; i <= 720; i++) {
+            await progress(i);
+          }
+          expect(snapshots, hasLength(721));
+          expect(summaries, hasLength(361));
+          expect(localTransport.statusPolls, 721);
+          expect(adapter.checks, 362);
+          expect(adapter.clocks, 362);
+          expect(adapter.operations, [
+            'start',
+            for (var i = 0; i < 61; i++) 'update',
+          ]);
+          expect(adapter.text, 'Downloading 1 download • 724 KB/s');
+          _c58ForegroundPhase('changing', adapter);
+
+          now = now.add(const Duration(milliseconds: 350));
+          final completed = handle.snapshots.firstWhere(
+            (value) => value.status == DownloadTransportStatus.complete,
+          );
+          task
+            ..status = GopeedTaskStatus.done
+            ..downloaded = total
+            ..speed = 0;
+          localTransport.emit(const GopeedTaskEvent(
+            type: GopeedTaskEventType.done,
+            taskId: nativeId,
+          ));
+          final terminal = await completed.timeout(deadline);
+          expect(terminal.progress, 1);
+          expect(terminal.transferredBytes, total);
+          expect(terminal.activeConnections, 0);
+          await (handle as CompletingDownloadTransportHandleV2)
+              .completion.timeout(deadline);
+          await pending.timeout(deadline);
+          expect(adapter.operations.last, 'stop');
+          expect(adapter.running, isFalse);
+          expect(adapter.text, isNull);
+          expect(snapshots, hasLength(722));
+          expect(summaries, hasLength(362));
+          expect(localTransport.statusPolls, 722);
+          _c58ForegroundPhase('terminal', adapter);
+        } finally {
+          await subscription?.cancel();
+          await localGateway.dispose().timeout(deadline);
+          await pending.timeout(deadline);
+          await localClient.dispose().timeout(deadline);
+          await localTransport.close().timeout(deadline);
+        }
+        expect(adapter.checks, 364);
+        expect(adapter.clocks, 362);
+        expect(adapter.operations, hasLength(63));
+        expect(summaries, hasLength(363));
+        expect(summaries.last, [stamp(), 0, 0.0]);
+        expect(requests, hasLength(723));
+        expect(localTransport._events.isClosed, isTrue);
+        _c58ForegroundPhase('disposed', adapter);
+        wire.add([
+          snapshots,
+          summaries,
+          adapter.trace,
+          [for (final call in requests) [call.$1, call.$2, call.$3, call.$4]],
+        ]);
+      });
+
+      // Exact boundary/acknowledgement controls independent of the regular
+      // gateway cadence. All actual native operations and clock samples
+      // (including attempts that fail) remain in the paired wire.
+      now = origin;
+      final control = _C58ForegroundAdapter(stamp);
+      final service = serviceFor(control);
+      final controlInputs = <Object?>[];
+      Future<void> step(
+        String name,
+        int advance,
+        int count,
+        double speed,
+        String? operation,
+        String? displayed, {
+        int clockReads = 1,
+      }) async {
+        now = now.add(Duration(milliseconds: advance));
+        final checks = control.checks;
+        final clocks = control.clocks;
+        final calls = control.operations.length;
+        controlInputs.add([name, stamp(), count, speed.toString()]);
+        await service.update(activeCount: count, bytesPerSec: speed)
+            .timeout(deadline);
+        expect(control.checks, checks + 1, reason: name);
+        expect(control.clocks, clocks + clockReads, reason: name);
+        expect(control.operations.skip(calls),
+            operation == null ? const <String>[] : [operation], reason: name);
+        expect(control.text, displayed, reason: name);
+        _c58ForegroundPhase(name, control);
+      }
+
+      const hidden = 'Downloading 1 download';
+      const twoKB = 'Downloading 1 download • 2 KB/s';
+      const threeKB = 'Downloading 1 download • 3 KB/s';
+      const twoDownloads = 'Downloading 2 downloads • 3 KB/s';
+      const nan = 'Downloading 1 download • NaN B/s';
+      const infinite = 'Downloading 1 download • Infinity MB/s';
+
+      await step('start', 0, 1, -1, 'start', hidden);
+      await step('throttle', 749, 1, 4096, null, hidden);
+      await step('hidden-zero', 1, 1, 0, null, hidden);
+      await step('hidden-negative-zero', 0, 1, -0.0, null, hidden);
+      await step('hidden-infinite-negative', 0, 1, double.negativeInfinity,
+          null, hidden);
+      await step('first-speed', 0, 1, 2048, 'update', twoKB);
+      await step('backward-clock', -1000, 1, 3072, null, twoKB);
+      await step('clock-reaches-throttle', 1750, 1, 2050, null, twoKB);
+      await step('exact-ack-speed', 0, 1, 2048, null, twoKB);
+      await step('rounded-not-ack-speed', 0, 1, 2050, null, twoKB);
+      await step('different-speed', 0, 1, 3072, 'update', threeKB);
+      await step('count-bypasses-throttle', 0, 2, 3072, 'update', twoDownloads);
+
+      // Native stopped externally: restart even with identical input.
+      control.running = false;
+      await step('external-restart', 0, 2, 3072, 'start', twoDownloads);
+      await step('count-one', 0, 1, 3072, 'update', threeKB);
+
+      // Failed acknowledgement must not poison either deduplication key.
+      control.nextUpdateIssue = ServiceRequestFailure(error: StateError('fixture'));
+      await step('failed-update', 750, 1, 2048, 'update', threeKB);
+      await step('failed-throttled', 749, 1, 2048, null, threeKB);
+      await step('failed-old-ack', 1, 1, 3072, 'update', threeKB);
+      await step('failed-retry', 750, 1, 2048, 'update', twoKB);
+      control.nextCheckError = MissingPluginException('fixture');
+      await step('missing-check', 750, 1, 2048, null, twoKB, clockReads: 0);
+      await step('missing-retry', 0, 1, 2048, 'update', twoKB);
+      control.nextUpdateIssue = PlatformException(code: 'fixture');
+      await step('platform-update', 750, 1, 3072, 'update', twoKB);
+      await step('platform-old-ack', 0, 1, 2048, 'update', twoKB);
+      await step('platform-retry', 750, 1, 3072, 'update', threeKB);
+
+      // NaN is never raw-equal; text equality still rejects repeats. Signed
+      // zero and all negative speeds share the hidden text; +infinity has
+      // its ordinary distinct suffix, not a finite-speed shortcut.
+      await step('nan', 750, 1, double.nan, 'update', nan);
+      await step('nan-repeat', 750, 1, double.nan, null, nan);
+      await step('positive-infinity', 0, 1, double.infinity, 'update', infinite);
+      await step('infinity-repeat', 750, 1, double.infinity, null, infinite);
+      const huge = 1e30;
+      await step('finite-huge', 0, 1, huge, 'update',
+          'Downloading 1 download • ${(huge / (1024 * 1024)).toStringAsFixed(1)} MB/s');
+      await step('idle', 0, -5, 2048, 'stop', null, clockReads: 0);
+
+      control.nextStartIssue = ServiceRequestFailure(error: StateError('fixture'));
+      await step('failed-start', 0, 1, 2048, 'start', null);
+      // The native service now reports running independently of the failed
+      // start request. Retry the missing publication at the ordinary age.
+      control.running = true;
+      await step('failed-start-throttled', 749, 1, 2048, null, null);
+      await step('failed-start-retry', 1, 1, 2048, 'update', twoKB);
+
+      // Unexpected errors still propagate and the serialization chain must
+      // remain reusable. Read the clock even for exact acknowledged input.
+      now = now.add(const Duration(milliseconds: 750));
+      final unexpectedClock = StateError('fixture clock');
+      control.nextClockError = unexpectedClock;
+      final beforeClockError = control.operations.length;
+      await expectLater(
+        service.update(activeCount: 1, bytesPerSec: 2048).timeout(deadline),
+        throwsA(same(unexpectedClock)),
+      );
+      expect(control.operations, hasLength(beforeClockError));
+      _c58ForegroundPhase('clock-error', control);
+      await step('clock-error-retry', 0, 1, 2048, null, twoKB);
+
+      final unexpectedNative = StateError('fixture native update');
+      control.nextUpdateIssue = unexpectedNative;
+      await expectLater(
+        service.update(activeCount: 1, bytesPerSec: 3072).timeout(deadline),
+        throwsA(same(unexpectedNative)),
+      );
+      expect(control.operations, hasLength(beforeClockError + 1));
+      expect(control.text, twoKB);
+      _c58ForegroundPhase('native-error', control);
+      await step('native-error-old-ack', 0, 1, 2048, null, twoKB);
+
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      control.updateEntered = entered;
+      control.releaseUpdate = release;
+      now = now.add(const Duration(milliseconds: 750));
+      final before = control.operations.length;
+      final checks = control.checks;
+      final first = service.update(activeCount: 1, bytesPerSec: 3072);
+      try {
+        await entered.future.timeout(deadline);
+        final second = service.update(activeCount: 2, bytesPerSec: 3072);
+        final third = service.update(activeCount: 2, bytesPerSec: 3072);
+        await Future<void>.delayed(Duration.zero);
+        expect(control.checks, checks + 1);
+        expect(control.operations.skip(before), ['update']);
+        expect(control.text, twoKB);
+        now = now.add(const Duration(milliseconds: 750));
+        release.complete();
+        await Future.wait([first, second, third]).timeout(deadline);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        await first.timeout(deadline);
+      }
+      expect(control.checks, checks + 3);
+      expect(control.operations.skip(before), ['update', 'update']);
+      expect(control.text, twoDownloads);
+      _c58ForegroundPhase('serialized', control);
+      await step('final-stop', 0, 0, 0, 'stop', null, clockReads: 0);
+      expect(control.running, isFalse);
+      wire.add([controlInputs, control.trace]);
+      // ignore: avoid_print
+      print('C58_FOREGROUND_WIRE '
+          '${sha256.convert(utf8.encode(jsonEncode(wire)))}');
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );

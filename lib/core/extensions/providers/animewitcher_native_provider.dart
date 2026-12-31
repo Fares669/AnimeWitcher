@@ -3650,7 +3650,13 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   static List<Map<String, Object?>> sortMangaHits(
     List<Map<String, Object?>> hits,
     String sort,
-  ) {
+  ) => _sortMangaHits(hits, sort, reuseUnsortedInput: false);
+
+  static List<Map<String, Object?>> _sortMangaHits(
+    List<Map<String, Object?>> hits,
+    String sort, {
+    required bool reuseUnsortedInput,
+  }) {
     int? yearOf(Map<String, Object?> hit) {
       final details = hit['details'];
       final raw = details is Map ? details['year'] : null;
@@ -3702,7 +3708,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           return ascending ? ya.compareTo(yb) : yb.compareTo(ya);
         });
       default:
-        return List<Map<String, Object?>>.of(hits);
+        // Only the private catalogue projector owns its filtered list.
+        // Its prepared view is read by index, never exposed or mutated.
+        return reuseUnsortedInput ? hits : List<Map<String, Object?>>.of(hits);
     }
   }
 
@@ -7768,13 +7776,14 @@ class _MangaCatalog {
             filter._years.isNotEmpty
         ? <String, String>{}
         : null;
-    final hits = AnimeWitcherNativeProvider.sortMangaHits(
+    final hits = AnimeWitcherNativeProvider._sortMangaHits(
       _hits
           .where((hit) => filter.matches(
                 hit, genreMemo: genreMemo, facetMemo: facetMemo,
               ))
           .toList(growable: false),
       filter.sort,
+      reuseUnsortedInput: true,
     );
     // Keep just the last view with its raw catalog, never a cache per filter.
     _prepared = (filter: filter, hits: hits);

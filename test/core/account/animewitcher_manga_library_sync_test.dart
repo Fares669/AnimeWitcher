@@ -458,6 +458,20 @@ FirestoreDocument _remote({
   required Map<String, dynamic> fields,
 }) => FirestoreDocument(id: path.split('/').last, path: path, fields: fields);
 
+// Exact previous extraction of a selected Firestore reference. This is a
+// slash-delimited string, not a parsed URL. Keep the once-decoded last
+// nonempty segment (including raw fallback on malformed percent encoding).
+String _legacyReferenceLastSegment(String value) {
+  final parts = value.split('/').where((part) => part.isNotEmpty).toList();
+  if (parts.isEmpty) return value;
+  final raw = parts.last;
+  try {
+    return Uri.decodeComponent(raw);
+  } catch (_) {
+    return raw;
+  }
+}
+
 // Former implementation retained as an oracle, not used to obtain the
 // measured result. Public mutation and real shelf page reads exercise the
 // production helper independently.
@@ -493,6 +507,117 @@ String _fallbackDigest(Object? value) =>
     sha256.convert(utf8.encode(jsonEncode(value))).toString();
 
 void main() {
+  test('all four library collections preserve exact legacy reference selection and decoding', () async {
+    final firestore = _Firestore();
+    final storage = _Storage();
+    final service = await _signedInService(firestore, storage: storage);
+    // These are synthetic unresolved reference rows. The masked catalog
+    // request exposes the exact decoded IDs before any card mapping or URL
+    // encoding can normalize them. Keep both duplicate order and each
+    // collection's original reference precedence observable.
+    final cases = <Map<String, dynamic>>[
+      {'doc_ref': 'direct-id'},
+      {'doc_ref': 'catalog/direct-id/'},
+      {'doc_ref': '//roots//tail///'},
+      {'doc_ref': '/'}, {'doc_ref': '///'},
+      {'doc_ref': ''}, {'doc_ref': '   '},
+      {'doc_ref': 'root/a%2Fb///'},
+      {'doc_ref': 'root/%2520/'},
+      {'doc_ref': 'root/bad%zz//'},
+      {'doc_ref': 'root/%FF/'},
+      {'doc_ref': '%E2%98%83'},
+      {'doc_ref': 'root/ عربي 🧙 /'},
+      {'doc_ref': 'root/last?query=#fragment'},
+      {'doc_ref': 'root/plus+value'},
+      {'doc_ref': 'root/x${String.fromCharCode(0xd800)}y/'},
+      {'doc_ref': 'root/../'},
+      {'doc_ref': ' root//end  /// '},
+      {'doc_ref': 7}, {'doc_ref': false},
+      {'doc_ref': 'root/primary-doc-ref',
+        'anime_doc_id': 'root/anime-priority',
+        'manga_doc_id': 'root/manga-priority', 'manga_id': 'root/manga-other'},
+      {'doc_ref': ' ', 'anime_doc_id': 'root/anime-fallback',
+        'manga_doc_id': 'root/manga-fallback', 'manga_id': 'root/manga-alternate'},
+      {'manga_doc_id': 'root/manga-only'},
+      {'manga_id': 'root/legacy-only'},
+      {'anime_doc_id': 'root/anime-only'},
+      {},
+      {'doc_ref': null, 'manga_doc_id': 'root/null-ref-manga',
+        'anime_doc_id': 'root/null-ref-anime'},
+      {'doc_ref': 'catalog/α'},
+      {'doc_ref': 'catalog/%2F'},
+    ];
+    expect(cases, hasLength(29));
+
+    // Mirror the old four *callers*, with their own nullable-field selection
+    // and once-trimmed reference. The old terminal-segment oracle is isolated
+    // above and never calls the production helper.
+    String expectedId(FirestoreDocument doc, bool manga, bool favorite) {
+      final fields = doc.fields;
+      final rawReference = switch ((manga, favorite)) {
+        (false, false) => fields['doc_ref'],
+        (false, true) => fields['anime_doc_id'] ?? fields['doc_ref'],
+        (true, false) => fields['doc_ref'] ?? fields['manga_doc_id'] ?? fields['manga_id'],
+        (true, true) => fields['manga_doc_id'] ?? fields['doc_ref'] ?? fields['manga_id'],
+      };
+      final reference = rawReference?.toString().trim() ?? '';
+      return reference.isEmpty ? doc.id : _legacyReferenceLastSegment(reference);
+    }
+
+    var requestedPages = 0;
+    for (final (manga, favorite) in [
+      (false, false), (false, true), (true, false), (true, true),
+    ]) {
+      final collection = '${favorite ? 'fav' : 'user'}_${manga ? 'manga' : 'anime'}';
+      final path = 'users/profile-1/$collection';
+      final docs = [for (var i = 0; i < cases.length; i++)
+        _remote(path: '$path/fixture-$i', fields: {'type': 'watching', ...cases[i]}),
+      ];
+      firestore.collections[path] = docs;
+      final expectedIds = <String>{
+        for (final doc in docs) expectedId(doc, manga, favorite),
+      }.toList(growable: false);
+      expect(expectedIds.first, 'direct-id');
+      expect(expectedIds.length, lessThan(docs.length));
+      expect(expectedIds, containsAll(['tail', '/', '///', 'a/b', '%20',
+        'bad%zz', '%FF', '☃', ' عربي 🧙 ', 'last?query=#fragment', 'plus+value']));
+      expect(expectedIds, contains(favorite
+          ? (manga ? 'manga-priority' : 'anime-priority')
+          : 'primary-doc-ref'));
+      expect(expectedIds, contains(favorite
+          ? (manga ? 'manga-fallback' : 'anime-fallback')
+          : 'fixture-21'));
+      expect(expectedIds, isNot(contains('manga-other')));
+      expect(expectedIds, isNot(contains('manga-alternate')));
+
+      final category = favorite ? LibraryCategory.favorite : LibraryCategory.watching;
+      final page = await service.fetchLibraryPage(category: category, manga: manga);
+      requestedPages++;
+      expect(firestore.pageRequests, hasLength(requestedPages));
+      expect(firestore.pageRequests.last,
+        (path: path, type: favorite ? null : 'watching', cursor: null));
+      expect(firestore.libraryBatchRequests, hasLength(requestedPages));
+      expect(firestore.libraryBatchRequests.last.manga, manga);
+      expect(firestore.libraryBatchRequests.last.ids, expectedIds);
+      expect(page.items, isEmpty);
+      expect(page.incomplete, isTrue);
+      expect(page.total, docs.length);
+      expect(page.hasMore, isFalse);
+      expect(page.nextCursor, isNull);
+      final counts = storage.getCachedLibraryCounts(providerKey: 'native',
+        accountKey: 'uid-1', mediaKindKey: manga ? 'manga' : 'anime');
+      expect(counts[category.storageKey], docs.length);
+    }
+    expect(firestore.countRequests, 4);
+    expect(firestore.detailRequests, isEmpty);
+    expect(firestore.posterBatchRequests, isEmpty);
+    expect(firestore.writes, isEmpty);
+    expect(firestore.deletes, isEmpty);
+    expect(storage.library, isEmpty);
+    expect(storage.categories, isEmpty);
+    expect(storage.favorites, isEmpty);
+  });
+
   test('reopened native manga library projects ten locally resolved pages', () async {
     final root = await Directory.systemTemp.createTemp('native-manga-fallback-');
     Hive.init(root.path);
