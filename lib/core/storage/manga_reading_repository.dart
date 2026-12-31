@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../account/account_providers.dart';
@@ -68,8 +68,13 @@ final class MangaReadingProgress {
   };
 
   factory MangaReadingProgress.fromJson(Map<String, Object?> json) {
-    int readInt(String key) =>
-        int.tryParse(json[key]?.toString() ?? '') ?? 0;
+    int readInt(String key) {
+      final raw = json[key];
+      // Native integers already round-trip through their decimal string.
+      // Keep legacy coercion (and web's numeric representation) unchanged.
+      if (!kIsWeb && raw is int) return raw;
+      return int.tryParse(raw?.toString() ?? '') ?? 0;
+    }
 
     return MangaReadingProgress(
       mangaId: json['mangaId']?.toString().trim() ?? '',

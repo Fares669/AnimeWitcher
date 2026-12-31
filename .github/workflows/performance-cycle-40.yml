@@ -1,0 +1,93 @@
+name: Cycle 40 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle40-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle40-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && 'a650a4b7c29c31e60e0f11f865697db69257ebd9' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 40 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/storage/manga_progress_integer_hydration_test.dart test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart test/features/details/presentation/widgets/episode_card_focus_work_test.dart test/features/home/presentation/home_hero_native_copy_test.dart test/features/details/presentation/widgets/details_backdrop_fallback_native_copy_test.dart test/tools/cycle40_instrument.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure real Home and Details fallback disk copies and focus builds
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          artwork=()
+          focus=()
+          if [[ "$MODE" == stock ]]; then
+            artwork+=(--dart-define=STOCK_HERO_FALLBACK_COPY=true)
+            focus+=(--dart-define=EPISODE_CARD_FOCUS_BASELINE=true)
+          fi
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${artwork[@]}" test/features/home/presentation/home_hero_native_copy_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${artwork[@]}" test/features/details/presentation/widgets/details_backdrop_fallback_native_copy_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${focus[@]}" test/features/details/presentation/widgets/episode_card_focus_work_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Measure actual local hydration and metadata projection work
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          paths=(lib/core/storage/manga_reading_repository.dart lib/core/extensions/providers/animewitcher_native_detail_seed.dart lib/core/extensions/providers/animewitcher_native_provider.dart test/core/storage/manga_progress_integer_hydration_test.dart test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart)
+          backup="$RUNNER_TEMP/c40-probe-backup"
+          for path in "${paths[@]}"; do
+            mkdir -p "$backup/$(dirname "$path")"
+            cp "$path" "$backup/$path"
+          done
+          restore() { for path in "${paths[@]}"; do cp "$backup/$path" "$path"; done; }
+          trap restore EXIT
+          python3 test/tools/cycle40_instrument.py "$MODE"
+          storage=()
+          network=()
+          if [[ "$MODE" == stock ]]; then
+            storage+=(--dart-define=MANGA_PROGRESS_INT_STOCK=true)
+            network+=(--dart-define=AW_DETAIL_SEED_NONOBJECT_PARENT_STOCK=true)
+          fi
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${storage[@]}" test/core/storage/manga_progress_integer_hydration_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${network[@]}" test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Verify adjacent real storage, catalogue, artwork and EpisodeCard regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/storage/manga_progress_integer_hydration_test.dart test/core/storage/manga_reading_repository_test.dart test/core/storage/manga_read_flag_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart test/core/extensions/providers/animewitcher_details_seed_test.dart test/core/extensions/providers/animewitcher_detail_seed_projection_work_test.dart test/core/extensions/providers/animewitcher_detail_normalization_reuse_test.dart test/features/more/presentation/native_catalog_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/home/presentation/home_hero_native_copy_test.dart test/features/details/presentation/widgets/details_backdrop_fallback_native_copy_test.dart test/features/details/presentation/widgets/episode_card_focus_work_test.dart test/features/details/presentation/widgets/episode_card_rebuild_test.dart test/features/details/presentation/widgets/episode_card_watched_history_test.dart test/features/details/presentation/widgets/episode_card_download_v2_authority_test.dart test/features/details/presentation/details_movie_episode_section_test.dart --reporter expanded || rc=1
+          exit "$rc"

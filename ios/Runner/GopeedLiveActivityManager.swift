@@ -560,7 +560,11 @@ final class GopeedLiveActivityManager: NSObject {
     @available(iOS 16.2, *)
     private func findActivities(taskID: String, generation: UUID) -> [Activity<GopeedDownloadAttributes>] {
         let generationID = generation.uuidString
-        return findActivities(taskID: taskID).filter { $0.attributes.generation == generationID }
+        // Activity attributes are immutable. Select both fields from the
+        // same ActivityKit snapshot without a task-only intermediate array.
+        return Activity<GopeedDownloadAttributes>.activities.filter {
+            $0.attributes.taskId == taskID && $0.attributes.generation == generationID
+        }
     }
 
     @available(iOS 16.2, *)

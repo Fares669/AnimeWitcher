@@ -898,17 +898,18 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           errorWidget: (_) =>
               poster.isEmpty || poster == imageUrl || poster == banner
               ? missing()
-              : CachedNetworkImage(
+              : OctoImage(
                   key: ValueKey<String>('hero-fallback-$poster'),
-                  imageUrl: poster,
-                  cacheManager: posterCacheManager,
+                  image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+                      ? QueuedPosterImageProvider.posterDiskWithProgress(poster)
+                      : CachedNetworkImageProvider(poster, cacheManager: posterCacheManager),
                   fit: BoxFit.cover,
                   memCacheWidth: decodeWidth,
                   filterQuality: FilterQuality.medium,
                   fadeInDuration: const Duration(milliseconds: 120),
                   fadeOutDuration: Duration.zero,
-                  placeholder: (_, _) => blank(),
-                  errorWidget: (_, _, _) => missing(),
+                  placeholderBuilder: (_) => blank(),
+                  errorBuilder: (_, _, _) => missing(),
                 ),
         );
       },

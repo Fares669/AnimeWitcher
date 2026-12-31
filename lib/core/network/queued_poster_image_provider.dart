@@ -41,6 +41,13 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
        _queueFreshFirstFrame = false,
        super(cacheManager: cache ?? posterCacheManager);
 
+  /// Direct native file decoding in the existing public poster namespace,
+  /// without queuing or suppressing the original cache stream's progress.
+  QueuedPosterImageProvider.posterDiskWithProgress(super.url)
+    : reportProgress = true,
+      _queueFreshFirstFrame = false,
+      super(cacheManager: posterCacheManager);
+
   /// The same native disk loader for artwork already using the package's
   /// default cache. No poster queue, storage namespace, or resize policy.
   const QueuedPosterImageProvider.defaultCacheDisk(

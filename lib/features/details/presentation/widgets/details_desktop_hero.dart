@@ -272,14 +272,19 @@ class DetailsDesktopHero extends HookConsumerWidget {
                 errorWidget: (_) {
                   if (waitOnBannerMetadata) return bannerLoading();
                   if (artworkErrorPoster != null) {
-                    return CachedNetworkImage(
-                      imageUrl: artworkErrorPoster,
+                    return OctoImage(
+                      // A confirmed missing manga banner can also reach this
+                      // path. Keep its existing default-cache namespace and
+                      // display budget, without a full encoded Dart copy.
+                      image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+                          ? QueuedPosterImageProvider.defaultCacheDisk(artworkErrorPoster)
+                          : CachedNetworkImageProvider(artworkErrorPoster),
                       fit: BoxFit.cover,
                       alignment: Alignment.topCenter,
                       memCacheWidth: decodeWidth,
                       filterQuality: FilterQuality.medium,
-                      placeholder: coldBanner ? (_, _) => bannerLoading() : null,
-                      errorWidget: (_, _, _) => ThumbnailErrorPlaceholder(
+                      placeholderBuilder: (_) => coldBanner ? bannerLoading() : Container(),
+                      errorBuilder: (_, _, _) => ThumbnailErrorPlaceholder(
                         label: artworkLabel,
                         isBackdrop: true,
                       ),

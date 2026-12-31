@@ -30,6 +30,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:visibility_detector/visibility_detector.dart';
 
 const _stock = bool.fromEnvironment('STOCK_HOME_HERO_DISK_COPY');
+const _stockFallback = bool.fromEnvironment('STOCK_HERO_FALLBACK_COPY');
 const _first = 'https://hero-copy.fixture.invalid/first.jpg';
 const _next = 'https://hero-copy.fixture.invalid/next.jpg';
 const _bad = 'https://hero-copy.fixture.invalid/bad.jpg';
@@ -134,7 +135,7 @@ void _expectProvider(WidgetTester tester, String url, int? budget, {required boo
   expect(provider.cacheKey, isNull);
   expect(provider.headers, isNull);
   expect(provider is QueuedPosterImageProvider, native);
-  if (provider is QueuedPosterImageProvider) expect(provider.reportProgress, isFalse);
+  if (provider is QueuedPosterImageProvider) expect(provider.reportProgress, !primary);
   expect(image is ResizeImage ? image.width : null, budget);
   expect(leaf.fit, BoxFit.cover);
   expect(leaf.alignment, Alignment.center);
@@ -209,6 +210,7 @@ void main() {
   ]) {
     testWidgets('Real Hero banner copy and motion ($platform full=$full)', (tester) async {
       final native = !_stock && platform != TargetPlatform.windows && !full;
+      final nativeFallback = native && !_stockFallback;
       final caseId = '${platform.name}-full=$full';
       tester.view.physicalSize = full ? const Size(1950, 2900) : const Size(585, 870);
       tester.view.devicePixelRatio = full ? 5 : 1.5;
@@ -243,7 +245,7 @@ void main() {
         expect(work.bytes[name] ?? 0, copies * art[url]!.length);
       }
       Future<String> verify(String phase, String url, {bool primary = true}) async {
-        final hash = await _verify(tester, url, art[url]!, budget(), native: primary && native, primary: primary);
+        final hash = await _verify(tester, url, art[url]!, budget(), native: primary ? native : nativeFallback, primary: primary);
         final name = names[url]!;
         final frame = tester.widget<RawImage>(_raw(url)).image!;
         debugPrintSynchronously('HERO_DISK_COPY $caseId $phase $url decoded=${frame.width}x${frame.height} reads=${work.reads[name] ?? 0} bytes=${work.bytes[name] ?? 0} rgba=$hash');
@@ -317,21 +319,44 @@ void main() {
           expectReads(_first, native ? 0 : 2);
           await paint('standard');
 
-          // The explicit last-resort poster is still the original, ordinary
-          // cache loader. A real corrupt banner must reach exactly that path.
-          movies.value = [_item(_bad, 'عنوان آخر', poster: _poster)];
-          await tester.pump();
-          await _wait(tester, () => _raw(_poster).evaluate().length == 1);
-          await tester.pump(const Duration(milliseconds: 160));
-          await tester.pump();
-          expect(_owner(_bad), findsOneWidget);
-          expect(_owner(_first), findsNothing);
-          await verify('error-poster', _poster, primary: false);
-          expectReads(_bad, native ? 0 : 1);
-          expectReads(_poster, 1);
-          expect(find.text('عنوان آخر'), findsOneWidget);
-          await paint('error-poster');
         }
+        // Actual last-resort poster after a corrupt primary banner; keep
+        // its original progress-enabled poster namespace and exercise the
+        // full-source and Windows paths as unchanged controls.
+        movies.value = [_item(_bad, 'عنوان آخر', poster: _poster)];
+        await tester.pump();
+        await _wait(tester, () => _raw(_poster).evaluate().length == 1);
+        await tester.pump(const Duration(milliseconds: 160));
+        await tester.pump();
+        expect(_owner(_bad), findsOneWidget);
+        expect(_owner(_first), findsNothing);
+        final posterHash = await verify('error-poster', _poster, primary: false);
+        expectReads(_bad, native ? 0 : 1);
+        expectReads(_poster, nativeFallback ? 0 : 1);
+        expect(find.text('عنوان آخر'), findsOneWidget);
+        final fallbackLeaf = tester.widget<OctoImage>(_leaf(_poster));
+        // The old wrapper owns this exact key on the stock side.
+        final fallbackKey = fallbackLeaf.key ?? tester.widget<CachedNetworkImage>(find.byKey(const ValueKey<String>('hero-fallback-$_poster'))).key;
+        expect(fallbackKey, const ValueKey<String>('hero-fallback-$_poster'));
+        String? previous;
+        var stable = 0;
+        for (var i = 0; i < 24 && stable < 3; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+          await tester.pump(const Duration(milliseconds: 16));
+          if (tester.binding.hasScheduledFrame || tester.binding.transientCallbackCount != 0) {
+            previous = null; stable = 0; continue;
+          }
+          final hash = await _paintHash(tester);
+          stable = hash == previous ? stable + 1 : 1;
+          previous = hash;
+        }
+        expect(stable, 3, reason: 'settled full Hero error-poster frame');
+        debugPrintSynchronously('HERO_DISK_FRAME $caseId error-poster $previous');
+        final name = names[_poster]!;
+        final badName = names[_bad]!;
+        debugPrintSynchronously('C40_HERO_FALLBACK $caseId budget=${budget()} opens=${work.opened.where((entry) => entry == name).length} badOpens=${work.opened.where((entry) => entry == badName).length} reads=${work.reads[name] ?? 0} bytes=${work.bytes[name] ?? 0} rgba=$posterHash frame=$previous');
+        expectReads(_poster, nativeFallback ? 0 : 1);
+        expectReads(_bad, native ? 0 : 1);
       } finally {
         if (!gate.isCompleted) gate.complete();
         await tester.pumpWidget(const SizedBox.shrink());

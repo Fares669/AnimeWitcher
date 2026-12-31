@@ -483,7 +483,19 @@ class EpisodeCard extends HookConsumerWidget {
           )
         : (selection!.active, selection!.selected);
 
-    final isFocused = useState(false);
+    // Only the animated outline and tint depend on this passive focus
+    // observation. Keep the episode content and its provider subscriptions
+    // out of the focus-driven rebuild, without changing focus admission or
+    // the existing ensureVisible animation.
+    final isFocused = useValueNotifier(false);
+    // A virtual model may expose live getters. Retain its previous whole-row
+    // focus refresh; ordinary catalogue rows have fixed display inputs.
+    useListenable<Listenable>(
+      episode.runtimeType == Episode &&
+              parentItem.runtimeType == MultimediaItem
+          ? const AlwaysStoppedAnimation<bool>(false)
+          : isFocused,
+    );
     final downloadFocusNode = useFocusNode(debugLabel: 'ep_download');
     final bodyFocusNode = useFocusNode(debugLabel: 'ep_body');
     final theme = Theme.of(context);
@@ -611,35 +623,39 @@ class EpisodeCard extends HookConsumerWidget {
           onTap: handleEpisodeTap,
           onLongPress: updateSelection,
           borderRadius: BorderRadius.circular(12),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: width,
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? primary.withValues(alpha: 0.24)
-                  : isFocused.value || isCurrent
-                  ? primary.withValues(alpha: 0.18)
-                  : plain
-                  ? Colors.transparent
-                  : isWatched
-                  ? watchedCardColor
-                  : normalCardColor,
-              borderRadius: BorderRadius.circular(12.0),
-              border: Border.all(
-                color: isSelected || isFocused.value
-                    ? primary
+          child: ValueListenableBuilder<bool>(
+            valueListenable: isFocused,
+            builder: (context, focused, child) => AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: width,
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? primary.withValues(alpha: 0.24)
+                    : focused || isCurrent
+                    ? primary.withValues(alpha: 0.18)
                     : plain
                     ? Colors.transparent
-                    : Theme.of(context).dividerColor.withValues(
-                        alpha: Theme.of(context).brightness == Brightness.dark
-                            ? 0.1
-                            : 0.5,
-                      ),
-                width: isSelected || isFocused.value ? _focusedBorderWidth : 1,
+                    : isWatched
+                    ? watchedCardColor
+                    : normalCardColor,
+                borderRadius: BorderRadius.circular(12.0),
+                border: Border.all(
+                  color: isSelected || focused
+                      ? primary
+                      : plain
+                      ? Colors.transparent
+                      : theme.dividerColor.withValues(
+                          alpha: theme.brightness == Brightness.dark
+                              ? 0.1
+                              : 0.5,
+                        ),
+                  width: isSelected || focused ? _focusedBorderWidth : 1,
+                ),
               ),
+              clipBehavior: Clip.antiAlias,
+              padding: const EdgeInsets.all(LayoutConstants.spacingSm),
+              child: child,
             ),
-            clipBehavior: Clip.antiAlias,
-            padding: const EdgeInsets.all(LayoutConstants.spacingSm),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,

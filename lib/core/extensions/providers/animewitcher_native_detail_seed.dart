@@ -198,7 +198,7 @@ class _NativeDetailsSeedCache {
   ) {
     final fields = <String, dynamic>{};
     // Only immutable string parents are shared during this projection.
-    // Keep each original read/normalization for maps and other legacy types.
+    // Preserve each original map read/normalization and legacy string decode.
     Map<String, ({String raw, Map<String, dynamic> fields})>? legacyParents;
     bool scalar(dynamic value) =>
         value == null || value is String || value is num || value is bool;
@@ -216,6 +216,9 @@ class _NativeDetailsSeedCache {
         continue;
       }
       final raw = source[parentName];
+      // A non-map, non-string parent cannot supply a nested child. Do not
+      // allocate the same empty normalization for each masked field.
+      if (raw is! Map && raw is! String) continue;
       final Map<String, dynamic> parent;
       if (raw is String) {
         final previous = legacyParents?[parentName];
