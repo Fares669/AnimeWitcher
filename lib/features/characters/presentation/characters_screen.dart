@@ -669,9 +669,12 @@ class _CharacterSearchBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: controller,
-      builder: (context, value, _) {
+    return _CharacterEditorChrome(
+      controller: controller,
+      fallback: appUsesEnglish(context)
+          ? TextDirection.ltr
+          : TextDirection.rtl,
+      builder: (context, chrome) {
         Widget? suffix;
         if (searching) {
           suffix = Padding(
@@ -685,7 +688,7 @@ class _CharacterSearchBar extends StatelessWidget {
               ),
             ),
           );
-        } else if (value.text.isNotEmpty) {
+        } else if (chrome.hasText) {
           suffix = IconButton(
             tooltip: appText(context, english: 'Clear', arabic: 'مسح'),
             icon: Icon(
@@ -718,12 +721,7 @@ class _CharacterSearchBar extends StatelessWidget {
               textInputAction: TextInputAction.search,
               onChanged: onChanged,
               onSubmitted: onSubmitted,
-              textDirection: searchTextDirection(
-                value.text,
-                fallback: appUsesEnglish(context)
-                    ? TextDirection.ltr
-                    : TextDirection.rtl,
-              ),
+              textDirection: chrome.direction,
               textAlign: TextAlign.start,
               textAlignVertical: TextAlignVertical.center,
               style: TextStyle(
@@ -766,6 +764,77 @@ class _CharacterSearchBar extends StatelessWidget {
       },
     );
   }
+}
+
+typedef _CharacterEditorPresentation = ({
+  TextDirection direction,
+  bool hasText,
+});
+
+/// The native TextField already listens to its own controller for text,
+/// selection and composing updates. Its surrounding configuration only
+/// changes when the paragraph direction or the clear action changes.
+class _CharacterEditorChrome extends StatefulWidget {
+  const _CharacterEditorChrome({
+    required this.controller,
+    required this.fallback,
+    required this.builder,
+  });
+
+  final TextEditingController controller;
+  final TextDirection fallback;
+  final Widget Function(BuildContext, _CharacterEditorPresentation) builder;
+
+  @override
+  State<_CharacterEditorChrome> createState() => _CharacterEditorChromeState();
+}
+
+class _CharacterEditorChromeState extends State<_CharacterEditorChrome> {
+  late String _lastText;
+  late _CharacterEditorPresentation _presentation;
+
+  _CharacterEditorPresentation _project(String text) => (
+    direction: searchTextDirection(text, fallback: widget.fallback),
+    hasText: text.isNotEmpty,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _lastText = widget.controller.value.text;
+    _presentation = _project(_lastText);
+    widget.controller.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant _CharacterEditorChrome oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_changed);
+      widget.controller.addListener(_changed);
+    }
+    // Parent updates keep their original theme, locale, pending and callback
+    // rebuilds even when the draft text has not changed.
+    _lastText = widget.controller.value.text;
+    _presentation = _project(_lastText);
+  }
+
+  void _changed() {
+    final text = widget.controller.value.text;
+    if (_lastText == text) return;
+    _lastText = text;
+    final next = _project(text);
+    if (next != _presentation) setState(() => _presentation = next);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _presentation);
 }
 
 class _CharactersStatus extends StatelessWidget {

@@ -280,10 +280,12 @@ extension ResponsiveContext on BuildContext {
   bool get isHandset => ResponsiveBreakpoints.isHandset(this);
   bool get isHandsetLandscape => ResponsiveBreakpoints.isHandsetLandscape(this);
   bool get isDesktopLandscape => ResponsiveBreakpoints.isDesktopLandscape(this);
+  // The Android fallback uses only size and top padding. Do not subscribe
+  // portrait consumers to every keyboard-inset or unrelated metrics change.
   bool get isTv =>
       PlatformCapabilities.current.isTizen ||
       MediaQuery.maybeNavigationModeOf(this) == NavigationMode.directional ||
       (Platform.isAndroid &&
-          MediaQuery.of(this).size.aspectRatio > 1.0 &&
-          MediaQuery.of(this).padding.top == 0);
+          MediaQuery.sizeOf(this).aspectRatio > 1.0 &&
+          MediaQuery.paddingOf(this).top == 0);
 }

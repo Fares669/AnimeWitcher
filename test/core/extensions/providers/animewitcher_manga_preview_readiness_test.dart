@@ -24,9 +24,12 @@ const _prefix = 'projects/animewitcher-1c66d/databases/(default)/documents/manga
 
 class _Storage extends StorageService {}
 
-MultimediaItem _card(int i) => MultimediaItem(
+String _previewId(int i, {bool longId = false}) =>
+    longId ? 'm${i.toString().padLeft(19, '0')}' : 'm$i';
+
+MultimediaItem _card(int i, {bool longId = false}) => MultimediaItem(
   title: 'Base $i',
-  url: 'https://animewitcher.com/manga/m$i',
+  url: 'https://animewitcher.com/manga/${_previewId(i, longId: longId)}',
   posterUrl: '',
   bannerUrl: 'https://fixture.invalid/base-banner-$i.webp',
   provider: animeWitcherNativeProviderId,
@@ -34,11 +37,11 @@ MultimediaItem _card(int i) => MultimediaItem(
   year: 2024,
   status: ShowStatus.upcoming,
   score: 7.1,
-  syncData: {'mangaId': 'm$i', 'existing': 'kept'},
+  syncData: {'mangaId': _previewId(i, longId: longId), 'existing': 'kept'},
 );
 
-Map<String, dynamic> _document(int i, {required bool full}) => {
-  'name': '${_prefix}m$i',
+Map<String, dynamic> _document(int i, {required bool full, bool longId = false}) => {
+  'name': '$_prefix${_previewId(i, longId: longId)}',
   'fields': FirestoreValueCodec.encodeFields({
     'name': '${full ? 'Full' : 'Masked'} $i',
     'story': '${full ? 'Full' : 'Masked'} &amp; story $i',
@@ -57,13 +60,18 @@ ResponseBody _jsonWire(Object body, {int status = 200}) => ResponseBody.fromStri
   headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
 
 class _Fixture {
-  _Fixture({this.denyBatch = false, this.holdFull = false}) {
+  _Fixture({
+    this.denyBatch = false,
+    this.holdFull = false,
+    this.longIds = false,
+  }) {
     adapter = FirestoreWireAdapter(_respond);
     dio = Dio()..httpClientAdapter = adapter;
     provider = AnimeWitcherNativeProvider(dio, SettingsRepository(_Storage()));
   }
   final bool denyBatch;
   final bool holdFull;
+  final bool longIds;
   final fullStarted = Completer<void>();
   final releaseFull = Completer<void>();
   final batches = <List<String>>[];
@@ -91,7 +99,8 @@ class _Fixture {
       }
       return firestoreNdjson([
         for (final doc in docs.reversed)
-          {'found': _document(int.parse(doc.split('/').last.substring(1)), full: false)},
+          {'found': _document(int.parse(doc.split('/').last.substring(1)),
+            full: false, longId: longIds)},
         {'readTime': '2026-01-01T00:00:00Z'},
       ]);
     }
@@ -103,7 +112,7 @@ class _Fixture {
       fullStarted.complete();
       await releaseFull.future;
     }
-    return _jsonWire(_document(i, full: true));
+    return _jsonWire(_document(i, full: true, longId: longIds));
   }
 }
 
@@ -124,7 +133,10 @@ class _VirtualPreview extends AnimeWitcherNativeProvider {
   }
 }
 
-void _checkPreview(MultimediaItem actual, MultimediaItem base, int i, {required bool full}) {
+void _checkPreview(MultimediaItem actual, MultimediaItem base, int i, {
+  required bool full,
+  bool longId = false,
+}) {
   expect(actual.title, '${full ? 'Full' : 'Masked'} $i');
   expect(actual.description, '${full ? 'Full' : 'Masked'} & story $i');
   expect(actual.posterUrl, 'https://fixture.invalid/${full ? 'full' : 'masked'}-$i.webp');
@@ -136,13 +148,94 @@ void _checkPreview(MultimediaItem actual, MultimediaItem base, int i, {required 
   expect(actual.score, base.score);
   expect(actual.tags, ['دراما', 'أكشن']);
   expect(actual.syncData, {
-    'mangaId': 'm$i', 'existing': 'kept', 'malId': '${1000 + i}',
+    'mangaId': _previewId(i, longId: longId), 'existing': 'kept', 'malId': '${1000 + i}',
     'anilistId': '${2000 + i}', 'englishTitle': 'English $i',
   });
   expect(actual.episodes, isNull);
 }
 
 void main() {
+  test('ordinary native manga preview IDs retain exact cold warm and open behavior', () async {
+    final f = _Fixture(longIds: true);
+    addTearDown(f.dio.close);
+    final provider = f.provider;
+    final cards = List.generate(12, (i) => _card(i, longId: true));
+    final nativeKeys = [for (var i = 0; i < cards.length; i++)
+      'manga:${_previewId(i, longId: true)}'];
+    expect(cards.map(nativeDetailsWarmupId), nativeKeys);
+    expect(cards.every((card) => !provider.hasCachedMangaPreview(card)), isTrue);
+    final foreign = cards.first.copyWith(provider: 'other');
+    final conflicting = cards.first.copyWith(syncData: {'mangaId': 'other'});
+    final query = cards.first.copyWith(url: '${cards.first.url}?from=fixture');
+    for (final rejected in [foreign, conflicting, query]) {
+      expect(nativeDetailsWarmupId(rejected), isNull);
+      expect(provider.hasCachedMangaPreview(rejected), isFalse);
+      expect(provider.cachedMangaPreview(rejected), isNull);
+    }
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_COLD_BEGIN');
+    await provider.prefetchMangaPreviewSeeds(cards);
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_COLD_END');
+    expect(f.batches, [[for (var i = 0; i < cards.length; i++)
+      '$_prefix${_previewId(i, longId: true)}']]);
+    expect(f.adapter.requests, hasLength(1));
+    expect(provider.debugMangaPreviewProjections, 0);
+    expect(cards.every(provider.hasCachedMangaPreview), isTrue);
+    final first = provider.cachedMangaPreview(cards.first)!;
+    _checkPreview(first, cards.first, 0, full: false, longId: true);
+    final canonical = await provider.getMangaDetails(cards.first.url);
+    expect(canonical.syncData?['awMalRank'], '12');
+    expect(f.fullReads, [0]);
+    expect(f.adapter.requests, hasLength(2));
+
+    final container = ProviderContainer(overrides: [
+      extensionManagerProvider.overrideWith(() => _Registry(provider)),
+    ]);
+    addTearDown(container.dispose);
+    final coordinator = container.read(nativeDetailsWarmupCoordinatorProvider);
+    final before = provider.debugMangaPreviewProjections;
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_WARM_BEGIN');
+    for (var round = 0; round < 40; round++) {
+      if (round == 20) container.read(accountDataRevisionProvider.notifier).bump();
+      for (final item in cards) {
+        coordinator.offer(item, isCurrent: () => true);
+      }
+      // Drain the actual pending viewport offers. Cached readiness and the
+      // direct warm path must both remain network- and projection-free.
+      await Future<void>.delayed(Duration.zero);
+      await provider.prefetchMangaPreviewSeeds(cards);
+    }
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_WARM_END');
+    expect(provider.debugMangaPreviewProjections, before);
+    expect(f.adapter.requests, hasLength(2));
+
+    final opened = <Map<String, dynamic>>[];
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_OPEN_BEGIN');
+    for (var i = 0; i < cards.length; i++) {
+      final result = (await provider.loadMangaPreview(cards[i]))!;
+      _checkPreview(result, cards[i], i, full: i == 0, longId: true);
+      opened.add(result.toJson());
+    }
+    debugPrintSynchronously('C49_MANGA_ID_UTF8_OPEN_END');
+    expect(provider.debugMangaPreviewProjections - before, 12);
+    expect(f.adapter.requests, hasLength(2));
+    expect(first.title, 'Masked 0');
+    expect(await provider.loadMangaPreview(conflicting), isNull);
+    expect(await provider.loadMangaPreview(foreign), isNull);
+    expect(await provider.loadMangaPreview(query), isNull);
+    expect(f.adapter.requests, hasLength(2));
+    final wire = jsonEncode({
+      'nativeKeys': nativeKeys,
+      'batches': f.batches,
+      'fullReads': f.fullReads,
+      'opened': opened,
+    });
+    debugPrintSynchronously(
+      'C49_MANGA_ID_UTF8_WIRE cards=${cards.length} rounds=40 '
+      'requests=${f.adapter.requests.length} warmProjections=0 openProjections=12 '
+      'sha=${sha256.convert(utf8.encode(wire))}',
+    );
+  });
+
   test('real manga viewport readiness and prefetch avoid discarded masked/full model projections', () async {
     final f = _Fixture();
     addTearDown(f.dio.close);

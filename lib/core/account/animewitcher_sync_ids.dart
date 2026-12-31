@@ -88,7 +88,9 @@ class AnimeWitcherSyncIds {
           id != id.trim() ||
           id == '.' ||
           id == '..' ||
-          utf8.encode(id).length > 1500 ||
+          // Each UTF-16 code unit contributes at most three UTF-8 bytes
+          // (a surrogate pair contributes four across both units).
+          (id.length > 500 && utf8.encode(id).length > 1500) ||
           RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id)) {
         return null;
       }

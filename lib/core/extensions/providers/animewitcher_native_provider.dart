@@ -3390,6 +3390,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       query: query.trim(),
       page: pageNumber,
       hitsPerPage: safeLimit,
+      attributes: _mangaCardAttributes,
       cancelToken: cancelToken,
       throwOnFailure: true,
     );
@@ -3510,6 +3511,22 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     _mangaCatalogGeneration++;
     _mangaCatalogRequests.clear();
   }
+
+  // Unfiltered search and the configured Home manga rail both return actual
+  // card summaries. Keep their story and every legacy top-level alias,
+  // including whole localized/nested containers. The separate full-catalog
+  // filter path deliberately retains its existing leaner projection.
+  static const _mangaCardAttributes = <String>[
+    'objectID', 'manga_id', 'mangaId', 'id', 'path',
+    'name', 'manga_name', 'title', 'type', 'manga_type',
+    'english_title', 'englishTitle', 'name_english', 'manga_name_english',
+    'mangalek_page_url', 'mangalekPageUrl',
+    'mal_id', 'malId', 'aniList_id', 'anilist_id', 'anilistId',
+    'details', 'rating', 'poster',
+    'image', 'poster_uri', 'posterUrl', 'poster_url', 'cover_uri', 'coverUrl',
+    'detailsState', 'statictes', 'status', 'state', 'year', 'tags',
+    'story', 'story_ar',
+  ];
 
   /// Only what a card, a filter and a sort read. The whole record, story and
   /// all, is about seven times the size, and opening a manga fetches its full
@@ -4625,7 +4642,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final pageNumber = safeOffset ~/ safeLimit;
     final isManga = official.id == 'most_viewed_manga';
     final attributes = isManga
-        ? null
+        ? _mangaCardAttributes
         : official.type == 'carousel'
         ? _carouselAttributes
         : plan.recent

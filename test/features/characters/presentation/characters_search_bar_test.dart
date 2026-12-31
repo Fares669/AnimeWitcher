@@ -19,14 +19,19 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/characters/presentation/characters_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/test_fonts.dart';
 import '../../../support/memory_storage_service.dart';
 import '../../../support/debug_shots.dart';
+
+part 'characters_search_bar_work_cases.dart';
 
 class _SignedOutAccount extends AnimeWitcherAccountController {
   @override
@@ -176,6 +181,8 @@ class _CountedCharacters<T> extends ListBase<T> {
 }
 
 void main() {
+  group('C49 native character editor chrome', _registerCharacterEditorWork);
+
   testWidgets('Characters ignores old browse rows after entering a search', (
     tester,
   ) async {
