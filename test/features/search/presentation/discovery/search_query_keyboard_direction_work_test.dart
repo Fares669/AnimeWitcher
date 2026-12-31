@@ -261,6 +261,7 @@ void main() {
         expect(fixture.editor.hasPrimaryFocus, isTrue);
       }
 
+      var retainedPlatformAffinities = 0;
       Future<void> edit(
         String text, {
         TextSelection? selection,
@@ -275,9 +276,28 @@ void main() {
         // This is the platform text-input channel, also used by the IME.
         // Reopen its connection if an ignored key was handled by the editor.
         await t.showKeyboard(field);
+        // EditableText.updateEditingValue deliberately preserves the local
+        // visual affinity when the platform resends the same text and
+        // selection start/collapsed state. This matters after a desktop
+        // arrow collapses a bidi selection to an upstream caret. Assert
+        // the exact framework-normalized value, not a discarded affinity.
+        final previous = fixture.draft.value;
+        final retainsAffinity =
+            value.text == previous.text &&
+            value.selection.isCollapsed == previous.selection.isCollapsed &&
+            value.selection.start == previous.selection.start &&
+            value.selection.affinity != previous.selection.affinity;
+        final expected = retainsAffinity
+            ? value.copyWith(
+                selection: value.selection.copyWith(
+                  affinity: previous.selection.affinity,
+                ),
+              )
+            : value;
         t.testTextInput.updateEditingValue(value);
         await frames();
-        expect(fixture.draft.value, value);
+        expect(fixture.draft.value, expected);
+        if (retainsAffinity) retainedPlatformAffinities++;
         snapshot('platform-edit');
       }
 
@@ -404,6 +424,7 @@ void main() {
       expect(fixture.downs, greaterThanOrEqualTo(70));
       expect((fixture.dismissals, fixture.visits, fixture.clearTaps), (0, 0, 0));
       await capture('blocked-complete');
+      if (!directional) expect(retainedPlatformAffinities, greaterThan(0));
       _phase('$fixtureName-blocked', fixture.downs);
 
       // Every composing event sees a live valid IME range, even if the
