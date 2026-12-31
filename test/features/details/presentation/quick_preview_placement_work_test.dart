@@ -150,11 +150,12 @@ final class _Scaler extends TextScaler {
 }
 
 class _Fixture {
-  _Fixture({required this.english, required this.reduced, required this.virtual, this.cached = false});
+  _Fixture({required this.english, required this.reduced, required this.virtual, this.cached = false, this.liveMotion = false});
   final bool english;
   final bool reduced;
   final bool virtual;
   final bool cached;
+  final bool liveMotion;
   String readyTitle = 'رحلة النجوم';
   String readyStory = 'تبدأ الرحلة.';
   late final item = virtual ? _VirtualItem() : _item();
@@ -169,6 +170,7 @@ class _Fixture {
   final focus = FocusNode();
   final work = _Work();
   late final scaler = ValueNotifier<TextScaler>(_Scaler(1, work));
+  late final motion = liveMotion ? ValueNotifier<bool>(reduced) : null;
   late final GoRouter router;
   late final ProviderContainer container;
   int taps = 0;
@@ -223,6 +225,7 @@ class _Fixture {
       router.dispose();
       focus.dispose();
       scaler.dispose();
+      motion?.dispose();
       t.view.reset();
       debugDefaultTargetPlatformOverride = platform;
       FocusManager.instance.highlightStrategy = highlight;
@@ -258,14 +261,21 @@ class _Fixture {
           key: _frame,
           child: InterfaceEffectsScope(child: ValueListenableBuilder<TextScaler>(
             valueListenable: scaler,
-            builder: (context, value, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                textScaler: value,
-                disableAnimations: reduced,
-                navigationMode: NavigationMode.traditional,
-              ),
-              child: child!,
-            ),
+            builder: (context, value, child) {
+              Widget media(bool disabled) => MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: value,
+                  disableAnimations: disabled,
+                  navigationMode: NavigationMode.traditional,
+                ),
+                child: child!,
+              );
+              final preference = motion;
+              return preference == null ? media(reduced) : ValueListenableBuilder<bool>(
+                valueListenable: preference,
+                builder: (_, disabled, _) => media(disabled),
+              );
+            },
             child: child,
           )),
         ),
@@ -319,10 +329,13 @@ void main() {
     await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
-  for (final virtual in [false, true]) {
-    for (final english in [false, true]) {
-      const reduced = false;
-      testWidgets('quick preview metadata placement (virtual=$virtual english=$english reduced=$reduced)', (t) async {
+  for (final reduced in [false, true]) {
+    for (final virtual in [false, true]) {
+      for (final english in reduced ? [true] : [false, true]) {
+      // Only the four normal-motion cases are paired against pinned stock.
+      // Its reduced-motion size-changing workload is known to assert.
+      final label = reduced ? 'quick preview reduced dynamic metadata' : 'quick preview metadata placement';
+      testWidgets('$label (virtual=$virtual english=$english reduced=$reduced)', (t) async {
         final f = _Fixture(english: english, reduced: reduced, virtual: virtual);
         await f.mount(t);
         final cardElement = t.element(f.card);
@@ -348,6 +361,10 @@ void main() {
         await t.tap(find.byKey(_choose));
         await f.frames(t);
         f.assertMenu(t);
+        if (reduced) {
+          expect(find.descendant(of: f.preview, matching: find.byType(AnimatedSize)), findsNothing);
+          expect(t.takeException(), isNull);
+        }
         expect(t.getRect(f.banner), firstGeometry);
         final menuElement = t.element(f.panel);
         expect(FocusManager.instance.primaryFocus, isNotNull);
@@ -371,6 +388,10 @@ void main() {
           expect(FocusManager.instance.primaryFocus, same(menuFocus));
           f.assertMenu(t);
           expect(f.owner.reads, [f.item.url]);
+          if (reduced) {
+            expect(find.descendant(of: f.preview, matching: find.byType(AnimatedSize)), findsNothing);
+            expect(t.takeException(), isNull);
+          }
           if (_stock || virtual) {
             expect(work.placements, greaterThan(0));
             expect(work.painterScales, greaterThan(0));
@@ -433,8 +454,8 @@ void main() {
           });
         }
 
-        // The real chooser remains interactive and the fluid flight hands
-        // off the refreshed item, not the original card's metadata.
+        // The fluid flight hands off the refreshed item. Reduced motion's
+        // existing fallback invokes the original source card action instead.
         expect(f.responses, hasLength(3));
         await t.tap(find.byKey(_choose));
         await t.pumpAndSettle();
@@ -448,8 +469,8 @@ void main() {
         await t.pump();
         expect(find.byKey(_detail), findsOneWidget);
         expect(f.opened, hasLength(1));
-        expect(f.opened.single.item.description, storyC);
-        expect(f.taps, 0);
+        expect(f.opened.single.item.description, reduced ? f.item.description : storyC);
+        expect(f.taps, reduced ? 1 : 0);
         expect(f.disposed, [0, 1, 2]);
         await f.capture(t);
         await t.binding.handlePopRoute();
@@ -479,7 +500,7 @@ void main() {
         expect(f.preview, findsNothing);
         expect(f.responses, hasLength(4));
         expect(f.owner.reads, [f.item.url, f.item.url]);
-        expect(f.taps, 0);
+        expect(f.taps, reduced ? 1 : 0);
         expect(f.requestedItems, hasLength(4));
         for (final requested in f.requestedItems) {
           expect(requested, same(f.item));
@@ -492,21 +513,20 @@ void main() {
         // Exactly five independent metadata publications; source-level
         // placement reserves twelve TextPainter layouts on each invocation.
         expect(edges, hasLength(5));
-        print('QUICK_PREVIEW_PLACEMENT_WORK virtual=$virtual english=$english reduced=$reduced edges=$edges placements=$placementTotal painterScales=$painterTotal cold=$cold reflow=$reflow font=$font reads=${f.owner.reads.length} generations=${f.responses.length} disposed=${f.disposed} frames=${f.hashes.join(',')}');
+        final marker = reduced ? 'QUICK_PREVIEW_REDUCED_DYNAMIC_WORK' : 'QUICK_PREVIEW_PLACEMENT_WORK';
+        print('$marker virtual=$virtual english=$english reduced=$reduced edges=$edges placements=$placementTotal painterScales=$painterTotal cold=$cold reflow=$reflow font=$font reads=${f.owner.reads.length} generations=${f.responses.length} disposed=${f.disposed} frames=${f.hashes.join(',')}');
         await t.pumpWidget(const SizedBox.shrink());
       });
+      }
     }
   }
 
-  // The pinned pre-optimization Flutter widget already asserts if a
-  // zero-duration AnimatedSize changes its child height during layout.
-  // Run the full held/ready and expanded-menu size-changing workload above
-  // in both languages with normal motion. Under Reduce Motion, exercise the
-  // real cached-seed invalidation at a stable measured size instead. No
-  // exception is caught or hidden, and the preference stays on throughout.
+  // Same-height synchronous cached updates can also trigger the stock
+  // zero-duration RenderAnimatedSize failure. These candidate-only cases
+  // assert actual updated text, plus a live preference change both ways.
   for (final virtual in [false, true]) {
     testWidgets('quick preview reduced motion cached metadata (virtual=$virtual)', (t) async {
-      final f = _Fixture(english: true, reduced: true, virtual: virtual, cached: true);
+      final f = _Fixture(english: true, reduced: true, virtual: virtual, cached: true, liveMotion: true);
       await f.mount(t);
       final cardElement = t.element(f.card);
       final sourceRect = t.getRect(f.source);
@@ -525,10 +545,7 @@ void main() {
       final sizeTransitions = find.descendant(
         of: f.preview, matching: find.byType(AnimatedSize),
       );
-      expect(sizeTransitions, findsNWidgets(2));
-      for (final size in t.widgetList<AnimatedSize>(sizeTransitions)) {
-        expect(size.duration, Duration.zero);
-      }
+      expect(sizeTransitions, findsNothing);
       expect(find.byType(LinearProgressIndicator), findsNothing);
       expect(t.widget<Text>(find.byKey(_title)).data, f.readyTitle);
       expect(t.widget<Text>(find.byKey(_story)).data, f.readyStory);
@@ -592,6 +609,51 @@ void main() {
         expect(t.takeException(), isNull);
         await f.capture(t);
       }
+
+      // Toggle the actual accessibility preference while both the summary
+      // and expanded chooser are mounted. The conditional size wrapper must
+      // retain their elements and focus, not rebuild either as a new subtree.
+      await t.tap(find.byKey(_choose));
+      await t.pumpAndSettle();
+      f.assertMenu(t);
+      expect(sizeTransitions, findsNothing);
+      final summaryElement = t.element(summary);
+      final menuElement = t.element(f.panel);
+      final menuRect = t.getRect(f.panel);
+      final chooserFocus = FocusManager.instance.primaryFocus;
+      expect(chooserFocus, isNotNull);
+      await f.capture(t);
+      for (final disabled in [false, true]) {
+        f.motion!.value = disabled;
+        await t.pumpAndSettle();
+        expect(MediaQuery.disableAnimationsOf(t.element(f.preview)), disabled);
+        expect(sizeTransitions, disabled ? findsNothing : findsNWidgets(2));
+        if (!disabled) {
+          expect(t.widgetList<AnimatedSize>(sizeTransitions).map((size) => size.duration),
+              unorderedEquals([const Duration(milliseconds: 180), const Duration(milliseconds: 220)]));
+        }
+        expect(t.element(summary), same(summaryElement));
+        expect(t.element(f.panel), same(menuElement));
+        expect(t.element(f.actions), same(actionElement));
+        expect(t.element(find.byType(CardFlightPreviewTarget)), same(targetElement));
+        expect(ModalRoute.of(t.element(f.preview)), same(route));
+        expect(FocusManager.instance.primaryFocus, same(chooserFocus));
+        expect(t.getRect(summary), summaryRect);
+        expect(t.getRect(f.panel), menuRect);
+        expect(f.requestedItems, hasLength(3));
+        expect(f.owner.reads, [f.item.url]);
+        f.assertMenu(t);
+        expect(t.takeException(), isNull);
+        await f.capture(t);
+      }
+      await t.tap(find.byKey(_choose));
+      await t.pumpAndSettle();
+      expect(f.panel, findsNothing);
+      expect(sizeTransitions, findsNothing);
+      expect(t.getRect(f.actions), actionRect);
+      expect(t.getRect(summary), summaryRect);
+      expect(t.takeException(), isNull);
+      await f.capture(t);
 
       // With motion disabled the existing ordinary source action, not
       // the animated summary handoff, opens the details page.

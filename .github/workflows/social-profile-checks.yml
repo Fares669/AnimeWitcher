@@ -3530,7 +3530,9 @@ jobs:
         run: |
           rc=0
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=AW_NATIVE_FRANCHISE_SELECT_STOCK=true test/core/extensions/providers/animewitcher_franchise_wire_projection_test.dart --reporter expanded || rc=1
-          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=QUICK_PREVIEW_PLACEMENT_BASELINE=true test/features/details/presentation/quick_preview_placement_work_test.dart --reporter expanded || rc=1
+          # Stock demonstrably asserts in reduced-motion RenderAnimatedSize on live metadata/menu changes.
+          # Compare the four normal-motion cases; candidate also runs genuine reduced-motion regressions.
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=QUICK_PREVIEW_PLACEMENT_BASELINE=true test/features/details/presentation/quick_preview_placement_work_test.dart --plain-name 'quick preview metadata placement' --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key --dart-define=STOCK_CLEAR_LOGO_DISK=true test/features/home/presentation/clear_logo_native_copy_test.dart --reporter expanded || rc=1
           flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/manga/reader/manga_reader_tile_reuse_test.dart --plain-name 'C36 native continuous sparse splits keep crop, seams and progress' --reporter expanded || rc=1
           exit "$rc"

@@ -37,6 +37,45 @@ List<LibraryCategory> _previewCategoriesFor(MultimediaItem item) =>
     ? LibraryCategory.primaryValues
     : LibraryCategory.assignmentValuesFor(item);
 
+/// Size changes in this preview are immediate when Reduce Motion is enabled.
+/// A zero-duration AnimatedSize still restarts its controller during layout,
+/// which can synchronously mark RenderAnimatedSize dirty inside its own layout.
+/// Reparent the same child if accessibility changes while the preview is open,
+/// preserving its artwork, focus and inline menu state.
+class PreviewSizeTransition extends StatefulWidget {
+  const PreviewSizeTransition({
+    super.key,
+    required this.reduceMotion,
+    required this.duration,
+    this.curve = Curves.linear,
+    required this.child,
+  });
+
+  final bool reduceMotion;
+  final Duration duration;
+  final Curve curve;
+  final Widget child;
+
+  @override
+  State<PreviewSizeTransition> createState() => _PreviewSizeTransitionState();
+}
+
+class _PreviewSizeTransitionState extends State<PreviewSizeTransition> {
+  final _contentKey = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final content = KeyedSubtree(key: _contentKey, child: widget.child);
+    if (widget.reduceMotion) return content;
+    return AnimatedSize(
+      duration: widget.duration,
+      curve: widget.curve,
+      alignment: Alignment.topCenter,
+      child: content,
+    );
+  }
+}
+
 /// The native catalog quick-preview actions, using the same remote membership
 /// read, independent favorite/category fields, and library notifier as Details.
 class AnimePreviewActions extends ConsumerStatefulWidget {
@@ -380,12 +419,10 @@ class _AnimePreviewActionsState extends ConsumerState<AnimePreviewActions>
             ),
           ],
         ),
-        AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 220),
+        PreviewSizeTransition(
+          reduceMotion: MediaQuery.disableAnimationsOf(context),
+          duration: const Duration(milliseconds: 220),
           curve: Curves.easeInOutCubic,
-          alignment: Alignment.topCenter,
           child: expandedOwner == null
               ? const SizedBox.shrink()
               : _InlinePreviewLists(

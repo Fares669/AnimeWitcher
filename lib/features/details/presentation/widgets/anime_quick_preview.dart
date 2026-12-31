@@ -197,11 +197,9 @@ class AnimeQuickPreviewDialog extends ConsumerWidget {
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   CardFlightPreviewTarget(
-                                    child: AnimatedSize(
-                                      duration: reduceMotion
-                                          ? Duration.zero
-                                          : const Duration(milliseconds: 180),
-                                      alignment: Alignment.topCenter,
+                                    child: PreviewSizeTransition(
+                                      reduceMotion: reduceMotion,
+                                      duration: const Duration(milliseconds: 180),
                                       child: _PreviewSummary(
                                         key: const ValueKey('quick-preview-summary'),
                                         item: shown,
