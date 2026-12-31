@@ -198,8 +198,35 @@ class StorageService {
     return md5.convert(utf8.encode(url)).toString();
   }
 
+  static const _canonicalNativeWatchPrefix = 'https://animewitcher.com/watch/';
+
+  static bool _isCanonicalAsciiNativeWatchUrl(String value) {
+    final prefixLength = _canonicalNativeWatchPrefix.length;
+    if (value.length <= prefixLength ||
+        value.length > 250 ||
+        !value.startsWith(_canonicalNativeWatchPrefix)) {
+      return false;
+    }
+    for (var i = prefixLength; i < value.length; i++) {
+      final code = value.codeUnitAt(i);
+      if (!((code >= 48 && code <= 57) ||
+          (code >= 65 && code <= 90) ||
+          (code >= 97 && code <= 122) ||
+          code == 45 ||
+          code == 95)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   String _canonicalMediaUrl(String rawUrl) {
     final value = rawUrl.trim();
+    // Normal persisted native rows already have the exact canonical scheme,
+    // authority and a single unescaped, nonempty identifier segment. These
+    // ASCII characters survive both URI decoding and reconstruction unchanged.
+    // Keep the full legacy parser for every other URL, including long IDs.
+    if (_isCanonicalAsciiNativeWatchUrl(value)) return value;
     final uri = safeTryParseUri(value);
     if (uri == null) return value;
     final host = uri.host.toLowerCase();

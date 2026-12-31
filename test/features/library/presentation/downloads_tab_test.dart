@@ -33,6 +33,7 @@ import 'package:animewitcher/features/library/presentation/widgets/completed_dow
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
 import 'package:animewitcher/features/library/presentation/widgets/segmented_download_progress.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
@@ -62,6 +63,7 @@ part 'downloads_interaction_cases.dart';
 part 'downloads_job_guard_cases.dart';
 part 'downloads_identity_guard_cases.dart';
 part 'downloads_poster_native_copy_cases.dart';
+part 'downloads_completed_episode_native_copy_cases.dart';
 
 String? _downloadPosterLeafUrl(Widget widget) {
   if (widget is! OctoImage) return null;
@@ -1337,7 +1339,7 @@ void main() {
     expect(rowCards, findsNWidgets(rows.length));
     final fallbacks = find.descendant(
       of: rowCards,
-      matching: find.byType(CachedNetworkImage),
+      matching: find.byWidgetPredicate((w) => _downloadPosterLeafUrl(w) != null),
     );
     expect(fallbacks, findsNothing);
     hold.complete();
@@ -1358,8 +1360,8 @@ void main() {
           List.generate(rows.length, decoded).every((image) => image != null),
     );
     final actualUrls = tester
-        .widgetList<CachedNetworkImage>(fallbacks)
-        .map((widget) => widget.imageUrl);
+        .widgetList<OctoImage>(fallbacks)
+        .map(_downloadPosterLeafUrl);
     expect(actualUrls, unorderedEquals([url(retained), url(retained + 1)]));
     for (var i = 0; i < rows.length; i++) {
       final image = decoded(i)!;
@@ -1414,7 +1416,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     final fallback = find.byWidgetPredicate(
-      (widget) => widget is CachedNetworkImage && widget.imageUrl == url,
+      (widget) => _downloadPosterLeafUrl(widget) == url,
     );
     await tester.pump(const Duration(milliseconds: 59));
     expect(fallback, findsNothing);
@@ -4447,4 +4449,5 @@ void main() {
     expect(find.text('274 KB/s'), findsNothing);
   });
   downloadsPosterNativeCopyCases();
+  downloadsCompletedEpisodeNativeCopyCases();
 }

@@ -348,17 +348,20 @@ class _AnimeWitcherCastCache {
     required bool forceRefresh,
   }) async {
     final ids = rawIds.toSet();
+    final hydrated = <String, _CastSummary?>{};
     final reads = <String, Future<_CastSummary?>>{};
     final missing = <String>[];
     for (final id in ids) {
       final running = _summaryReads[id];
       if (running != null) {
+        // Preserve the existing result-map order while awaiting this read.
+        hydrated[id] = null;
         reads[id] = running;
         continue;
       }
       final cached = forceRefresh ? null : _cached(_summaries, id);
       if (cached != null) {
-        reads[id] = Future.value(cached.value);
+        hydrated[id] = cached.value;
       } else {
         missing.add(id);
       }
@@ -397,10 +400,13 @@ class _AnimeWitcherCastCache {
         reads[id] = running;
       }
     }
+    // Completed cache entries cannot fail. Only genuinely pending reads need
+    // joining, including the empty wait's asynchronous completion boundary.
     final values = await Future.wait(reads.values);
-    return {
-      for (final (index, id) in reads.keys.indexed) id: values[index],
-    };
+    for (final (index, id) in reads.keys.indexed) {
+      hydrated[id] = values[index];
+    }
+    return hydrated;
   }
 
   static List<Actor> _project(
