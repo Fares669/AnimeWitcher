@@ -586,4 +586,192 @@ void main() {
     expect(history.puts, [main, 'EP_']);
     expect(history.rows[main], containsPair('position', 40));
   });
+
+  test('history save captures raw sync fields before reentrant item getters and honors explicit overrides', () async {
+    final history = _VirtualBox();
+    final storage = StorageService()
+      ..debugBindHistoryBoxes(history: history, continueWatching: _VirtualBox());
+    final main = _url(0);
+    final episode = _episodeUrl(0, 1);
+    final episodeKey = _episodeKey(0, 1);
+
+    // Sync fields historically were copied shallowly, not cast. Deliberately
+    // unusual values let the test check reference preservation (and lack of
+    // new coercion), not just equal normal strings or integers.
+    for (final (uid, at) in <(String?, int?)>[
+      (null, null), ('explicit-owner', null), (null, 22), ('explicit-owner', 22),
+    ]) {
+      final beforeOwner = <String>['original owner'];
+      final beforeAt = <String, int>{'original stamp': 17};
+      final prior = <String, dynamic>{
+        'url': main, 'position': 100, 'duration': 500,
+        _uid: beforeOwner, _syncedAt: beforeAt,
+      };
+      history.rows
+        ..clear()
+        ..[main] = prior;
+      history.reads.clear();
+      history.puts.clear();
+      var titleReads = 0;
+      final item = _ObservedTitle(() {
+        titleReads++;
+        prior[_uid] = 'reentrant-owner';
+        prior[_syncedAt] = 999;
+        // The old copy was shallow: mutations of the *referenced objects*
+        // remain visible, but replacing their row fields does not.
+        beforeOwner.add('edited object');
+        beforeAt['edited stamp'] = 18;
+      });
+      await storage.saveProgress(item, 300, 800,
+        lastEpisodeUrl: episode, season: 1, episode: 1, timestamp: 1234,
+        syncedAccountUid: uid, syncedAt: at,
+      );
+      final row = history.rows[main] as Map;
+      if (uid == null) {
+        expect(row[_uid], same(beforeOwner));
+        expect(row[_uid], ['original owner', 'edited object']);
+      } else {
+        expect(row[_uid], uid);
+      }
+      if (at == null) {
+        expect(row[_syncedAt], same(beforeAt));
+        expect(row[_syncedAt], {'original stamp': 17, 'edited stamp': 18});
+      } else {
+        expect(row[_syncedAt], at);
+      }
+      expect(titleReads, 1);
+      expect(prior[_uid], 'reentrant-owner');
+      expect(prior[_syncedAt], 999);
+      expect(row['position'], 300);
+      expect(row['duration'], 800);
+      expect(row['timestamp'], 1234);
+      expect(history.reads, [main]);
+      expect(history.puts, [main, episodeKey]);
+      expect(history.rows[episodeKey], same(row));
+    }
+
+    // A present-but-null field in a normal map is still absent from the
+    // written row. A subsequent getter cannot introduce a new owner.
+    final emptyPrior = <String, dynamic>{'url': main, _uid: null, _syncedAt: null};
+    history.rows
+      ..clear()
+      ..[main] = emptyPrior;
+    await storage.saveProgress(_ObservedTitle(() {
+      emptyPrior[_uid] = 'late owner';
+      emptyPrior[_syncedAt] = 88;
+    }), 1, 2, timestamp: 3);
+    expect((history.rows[main] as Map).containsKey(_uid), isFalse);
+    expect((history.rows[main] as Map).containsKey(_syncedAt), isFalse);
+  });
+
+  test('history save retains original dynamic, custom and legacy snapshot behavior', () async {
+    final history = _VirtualBox();
+    final storage = StorageService()
+      ..debugBindHistoryBoxes(history: history, continueWatching: _VirtualBox());
+    final main = _url(0);
+    final episode = _episodeUrl(0, 1);
+    final episodeKey = _episodeKey(0, 1);
+
+    void seed(Object? raw) {
+      history.rows
+        ..clear()
+        ..[main] = raw;
+      history.reads.clear();
+      history.puts.clear();
+    }
+
+    final dynamicRow = <dynamic, dynamic>{
+      7: 'allowed by the old dynamic-key snapshot', 'url': main,
+      _uid: 'dynamic owner', _syncedAt: 7,
+    };
+    seed(dynamicRow);
+    await storage.saveProgress(_ObservedTitle(() {
+      dynamicRow[_uid] = 'replaced';
+      dynamicRow[_syncedAt] = 999;
+    }), 9, 10, timestamp: 11);
+    expect(history.rows[main], containsPair(_uid, 'dynamic owner'));
+    expect(history.rows[main], containsPair(_syncedAt, 7));
+    expect((history.rows[main] as Map).containsKey(7), isFalse);
+    expect(history.reads, [main]);
+    expect(history.puts, [main]);
+
+    final custom = _NonstandardRow(<String, dynamic>{
+      'url': main, _uid: 'custom owner', _syncedAt: 12,
+    });
+    seed(custom);
+    await storage.saveProgress(_ObservedTitle(() {
+      custom[_uid] = 'replaced';
+      custom[_syncedAt] = 999;
+    }), 1, 2, timestamp: 3);
+    expect(custom.copyVisits, greaterThan(0));
+    expect(history.rows[main], containsPair(_uid, 'custom owner'));
+    expect(history.rows[main], containsPair(_syncedAt, 12));
+
+    // The old Map.from still runs and may fail even when neither prior sync
+    // field would be selected because both replacement arguments are given.
+    final rejecting = _NonstandardRow(<String, dynamic>{'url': main}, rejectCopy: true);
+    seed(rejecting);
+    var titleReads = 0;
+    await expectLater(storage.saveProgress(_ObservedTitle(() => titleReads++),
+      1, 2, timestamp: 3, syncedAccountUid: 'explicit', syncedAt: 4,
+    ), throwsStateError);
+    expect(titleReads, 0);
+    expect(history.reads, [main]);
+    expect(history.puts, isEmpty);
+    expect(history.rows[main], same(rejecting));
+
+    final customEquality = LinkedHashMap<String, dynamic>(
+      equals: (a, b) => a.toLowerCase() == b.toLowerCase(),
+      hashCode: (key) => key.toLowerCase().hashCode,
+    )..[_uid.toUpperCase()] = 'case-only owner'
+     ..[_syncedAt] = 19;
+    expect(customEquality[_uid], 'case-only owner');
+    seed(customEquality);
+    await storage.saveProgress(_item(0), 1, 2, timestamp: 3);
+    expect((history.rows[main] as Map).containsKey(_uid), isFalse);
+    expect(history.rows[main], containsPair(_syncedAt, 19));
+
+    final identity = Map<String, dynamic>.identity();
+    identity[String.fromCharCodes(_uid.codeUnits)] = 'identity owner';
+    identity[String.fromCharCodes(_syncedAt.codeUnits)] = 20;
+    seed(identity);
+    await storage.saveProgress(_item(0), 1, 2, timestamp: 3);
+    expect(history.rows[main], containsPair(_uid, 'identity owner'));
+    expect(history.rows[main], containsPair(_syncedAt, 20));
+
+    // A missing/nonmap canonical row must still consult the latest legacy
+    // main alias and copy it at the original selection point. The later
+    // cleanup removes those aliases, not unrelated or episode history.
+    final older = <String, dynamic>{
+      'url': '$main?older=1', 'timestamp': 10, _uid: 'older', _syncedAt: 1,
+    };
+    final newer = <String, dynamic>{
+      'url': '$main?newer=1', 'timestamp': 20, _uid: 'newer', _syncedAt: 2,
+    };
+    final unrelated = <String, dynamic>{'url': _url(1), 'timestamp': 99};
+    final otherEpisode = <String, dynamic>{
+      'url': main, 'timestamp': 9999, _uid: 'episode is not a main alias',
+    };
+    seed('legacy scalar');
+    history.rows.addAll({
+      'legacy-old': older, 'legacy-new': newer, 'unrelated': unrelated,
+      _episodeKey(0, 2): otherEpisode,
+    });
+    await storage.saveProgress(_ObservedTitle(() {
+      newer[_uid] = 'late legacy owner';
+      newer[_syncedAt] = 999;
+    }), 15, 30, lastEpisodeUrl: episode, timestamp: 40);
+    final row = history.rows[main] as Map;
+    expect(row[_uid], 'newer');
+    expect(row[_syncedAt], 2);
+    expect(row['position'], 15);
+    expect(row['duration'], 30);
+    expect(history.rows.containsKey('legacy-old'), isFalse);
+    expect(history.rows.containsKey('legacy-new'), isFalse);
+    expect(history.rows['unrelated'], same(unrelated));
+    expect(history.rows[_episodeKey(0, 2)], same(otherEpisode));
+    expect(history.rows[episodeKey], same(row));
+    expect(history.reads, [main]);
+    expect(history.puts, [main, episodeKey]);
+  });
 }

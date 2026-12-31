@@ -1719,7 +1719,20 @@ class StorageService {
     final legacy = existing is Map
         ? null
         : _latestHistoryMainEntry(canonicalUrl);
-    final previous = existing is Map
+    // A canonical history write replaces the row except for its two sync
+    // fields. Capture those shallow references at the original copy point,
+    // before reading the remaining item getters. Legacy and nonstandard
+    // maps keep their defensive copies and original lookup/error ordering.
+    final syncSnapshot = existing is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(existing.runtimeType)
+        ? (
+            uid: existing['animeWitcherSyncedUid'],
+            at: existing['animeWitcherSyncedAt'],
+          )
+        : null;
+    final previous = syncSnapshot != null
+        ? null
+        : existing is Map
         ? Map<dynamic, dynamic>.from(existing)
         : legacy ?? const <dynamic, dynamic>{};
     final entry = {
@@ -1748,12 +1761,20 @@ class StorageService {
       'timestamp': timestamp ?? DateTime.now().millisecondsSinceEpoch,
       if (syncedAccountUid != null)
         'animeWitcherSyncedUid': syncedAccountUid
-      else if (previous['animeWitcherSyncedUid'] != null)
-        'animeWitcherSyncedUid': previous['animeWitcherSyncedUid'],
+      else if ((previous == null
+              ? syncSnapshot!.uid
+              : previous['animeWitcherSyncedUid']) != null)
+        'animeWitcherSyncedUid': previous == null
+            ? syncSnapshot!.uid
+            : previous['animeWitcherSyncedUid'],
       if (syncedAt != null)
         'animeWitcherSyncedAt': syncedAt
-      else if (previous['animeWitcherSyncedAt'] != null)
-        'animeWitcherSyncedAt': previous['animeWitcherSyncedAt'],
+      else if ((previous == null
+              ? syncSnapshot!.at
+              : previous['animeWitcherSyncedAt']) != null)
+        'animeWitcherSyncedAt': previous == null
+            ? syncSnapshot!.at
+            : previous['animeWitcherSyncedAt'],
     };
 
     // AnimeWitcher stores one last_watched document per anime. Collapse legacy

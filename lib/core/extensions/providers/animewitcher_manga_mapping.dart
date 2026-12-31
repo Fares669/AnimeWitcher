@@ -536,6 +536,10 @@ String? parseMangaLekArchiveNextPage({
     dotAll: true,
   ).allMatches(html)) {
     final attrs = anchor.group(1) ?? '';
+    // A matching class substring or rel token necessarily contains this
+    // literal after lowercasing. Keep every positive on the original parser
+    // (including legacy attribute suffixes and non-decoded attribute values).
+    if (!attrs.toLowerCase().contains('next')) continue;
     final cssClass = _attribute(attrs, 'class').toLowerCase();
     final rel = _attribute(attrs, 'rel').toLowerCase();
     final isNext =
