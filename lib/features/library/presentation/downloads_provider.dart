@@ -1297,7 +1297,21 @@ class DownloadsNotifier extends _$DownloadsNotifier {
     );
     final sorted = cacheable ? List<DownloadItem>.of(items) : items;
     sorted.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-    final ordered = _orderDownloads(collapseDuplicateDownloads(sorted).visible);
+    // These are private, concrete projection rows. When both identities are
+    // distinct, collapse's logical groups would all be singletons in this
+    // exact sorted order. Keep its full fallback for either kind of collision
+    // or a legacy row; task-ID collisions can also change the order.
+    var unique = false;
+    if (cacheable) {
+      final logicalIds = <String>{};
+      final taskIds = <String>{};
+      unique = sorted.every(
+        (row) => logicalIds.add(row.logicalId!.trim()) && taskIds.add(row.id),
+      );
+    }
+    final ordered = _orderDownloads(
+      unique ? sorted : collapseDuplicateDownloads(sorted).visible,
+    );
     _projectionOrder = cacheable && ordered.length == items.length
         ? _DownloadProjectionOrder(items, ordered)
         : null;

@@ -314,7 +314,27 @@ class MultimediaItem {
     return value.isEmpty ? null : value;
   }
 
-  factory MultimediaItem.fromJson(Map<String, dynamic> json) {
+  factory MultimediaItem.fromJson(Map<String, dynamic> json) =>
+      MultimediaItem._fromJson(json, ownsDecodedEpisodeRows: false);
+
+  /// For a caller that owns a fresh, standard JsonDecoder document, with no
+  /// custom reviver. Direct episode rows can be read without a second shallow
+  /// map copy. Episode hydration still detaches its mutable nested fields.
+  factory MultimediaItem.fromOwnedJson(Map<String, dynamic> json) =>
+      MultimediaItem._fromJson(json, ownsDecodedEpisodeRows: true);
+
+  static Episode _decodeEpisodeRow(Object? value, bool ownsDecodedEpisodeRows) {
+    final raw = value as Map;
+    final row = ownsDecodedEpisodeRows && raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
+    return Episode.fromJson(row);
+  }
+
+  factory MultimediaItem._fromJson(
+    Map<String, dynamic> json, {
+    required bool ownsDecodedEpisodeRows,
+  }) {
     final title = json['title'] != null
         ? _unescape.convert(json['title'] as String)
         : '';
@@ -348,7 +368,7 @@ class MultimediaItem {
       episodes: json['episodes'] != null
           ? (json['episodes'] as List)
                 .map<Episode>(
-                  (e) => Episode.fromJson(Map<String, dynamic>.from(e as Map)),
+                  (e) => _decodeEpisodeRow(e, ownsDecodedEpisodeRows),
                 )
                 .toList()
           : null,

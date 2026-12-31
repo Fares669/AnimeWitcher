@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -407,6 +408,38 @@ final class _MutatingPendingWorkUrl {
     mutate();
     return url;
   }
+}
+
+// A public/reviver-supplied typed map can be stateful even if every field
+// that Episode reads is valid. The old wrapper copy observes its traversal.
+final class _ThrowingEpisodeRow extends MapBase<String, dynamic> {
+  final _fields = <String, dynamic>{'name': 'Valid', 'url': 'fixture-episode'};
+  final failure = StateError('fixture episode map traversal');
+  int traversals = 0;
+
+  @override
+  dynamic operator [](Object? key) => _fields[key];
+
+  @override
+  void operator []=(String key, dynamic value) => _fields[key] = value;
+
+  @override
+  Iterable<String> get keys {
+    traversals++;
+    throw failure;
+  }
+
+  @override
+  void forEach(void Function(String, dynamic) action) {
+    traversals++;
+    throw failure;
+  }
+
+  @override
+  void clear() => _fields.clear();
+
+  @override
+  dynamic remove(Object? key) => _fields.remove(key);
 }
 
 const _pointStock = bool.fromEnvironment('ANIME3RB_POINT_STOCK');
@@ -857,6 +890,7 @@ void main() {
     await account.completeBrowserAuth(sessionCookie: 'fixture=owned');
     storage.libraryReads = 0;
 
+    // C64_EPISODE_ROW_TRACE_BEGIN
     final all = service.itemsForCategory(watching);
     expect(all.map((item) => item.url), [for (var i = count - 1; i >= 0; i--) item(i).url]);
     final favorites = service.itemsForCategory(favorite);
@@ -904,6 +938,7 @@ void main() {
     expect(projectedFields, expectedFields);
     expect(copiedMaps, _ownedRowsStock ? expectedMaps : 0);
     expect(copiedFields, _ownedRowsStock ? expectedFields : 0);
+    // C64_EPISODE_ROW_TRACE_END
     debugPrint('ANIME3RB_OWNED_ROWS stock=$_ownedRowsStock reads=${storage.libraryReads} '
       'hydrated=$hydrated maps=$projectedMaps fields=$projectedFields '
       'copiedMaps=$copiedMaps copiedFields=$copiedFields wire=$persistedDigest');
@@ -926,6 +961,15 @@ void main() {
     // private shelf projection must still copy it, including the item map.
     final held = row(2);
     final heldItem = held['item'] as Map<String, dynamic>;
+    final nestedBad = row(3);
+    final nestedBadItem = nestedBad['item'] as Map<String, dynamic>;
+    nestedBadItem['episodes'] = [<dynamic, dynamic>{
+      'name': 'Valid', 'url': 'fixture-episode', 17: 'invalid unused key',
+    }];
+    final throwingEpisode = _ThrowingEpisodeRow();
+    final nestedTrap = row(4);
+    final nestedTrapItem = nestedTrap['item'] as Map<String, dynamic>;
+    nestedTrapItem['episodes'] = [throwingEpisode];
     final observed = <bool>[];
     final custom = Anime3rbLibraryService(
       storage: storage, accountService: account,
@@ -933,6 +977,8 @@ void main() {
       entriesDecoder: JsonDecoder((key, value) {
         if (key == 'custom') return held;
         if (key == 'bad') return {1: 'invalid key', 'item': heldItem};
+        if (key == 'nestedBad') return nestedBad;
+        if (key == 'nestedTrap') return nestedTrap;
         return value;
       }),
     )..debugEntryMapProjection = (_, reused) => observed.add(reused);
@@ -946,6 +992,36 @@ void main() {
     expect(custom.itemsForCategory(watching), isEmpty);
     expect(() => Anime3rbStoredLibraryEntry.fromJson({1: 'invalid key', 'item': heldItem}),
       throwsA(isA<TypeError>()));
+    // Keep the exact defensive copy and failure at the nested public and
+    // reviver boundary, even for fields the Episode model never reads.
+    expect(() => MultimediaItem.fromJson(nestedBadItem), throwsA(isA<TypeError>()));
+    expect(() => Anime3rbStoredLibraryEntry.fromJson(nestedBad), throwsA(isA<TypeError>()));
+    final beforePublic = throwingEpisode.traversals;
+    expect(() => MultimediaItem.fromJson(nestedTrapItem), throwsA(same(throwingEpisode.failure)));
+    expect(throwingEpisode.traversals, beforePublic + 1);
+    final beforeEntry = throwingEpisode.traversals;
+    expect(() => Anime3rbStoredLibraryEntry.fromJson(nestedTrap), throwsA(same(throwingEpisode.failure)));
+    expect(throwingEpisode.traversals, beforeEntry + 1);
+    await box.put(key('100'), '{"custom":{},"nestedBad":{}}');
+    expect(custom.itemsForCategory(watching), isEmpty);
+    final beforeReviver = throwingEpisode.traversals;
+    await box.put(key('100'), '{"custom":{},"nestedTrap":{}}');
+    expect(custom.itemsForCategory(watching), isEmpty);
+    expect(throwingEpisode.traversals, beforeReviver + 1);
+
+    // A standard JSON decoder still rejects malformed episode rows, lists
+    // and nested header values, retaining the whole-document failure rule.
+    for (final malformed in <Object?>[
+      7,
+      [7],
+      [{'name': 7}],
+      [{'name': 'Valid', 'headers': {'invalid': 1}}],
+    ]) {
+      await box.put(key('100'), jsonEncode({'valid': row(1), 'malformed': {
+        'item': {'title': 'Malformed', 'url': 'fixture-malformed', 'episodes': malformed},
+      }}));
+      expect(service.itemsForCategory(watching), isEmpty);
+    }
     await box.put(key('100'), jsonEncode({'valid': row(1), 'bad': {'item': {'title': 7}}}));
     expect(service.itemsForCategory(watching), isEmpty);
   });

@@ -344,10 +344,14 @@ class _AnimeWitcherCastCache {
 
   Future<Map<String, _CastSummary?>> _hydrate(
     AnimeWitcherNativeProvider provider,
-    Iterable<String> rawIds, {
+    Map<String, List<String>> grouped, {
     required bool forceRefresh,
   }) async {
-    final ids = rawIds.toSet();
+    // Each role is already a unique, immutable reference snapshot from
+    // _fetchRefs. Only combining roles can introduce duplicate IDs.
+    final Iterable<String> ids = grouped.length == 1
+        ? grouped.values.single
+        : grouped.values.expand((ids) => ids).toSet();
     final hydrated = <String, _CastSummary?>{};
     final reads = <String, Future<_CastSummary?>>{};
     final missing = <String>[];
@@ -419,7 +423,8 @@ class _AnimeWitcherCastCache {
           ? 'شخصية ثانوية'
           : animeWitcherCharacterRoleLabel(entry.key);
       final group = <Actor>[
-        for (final id in entry.value.toSet())
+        // _fetchRefs has already deduplicated this immutable role list.
+        for (final id in entry.value)
           if (summaries[id] case final summary?)
             Actor(
               id: id,
@@ -461,7 +466,7 @@ class _AnimeWitcherCastCache {
     };
     final hydrated = await _hydrate(
       provider,
-      groups.values.expand((ids) => ids),
+      groups,
       forceRefresh: false,
     );
     return _project(groups, hydrated);
@@ -509,7 +514,7 @@ class _AnimeWitcherCastCache {
     }
     final hydrated = await _hydrate(
       provider,
-      groups.values.expand((ids) => ids),
+      groups,
       forceRefresh: forceRefresh,
     );
     return AnimeWitcherCastPage(

@@ -151,9 +151,12 @@ class Anime3rbStoredLibraryEntry {
     final map = _typedMap(raw, ownsDecodedMaps: ownsDecodedMaps, observe: observe);
     final rawItem = map['item'];
     if (rawItem is! Map) return null;
-    final item = MultimediaItem.fromJson(
-      _typedMap(rawItem, ownsDecodedMaps: ownsDecodedMaps, observe: observe),
+    final itemJson = _typedMap(
+      rawItem, ownsDecodedMaps: ownsDecodedMaps, observe: observe,
     );
+    final item = ownsDecodedMaps
+        ? MultimediaItem.fromOwnedJson(itemJson)
+        : MultimediaItem.fromJson(itemJson);
     LibraryCategory? decodeCat(Object? value) {
       final rawStr = value?.toString().trim() ?? '';
       if (rawStr.isEmpty) return null;
