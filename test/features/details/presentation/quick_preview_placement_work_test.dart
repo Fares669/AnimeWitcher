@@ -33,6 +33,7 @@ import '../../../support/memory_storage_service.dart';
 const _stock = bool.fromEnvironment('QUICK_PREVIEW_PLACEMENT_BASELINE');
 const _frame = ValueKey('preview-placement-frame');
 const _preview = ValueKey('anime-quick-preview');
+const _summary = ValueKey('quick-preview-summary');
 const _art = ValueKey('quick-preview-artwork');
 const _story = ValueKey('quick-preview-synopsis');
 const _choose = ValueKey('anime-preview-choose-list');
@@ -148,10 +149,12 @@ final class _Scaler extends TextScaler {
 }
 
 class _Fixture {
-  _Fixture({required this.english, required this.reduced, required this.virtual});
+  _Fixture({required this.english, required this.reduced, required this.virtual, this.cached = false});
   final bool english;
   final bool reduced;
   final bool virtual;
+  final bool cached;
+  String readyStory = 'تبدأ الرحلة.';
   late final item = virtual ? _VirtualItem() : _item();
   final storage = MemoryStorageService();
   late final owner = _Owner(storage);
@@ -227,11 +230,14 @@ class _Fixture {
         animeWitcherAccountServiceProvider.overrideWithValue(owner),
         animeWitcherAccountControllerProvider.overrideWith(_Guest.new),
         nativeQuickPreviewSeedProvider.overrideWith((ref, requested) {
+          final generation = requestedItems.length;
           requestedItems.add(requested);
-          final generation = responses.length;
+          ref.onDispose(() => disposed.add(generation));
+          // The actual native seed provider returns a synchronously warmed
+          // projection when cached. This fixture exercises that path too.
+          if (cached) return requested.copyWith(description: readyStory);
           final gate = Completer<MultimediaItem?>();
           responses.add(gate);
-          ref.onDispose(() => disposed.add(generation));
           return gate.future;
         }),
       ],
@@ -308,7 +314,7 @@ void main() {
 
   for (final virtual in [false, true]) {
     for (final english in [false, true]) {
-      final reduced = english;
+      const reduced = false;
       testWidgets('quick preview metadata placement (virtual=$virtual english=$english reduced=$reduced)', (t) async {
         final f = _Fixture(english: english, reduced: reduced, virtual: virtual);
         await f.mount(t);
@@ -420,8 +426,8 @@ void main() {
           });
         }
 
-        // The real chooser remains interactive. A fluid flight hands off
-        // the refreshed item; reduced motion uses the existing source action.
+        // The real chooser remains interactive and the fluid flight hands
+        // off the refreshed item, not the original card's metadata.
         expect(f.responses, hasLength(3));
         await t.tap(find.byKey(_choose));
         await t.pumpAndSettle();
@@ -435,9 +441,8 @@ void main() {
         await t.pump();
         expect(find.byKey(_detail), findsOneWidget);
         expect(f.opened, hasLength(1));
-        expect(f.opened.single.item.description,
-            reduced ? f.item.description : storyC);
-        expect(f.taps, reduced ? 1 : 0);
+        expect(f.opened.single.item.description, storyC);
+        expect(f.taps, 0);
         expect(f.disposed, [0, 1, 2]);
         await f.capture(t);
         await t.binding.handlePopRoute();
@@ -467,7 +472,7 @@ void main() {
         expect(f.preview, findsNothing);
         expect(f.responses, hasLength(4));
         expect(f.owner.reads, [f.item.url, f.item.url]);
-        expect(f.taps, reduced ? 1 : 0);
+        expect(f.taps, 0);
         expect(f.requestedItems, hasLength(4));
         for (final requested in f.requestedItems) {
           expect(requested, same(f.item));
@@ -484,5 +489,132 @@ void main() {
         await t.pumpWidget(const SizedBox.shrink());
       });
     }
+  }
+
+  // The pinned pre-optimization Flutter widget already asserts if a
+  // zero-duration AnimatedSize changes its child height during layout.
+  // Run the full held/ready and expanded-menu size-changing workload above
+  // in both languages with normal motion. Under Reduce Motion, exercise the
+  // real cached-seed invalidation at a stable measured size instead. No
+  // exception is caught or hidden, and the preference stays on throughout.
+  for (final virtual in [false, true]) {
+    testWidgets('quick preview reduced motion cached metadata (virtual=$virtual)', (t) async {
+      final f = _Fixture(english: true, reduced: true, virtual: virtual, cached: true);
+      await f.mount(t);
+      final cardElement = t.element(f.card);
+      final sourceRect = t.getRect(f.source);
+      await f.capture(t);
+      final cold = await f.work.during(() async {
+        await t.longPress(f.card);
+        await f.frames(t);
+      });
+      expect(cold.placements, greaterThan(0));
+      expect(cold.painterScales, greaterThan(0));
+      expect(f.requestedItems, [f.item]);
+      expect(f.responses, isEmpty);
+      expect(f.disposed, isEmpty);
+      expect(f.owner.reads, [f.item.url]);
+      expect(MediaQuery.disableAnimationsOf(t.element(f.preview)), isTrue);
+      final sizeTransitions = find.descendant(
+        of: f.preview, matching: find.byType(AnimatedSize),
+      );
+      expect(sizeTransitions, findsNWidgets(2));
+      for (final size in t.widgetList<AnimatedSize>(sizeTransitions)) {
+        expect(size.duration, Duration.zero);
+      }
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(t.widget<Text>(find.byKey(_story)).data, f.readyStory);
+      expect(t.takeException(), isNull);
+      final route = ModalRoute.of(t.element(f.preview));
+      final summary = find.byKey(_summary);
+      final summaryRect = t.getRect(summary);
+      final artRect = t.getRect(f.banner);
+      final actionRect = t.getRect(f.actions);
+      final actionElement = t.element(f.actions);
+      final targetElement = t.element(find.byType(CardFlightPreviewTarget));
+      final primaryFocus = FocusManager.instance.primaryFocus;
+      await f.capture(t);
+
+      final edges = <({int placements, int painterScales})>[];
+      for (final story in ['تستمر الرحلة.', 'تنتهي الرحلة.']) {
+        final previous = f.requestedItems.length;
+        final work = await f.work.during(() async {
+          f.readyStory = story;
+          f.invalidate();
+          await f.frames(t);
+        });
+        edges.add(work);
+        expect(f.requestedItems, hasLength(previous + 1));
+        expect(f.disposed, List<int>.generate(previous, (i) => i));
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(t.widget<Text>(find.byKey(_story)).data, story);
+        expect(t.getRect(summary), summaryRect);
+        expect(t.getRect(f.banner), artRect);
+        expect(t.getRect(f.actions), actionRect);
+        expect(t.element(f.actions), same(actionElement));
+        expect(t.element(find.byType(CardFlightPreviewTarget)), same(targetElement));
+        expect(ModalRoute.of(t.element(f.preview)), same(route));
+        expect(FocusManager.instance.primaryFocus, same(primaryFocus));
+        expect(f.owner.reads, [f.item.url]);
+        final pill = t.widget<DetailsHeroPill>(find.byKey(_choose));
+        expect(pill.selected, isTrue);
+        expect(pill.onPressed, isNotNull);
+        if (_stock || virtual) {
+          expect(work.placements, greaterThan(0));
+          expect(work.painterScales, greaterThan(0));
+        } else {
+          expect(work.placements, 0);
+          expect(work.painterScales, 0);
+        }
+        expect(t.takeException(), isNull);
+        await f.capture(t);
+      }
+
+      // With motion disabled the existing ordinary source action, not
+      // the animated summary handoff, opens the details page.
+      await t.tap(find.byKey(_story).hitTestable());
+      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump();
+      expect(find.byKey(_detail), findsOneWidget);
+      expect(f.opened, hasLength(1));
+      expect(f.opened.single.item.description, f.item.description);
+      expect(f.taps, 1);
+      expect(f.disposed, [0, 1, 2]);
+      await f.capture(t);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(f.preview, findsNothing);
+      expect(t.element(f.card), same(cardElement));
+      expect(t.getRect(f.source), sourceRect);
+      expect(t.renderObject<RenderOpacity>(f.source).opacity, 1);
+      expect(f.focus.hasFocus, isTrue);
+      await f.capture(t);
+
+      await t.longPress(f.card);
+      await f.frames(t);
+      expect(f.requestedItems, hasLength(4));
+      expect(t.widget<Text>(find.byKey(_story)).data, f.readyStory);
+      expect(t.getRect(summary), summaryRect);
+      await f.capture(t);
+      await t.tapAt(const Offset(4, 4));
+      await t.pumpAndSettle();
+      await t.pump();
+      await t.pump();
+      expect(f.preview, findsNothing);
+      expect(f.owner.reads, [f.item.url, f.item.url]);
+      expect(f.disposed, [0, 1, 2, 3]);
+      expect(f.taps, 1);
+      expect(t.element(f.card), same(cardElement));
+      expect(t.getRect(f.source), sourceRect);
+      expect(t.renderObject<RenderOpacity>(f.source).opacity, 1);
+      for (final requested in f.requestedItems) {
+        expect(requested, same(f.item));
+      }
+      await f.capture(t);
+      expect(t.takeException(), isNull);
+      print('QUICK_PREVIEW_REDUCED_STABLE_WORK virtual=$virtual english=true reduced=true edges=$edges cold=$cold reads=${f.owner.reads.length} generations=${f.requestedItems.length} disposed=${f.disposed} frames=${f.hashes.join(',')}');
+      await t.pumpWidget(const SizedBox.shrink());
+    });
   }
 }

@@ -172,7 +172,7 @@ void main() {
           return native && (!checkProgress || (reports.isNotEmpty && reports.last == 145));
         }
         final before = scroll.offset;
-        final gesture = await tester.startGesture(Offset(viewport.right - 24, viewport.center.dy), timeStamp: Duration.zero);
+        final gesture = await tester.startGesture(Offset(viewport.right - 24, viewport.center.dy));
         try {
           for (var i = 0; i < 5; i++) {
             await gesture.moveBy(const Offset(-52, 0), timeStamp: Duration(milliseconds: 80 * (i + 1)));
