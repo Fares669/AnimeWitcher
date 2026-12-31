@@ -397,8 +397,15 @@ void main() {
         if (path != 'collection') return;
         final rows = body as List<dynamic>;
         rows[4] = customOuter;
-        rows[5] = {'document': customDocument};
-        rows[6] = {'document': mutableDocument};
+        // Keep these deliberately narrower typed wrappers as separate
+        // conservative controls; both must take the outer normalization.
+        rows[5] = <String, _SpoofMap>{'document': customDocument};
+        rows[6] = <String, Map<String, dynamic>>{'document': mutableDocument};
+        final plainType = <String, dynamic>{}.runtimeType;
+        expect(rows[5], isA<Map<String, dynamic>>());
+        expect(rows[6], isA<Map<String, dynamic>>());
+        expect(rows[5].runtimeType, isNot(plainType));
+        expect(rows[6].runtimeType, isNot(plainType));
       },
     );
     addTearDown(f.dio.close);
@@ -426,7 +433,8 @@ void main() {
     expect(customOuter.changedReads, 0);
     expect(customDocument.changedReads, 0);
     final maps = p.debugMapNormalizations - beforeMaps;
-    expect(maps, _stock ? 23 : 10);
+    // The two narrow wrapper types retain their outer normalization.
+    expect(maps, _stock ? 23 : 12);
     _expectCopies(p, beforeCopies, oldCopies: 0, newCopies: 0);
     final warm = await p.getMangaChapters(_url(mangaId));
     expect(_json(warm), actual);
