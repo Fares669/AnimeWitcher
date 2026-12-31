@@ -146,7 +146,12 @@ class AnimeWitcherWatchingShelfCache extends ChangeNotifier {
       var damaged = false;
       for (final row in rows) {
         try {
-          final item = MultimediaItem.fromJson(Map<String, dynamic>.from(row as Map));
+          // The standard decoder owns these fresh string-keyed maps. The
+          // model still parses its fields and detaches nested mutable data.
+          final itemJson = row is Map<String, dynamic>
+              ? row
+              : Map<String, dynamic>.from(row as Map);
+          final item = MultimediaItem.fromJson(itemJson);
           final id = _nativeId(item);
           if (id != null) {
             _cards[id] = item;

@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/catalog_title.dart';
@@ -11,6 +14,7 @@ import '../../../../core/utils/localized_text.dart';
 import 'package:intl/intl.dart' show Bidi;
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/episode_label.dart';
 import '../playback_chrome_deadline.dart';
@@ -582,14 +586,20 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     if (logo.isEmpty) return fallback();
     return ArtworkDecode(
       paintedWidth: 400,
-      builder: (context, decodeWidth) => CachedNetworkImage(
-        imageUrl: logo,
+      builder: (context, decodeWidth) => OctoImage(
+        // Keep the existing title/logo and full-source quality policy. The
+        // bounded preview can decode the default-cache file directly.
+        image: !kIsWeb &&
+                defaultTargetPlatform != TargetPlatform.windows &&
+                decodeWidth != null
+            ? QueuedPosterImageProvider.defaultCacheDisk(logo)
+            : CachedNetworkImageProvider(logo),
         height: height,
         alignment: Alignment.centerLeft,
         fit: BoxFit.contain,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => fallback(),
-        errorWidget: (_, _, _) => fallback(),
+        placeholderBuilder: (_) => fallback(),
+        errorBuilder: (_, _, _) => fallback(),
       ),
     );
   }

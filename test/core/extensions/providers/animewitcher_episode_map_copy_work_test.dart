@@ -301,7 +301,9 @@ void main() {
     final before = p.debugMapNormalizations;
     final rows = await p.getEpisodes(_url('summary'));
     final calls = p.debugMapNormalizations - before;
-    expect(calls, _stock ? 2002 : 1002);
+    // C41 also removes the 1000 absent composite-array probes. Historical
+    // C38 pinned stock still includes row copies and these probes.
+    expect(calls, _stock ? 2002 : 2);
     final actual = _json(rows);
     expect(
       actual,
@@ -362,7 +364,8 @@ void main() {
     final before = p.debugMapNormalizations;
     final rows = await p.getEpisodes(_url('mixed-summary'));
     final calls = p.debugMapNormalizations - before;
-    expect(calls, _stock ? 8 : 6);
+    // C41 removes the two composite-array probes on typed mapValue rows.
+    expect(calls, _stock ? 8 : 4);
     final actual = _json(rows);
     expect(actual, _json([
       _expected('mixed-summary', 1),

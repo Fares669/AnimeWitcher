@@ -653,14 +653,22 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       return value['bytesValue']?.toString() ?? '';
     if (value.containsKey('geoPointValue')) return _map(value['geoPointValue']);
 
-    final arrayValue = _readHitMap(value['arrayValue']);
-    if (arrayValue.isNotEmpty) {
-      return _list(arrayValue['values'])
-          .map<dynamic>(_firestoreValue)
-          .toList(growable: false);
+    // Missing and other non-object children cannot decode to a composite
+    // wrapper. Preserve legacy string normalization and array-first priority.
+    final rawArray = value['arrayValue'];
+    if (rawArray is Map || rawArray is String) {
+      final arrayValue = _readHitMap(rawArray);
+      if (arrayValue.isNotEmpty) {
+        return _list(arrayValue['values'])
+            .map<dynamic>(_firestoreValue)
+            .toList(growable: false);
+      }
     }
-    final mapValue = _readHitMap(value['mapValue']);
-    if (mapValue.isNotEmpty) return _firestoreFields(mapValue['fields']);
+    final rawMap = value['mapValue'];
+    if (rawMap is Map || rawMap is String) {
+      final mapValue = _readHitMap(rawMap);
+      if (mapValue.isNotEmpty) return _firestoreFields(mapValue['fields']);
+    }
     return null;
   }
 

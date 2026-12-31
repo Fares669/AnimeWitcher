@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -9,7 +10,11 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/domain/entity/native_upcoming_airing.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../support/memory_storage_service.dart';
 
@@ -71,6 +76,100 @@ class _Tokens extends SecureTokenStorage {
     );
   }
 }
+
+class _SnapshotTokens extends _Tokens {
+  _SnapshotTokens(super.legacy);
+
+  @override
+  Future<void> delete(String key) async {
+    values.remove(key);
+  }
+}
+
+class _HiveShelfStorage extends StorageService {
+  final shelfReads = <String>[];
+  final shelfWrites = <(String, String?)>[];
+  Completer<void>? holdNextShelfWrite;
+  Completer<void>? shelfWriteStarted;
+  void Function(String, String?)? afterShelfWrite;
+
+  static bool _isShelf(String key) => key.startsWith('native_watching_shelf_v1:');
+
+  @override
+  String? getString(String key) {
+    if (_isShelf(key)) shelfReads.add(key);
+    return super.getString(key);
+  }
+
+  @override
+  Future<void> setString(String key, String? value) async {
+    final held = holdNextShelfWrite;
+    if (_isShelf(key) && held != null) {
+      holdNextShelfWrite = null;
+      shelfWriteStarted?.complete();
+      await held.future;
+    }
+    await super.setString(key, value);
+    if (_isShelf(key)) {
+      shelfWrites.add((key, value));
+      afterShelfWrite?.call(key, value);
+    }
+  }
+}
+
+const _coldBox = 'watching_cold_snapshot_fixture';
+
+Future<Box<dynamic>> _openColdFixture() async {
+  final root = await Directory.systemTemp.createTemp('aw-watching-cold-rows-');
+  Hive.init(root.path);
+  addTearDown(() async {
+    await Hive.close();
+    await root.delete(recursive: true);
+  });
+  return Hive.openBox<dynamic>(_coldBox);
+}
+
+String _shelfKey(String owner) {
+  final scope = base64Url.encode(utf8.encode(jsonEncode(['uid-$owner', 'profile-$owner'])));
+  return 'native_watching_shelf_v1:$scope';
+}
+
+MultimediaItem _coldCard(String id, {String? title}) => MultimediaItem(
+  url: 'https://animewitcher.com/watch/$id',
+  title: title ?? id,
+  posterUrl: 'https://art.fixture.invalid/$id.png',
+  provider: AnimeWitcherAccountService.animeWitcherProvider,
+  contentType: MultimediaContentType.anime,
+  catalogType: 'TV',
+  score: 8.25,
+  tags: ['sample', 'action'],
+  syncData: {'englishTitle': 'Fixture $id'},
+);
+
+String _snapshotWire(
+  Iterable<Object?> cards, {
+  int schema = 3,
+  bool hasSnapshot = true,
+  bool complete = true,
+  bool truncated = false,
+  Map<String, Object?>? airing,
+}) => jsonEncode({
+  'schema': schema,
+  'hasSnapshot': hasSnapshot,
+  'complete': complete,
+  'truncated': truncated,
+  'cards': cards.toList(growable: false),
+  if (airing != null) 'airing': airing,
+});
+
+String _cardWire(Iterable<MultimediaItem> items) =>
+    jsonEncode([for (final item in items) item.toJson()]);
+
+String _airingWire(Map<String, NativeUpcomingAiringRecord> records) =>
+    jsonEncode({for (final entry in records.entries)
+      entry.key: encodeNativeUpcomingAiring(entry.value),});
+
+String _digest(String value) => sha256.convert(utf8.encode(value)).toString();
 
 class _Firestore extends FirestoreRestClient {
   final rows = <String, List<String>>{};
@@ -154,6 +253,248 @@ class _Fixture {
 }
 
 void main() {
+  test('cold reopened Hive Watching shelf preserves 300 ordered cards and owner-only timing', () async {
+    var box = await _openColdFixture();
+    final aKey = _shelfKey('a');
+    final bKey = _shelfKey('b');
+    const count = 300;
+    final rows = [for (var i = 0; i < count; i++) _coldCard('title-$i').toJson()];
+    final fields = rows.fold<int>(0, (sum, map) => sum + map.length);
+    final timing = _record(DateTime.utc(2030, 1, 1));
+    final encodedTiming = encodeNativeUpcomingAiring(timing);
+    final aWire = _snapshotWire([
+      ...rows,
+      // The reader consumes exactly the first 300 rows. A damaged row beyond
+      // the persisted display cap must not invalidate an otherwise complete shelf.
+      const {'title': 123},
+    ], airing: {
+      for (var i = 0; i < count; i++) 'title-$i': i == 0
+          ? {...encodedTiming, 'observedAtMs': -1}
+          : encodedTiming,
+      'not-a-member': encodedTiming,
+    });
+    final bWire = _snapshotWire([_coldCard('private-b').toJson()], schema: 2);
+    await box.putAll({aKey: aWire, bKey: bWire});
+    await box.close();
+    box = await Hive.openBox<dynamic>(_coldBox);
+    final storage = _HiveShelfStorage()..debugBindSettingsBox(box);
+    final tokens = _SnapshotTokens(storage);
+    final firestore = _Firestore();
+    final account = AnimeWitcherAccountService(storage: storage,
+      secureStorage: tokens, firestore: firestore);
+    final cache = AnimeWitcherWatchingShelfCache(account, storage);
+    addTearDown(cache.dispose);
+    Future<void> signIn(String owner) async {
+      tokens.seed(owner);
+      await account.restoreCachedSession();
+    }
+    await signIn('a');
+    var notifications = 0;
+    cache.addListener(() => notifications++);
+    final expectedCards = _cardWire(rows.map((row) =>
+      MultimediaItem.fromJson(Map<String, dynamic>.from(row))));
+    final expectedTiming = _airingWire({
+      for (var i = 1; i < count; i++) 'title-$i': timing,
+    });
+
+    // WATCHING_COLD_ROWS_TRACE_BEGIN
+    // This is the synchronous first-build entry point used by Home.
+    cache.restoreLocalSnapshot();
+    final cards = cache.cards;
+    final airing = cache.airingRecords;
+    expect(cards, hasLength(count));
+    expect(airing, hasLength(count - 1));
+    expect(_cardWire(cards), expectedCards);
+    expect(_airingWire(airing), expectedTiming);
+    expect(cache.hasCompleteSnapshot, isTrue);
+    cache.restoreLocalSnapshot();
+    await cache.ensureSnapshot();
+    expect(cache.cards, same(cards));
+    expect(cache.airingRecords, same(airing));
+    // WATCHING_COLD_ROWS_TRACE_END
+
+    expect(storage.shelfReads, [aKey]);
+    expect(storage.shelfWrites, isEmpty);
+    expect(firestore.requests, isEmpty);
+    expect(notifications, 0);
+    expect(box.get(aKey), aWire);
+    expect(box.get(bKey), bWire);
+    debugPrint('WATCHING_COLD_ROWS_WIRE rows=$count fields=$fields '
+        'reads=${storage.shelfReads.length} writes=${storage.shelfWrites.length} '
+        'cardsSha=${_digest(_cardWire(cards))} timingSha=${_digest(_airingWire(airing))} '
+        'rawASha=${_digest(box.get(aKey) as String)} rawBSha=${_digest(box.get(bKey) as String)}');
+
+    // A caller's held model and its nested mutable values are not aliased to
+    // the next independently decoded snapshot or to the serialized data.
+    final held = cards.first;
+    held.tags!.clear();
+    held.syncData!['englishTitle'] = 'caller edit';
+    expect(box.get(aKey), aWire);
+    await signIn('b');
+    expect(cache.cards, isEmpty);
+    expect(cache.airingRecords, isEmpty);
+    cache.restoreLocalSnapshot();
+    expect(cache.cards.single.title, 'private-b');
+    expect(cache.airingRecords, isEmpty);
+    expect(cache.hasCompleteSnapshot, isTrue);
+    await cache.ensureSnapshot();
+    expect(firestore.requests, isEmpty);
+
+    final edited = jsonDecode(aWire) as Map<String, dynamic>;
+    final first = (edited['cards'] as List<dynamic>).first as Map<String, dynamic>;
+    first['title'] = 'Direct edit';
+    final editedWire = jsonEncode(edited);
+    await box.put(aKey, editedWire);
+    await signIn('a');
+    expect(cache.cards, isEmpty);
+    cache.restoreLocalSnapshot();
+    expect(cache.cards, hasLength(count));
+    expect(cache.cards.first.title, 'Direct edit');
+    expect(cache.cards.first.tags, ['sample', 'action']);
+    expect(cache.cards.first.syncData, {'englishTitle': 'Fixture title-0'});
+    expect(cache.cards.first, isNot(same(held)));
+    expect(held.title, 'title-0');
+    expect(held.tags, isEmpty);
+    expect(_airingWire(cache.airingRecords), expectedTiming);
+    expect(storage.shelfReads, [aKey, bKey, aKey]);
+    await account.signOut();
+    expect(cache.cards, isEmpty);
+    expect(cache.airingRecords, isEmpty);
+    expect(cache.hasCompleteSnapshot, isFalse);
+    cache.restoreLocalSnapshot();
+    expect(storage.shelfReads, [aKey, bKey, aKey]);
+    expect(storage.shelfWrites, isEmpty);
+    expect(firestore.requests, isEmpty);
+    expect(box.get(aKey), editedWire);
+    expect(box.get(bKey), bWire);
+  });
+
+  test('reopened Watching shelf keeps schema, damaged-row and pending-write behavior', () async {
+    var box = await _openColdFixture();
+    final aKey = _shelfKey('a');
+    final bKey = _shelfKey('b');
+    final one = _coldCard('one');
+    final two = _coldCard('two');
+    final timing = _record(DateTime.utc(2030, 1, 1));
+    final encodedTiming = encodeNativeUpcomingAiring(timing);
+    final damaged = _snapshotWire([
+      one.toJson(), two.toJson(),
+      _coldCard('one', title: 'last duplicate').toJson(),
+      const {'title': 123}, false,
+      {...one.toJson(), 'provider': 'Local'},
+      {...one.toJson(), 'url': 'https://animewitcher.com/watch/invalid/episode'},
+    ], airing: {'one': encodedTiming, 'two': encodedTiming,
+      'not-a-member': encodedTiming});
+    final bWire = _snapshotWire([_coldCard('private-b').toJson()], schema: 2);
+    await box.putAll({aKey: damaged, bKey: bWire});
+    await box.close();
+    box = await Hive.openBox<dynamic>(_coldBox);
+    final storage = _HiveShelfStorage()..debugBindSettingsBox(box);
+    final tokens = _SnapshotTokens(storage);
+    final firestore = _Firestore();
+    final account = AnimeWitcherAccountService(storage: storage,
+      secureStorage: tokens, firestore: firestore);
+    final cache = AnimeWitcherWatchingShelfCache(account, storage);
+    addTearDown(cache.dispose);
+    Future<void> signIn(String owner) async {
+      tokens.seed(owner);
+      await account.restoreCachedSession();
+    }
+    await signIn('a');
+    cache.restoreLocalSnapshot();
+    expect(cache.cards.map((card) => card.title).toList(), ['last duplicate', 'two']);
+    expect(cache.airingRecords, {'one': timing, 'two': timing});
+    expect(cache.hasCompleteSnapshot, isFalse);
+    expect(box.get(aKey), damaged);
+    expect(storage.shelfWrites, isEmpty);
+
+    for (final bad in ['{truncated', '[]', '{"cards":7}']) {
+      await box.put(aKey, bad);
+      await signIn('a');
+      cache.restoreLocalSnapshot();
+      expect(cache.cards, isEmpty);
+      expect(cache.airingRecords, isEmpty);
+      expect(cache.hasCompleteSnapshot, isFalse);
+      expect(box.get(aKey), bad);
+    }
+    for (final raw in [
+      _snapshotWire([one.toJson()], schema: 1),
+      _snapshotWire([one.toJson()], hasSnapshot: false),
+      _snapshotWire([one.toJson()], truncated: true),
+      _snapshotWire([one.toJson()], complete: false),
+    ]) {
+      await box.put(aKey, raw);
+      await signIn('a');
+      cache.restoreLocalSnapshot();
+      expect(cache.cards.single.title, 'one');
+      expect(cache.hasCompleteSnapshot, isFalse);
+      expect(box.get(aKey), raw);
+    }
+
+    final complete = _snapshotWire([one.toJson(), two.toJson()],
+      airing: {'one': encodedTiming, 'two': encodedTiming});
+    await box.put(aKey, complete);
+    await signIn('a');
+    cache.restoreLocalSnapshot();
+    final before = cache.cards;
+    final owner = account.animeLibrarySessionIdentity!;
+    expect(cache.hasCompleteSnapshot, isTrue);
+    final held = storage.holdNextShelfWrite = Completer<void>();
+    final started = storage.shelfWriteStarted = Completer<void>();
+    final persisted = Completer<void>();
+    storage.afterShelfWrite = (key, raw) {
+      if (key != aKey || raw == null) return;
+      final writtenCards = (jsonDecode(raw) as Map<String, dynamic>)['cards'];
+      if (writtenCards is List<dynamic> && writtenCards.isEmpty &&
+          !persisted.isCompleted) {
+        persisted.complete();
+      }
+    };
+    try {
+      cache.applyCategory(owner: owner, url: one.url, category: LibraryCategory.completed);
+      await started.future.timeout(const Duration(seconds: 5));
+      expect(box.get(aKey), complete);
+      expect(cache.cards.single.title, 'two');
+      cache.applyCategory(owner: owner, url: two.url, category: LibraryCategory.completed);
+      expect(cache.cards, isEmpty);
+      expect(cache.airingRecords, isEmpty);
+      expect(before.map((card) => card.title).toList(), ['one', 'two']);
+      await signIn('b');
+      cache.restoreLocalSnapshot();
+      expect(cache.cards.single.title, 'private-b');
+      expect(box.get(bKey), bWire);
+      await signIn('a');
+      final reopened = AnimeWitcherWatchingShelfCache(account, storage);
+      addTearDown(reopened.dispose);
+      final readsBefore = storage.shelfReads.length;
+      reopened.restoreLocalSnapshot();
+      expect(storage.shelfReads.length, readsBefore,
+        reason: 'The newest queued private snapshot, not stale disk, wins.');
+      expect(reopened.cards, isEmpty);
+      expect(reopened.airingRecords, isEmpty);
+      expect(reopened.hasCompleteSnapshot, isTrue);
+      await reopened.ensureSnapshot();
+      expect(firestore.requests, isEmpty);
+      expect(box.get(aKey), complete);
+    } finally {
+      if (!held.isCompleted) held.complete();
+    }
+    await persisted.future.timeout(const Duration(seconds: 5));
+    final finalWire = _snapshotWire(const [], airing: const {});
+    expect(box.get(aKey), finalWire);
+    expect(box.get(bKey), bWire);
+    expect(storage.shelfWrites, [
+      (aKey, _snapshotWire([two.toJson()], airing: {'two': encodedTiming})),
+      (aKey, finalWire),
+    ]);
+    expect(firestore.requests, isEmpty);
+    await box.close();
+    box = await Hive.openBox<dynamic>(_coldBox);
+    expect(box.get(aKey), finalWire);
+    expect(box.get(bKey), bWire);
+    storage.debugBindSettingsBox(box);
+  });
+
   test('unchanged active shelf reuses detached projections, never another owner', () async {
     final fixture = _Fixture();
     addTearDown(fixture.cache.dispose);
