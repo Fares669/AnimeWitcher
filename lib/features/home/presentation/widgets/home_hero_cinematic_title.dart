@@ -91,10 +91,18 @@ class _HomeHeroCinematicTitleState
   Widget build(BuildContext context) {
     // The existing featured request carries the catalogue IDs alongside its
     // banner. Never do a separate title/detail request just for its logo.
-    if (!_lookupSettled) {
-      final artwork = _hasLogoIdentity(_request)
-          ? ref.watch(animeHeroArtworkProvider(_request))
-          : null;
+    final provider = _hasLogoIdentity(_request)
+        ? animeHeroArtworkProvider(_request)
+        : null;
+    if (_lookupSettled) {
+      // Keep the mounted caption's resolved family instance alive. The
+      // carousel can remount this same caption as an outgoing slide; dropping
+      // its subscription early would recompute the same lookup. Later values
+      // cannot alter the terminal title, and a constant selection avoids
+      // rebuilding for them. The last mounted caption releases the family.
+      if (provider != null) ref.watch(provider.select((_) => false));
+    } else {
+      final artwork = provider == null ? null : ref.watch(provider);
       final logo = artwork?.hasValue == true ? artwork?.value?.logoUrl : null;
       if (logo == null && artwork?.isLoading == true) {
         final current = _request;

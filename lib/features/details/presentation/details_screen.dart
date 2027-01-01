@@ -1506,8 +1506,10 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
               )
             : SliverToBoxAdapter(
                 child: _episodeReveal(
-                  SizedBox(
-                    height: 200,
+                  ConstrainedBox(
+                    // Preserve the empty-state space but allow the retry panel
+                    // to grow with wrapping and the user's text scale.
+                    constraints: const BoxConstraints(minHeight: 200),
                     child: Center(
                       child: _episodeLoadStatus(context, episodesState),
                     ),
@@ -2095,9 +2097,8 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
                   ? null
                   : episodesState.isLoading
                   ? const DesktopEpisodeLoading()
-                  : SizedBox(
-                      height: 280,
-                      width: double.infinity,
+                  : ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 280),
                       child: Center(
                         child: _episodeLoadStatus(context, episodesState),
                       ),

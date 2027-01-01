@@ -10,6 +10,7 @@ import 'package:animewitcher/core/services/download_v2/logical_download_store_v2
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
@@ -26,7 +27,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
+import '../../../support/arabic_surface_capture.dart';
 import '../../../support/memory_storage_service.dart';
 
 final class _Catalog extends AnimeWitcherProvider {
@@ -137,6 +140,33 @@ final class _Watch extends Fake implements EpisodeWatchRepository {
 enum _Outcome { rows, empty, failure }
 
 void main() {
+  late Directory historyDirectory;
+  late Box<dynamic> historyBox;
+  late Box<dynamic> continueWatchingBox;
+
+  setUpAll(() async {
+    historyDirectory = await Directory.systemTemp.createTemp(
+      'cinematic-episode-history-',
+    );
+    // The actual EpisodeCard reads the HistoryRepository synchronously, so
+    // seed real, empty Hive boxes rather than substituting its provider.
+    historyBox = await Hive.openBox<dynamic>(
+      'episode_fixture_history',
+      path: historyDirectory.path,
+    );
+    continueWatchingBox = await Hive.openBox<dynamic>(
+      'episode_fixture_continue_watching',
+      path: historyDirectory.path,
+    );
+    await loadArabicSurfaceFonts();
+  });
+
+  tearDownAll(() async {
+    await historyBox.close();
+    await continueWatchingBox.close();
+    await historyDirectory.delete(recursive: true);
+  });
+
   for (final outcome in _Outcome.values) {
     testWidgets('cinematic CardFlight keeps episode loading until ${outcome.name}', (
       tester,
@@ -160,9 +190,14 @@ void main() {
         contentType: MultimediaContentType.anime,
       );
       final provider = detailsControllerProvider(detailsControllerKey(item));
+      final storage = _Storage()
+        ..debugBindHistoryBoxes(
+          history: historyBox,
+          continueWatching: continueWatchingBox,
+        );
       final container = ProviderContainer(
         overrides: [
-          storageServiceProvider.overrideWithValue(_Storage()),
+          storageServiceProvider.overrideWithValue(storage),
           itemSourceProvider(_Catalog.id).overrideWithValue(catalog),
           libraryProvider.overrideWith(_Library.new),
           watchHistoryProvider.overrideWith(_History.new),
@@ -181,7 +216,7 @@ void main() {
         UncontrolledProviderScope(
           container: container,
           child: MaterialApp(
-            theme: ThemeData.dark(),
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
             locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
             supportedLocales: AppLocalizations.supportedLocales,
@@ -269,6 +304,25 @@ void main() {
           expect(placeholder(), isA<SliverToBoxAdapter>());
           expect(failure, findsOneWidget);
           expect(empty, findsNothing);
+          final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
+          final downloads = find.widgetWithText(OutlinedButton, 'التنزيلات');
+          Future<void> verifyFailureActions() async {
+            for (final action in [retry, downloads]) {
+              expect(action, findsOneWidget);
+              await tester.ensureVisible(action);
+              await tester.pump();
+              expect(action.hitTestable(), findsOneWidget);
+            }
+            expect(tester.takeException(), isNull);
+          }
+
+          // The error must remain readable and both recovery actions
+          // reachable with normal or enlarged real application text.
+          await verifyFailureActions();
+          tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await tester.pump();
+          await verifyFailureActions();
       }
       expect(catalog.episodeReads, 1);
       await tester.pumpWidget(const SizedBox.shrink());
