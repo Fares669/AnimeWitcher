@@ -3,14 +3,19 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/item_provider_resolution.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/providers/episode_sort_provider.dart';
+import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_provider.dart';
 import 'package:animewitcher/core/services/download_v2/logical_download_store_v2.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
@@ -20,18 +25,24 @@ import 'package:animewitcher/features/details/presentation/downloaded_file_provi
 import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_rotating_arrow.dart';
+import 'package:animewitcher/features/home/presentation/view_all_screen.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_media_kind.dart';
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:animewitcher/shared/widgets/catalog_page.dart';
+import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/arabic_surface_capture.dart';
@@ -188,6 +199,67 @@ class _EpisodeCopyPaths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
   @override
   Future<String?> getApplicationSupportPath() async => root;
+}
+
+const _catalogOriginProvider = 'fixture.details-catalog-source';
+const _catalogGenre = 'دراما';
+const _catalogStudio = 'Fixture Animation Studio';
+
+final class _DetailsCatalogProvider extends AnimeWitcherNativeProvider {
+  _DetailsCatalogProvider(Dio dio, _Storage storage)
+    : super(dio, SettingsRepository(storage));
+
+  final requests = <({String facet, int offset})>[];
+
+  @override
+  Future<ProviderMediaPage> getStudioPage(
+    String studio, {
+    int offset = 0,
+    int limit = 30,
+  }) async {
+    expect(studio, _catalogStudio);
+    expect(limit, viewAllPageSize);
+    return _page('studio', offset);
+  }
+
+  @override
+  Future<ProviderMediaPage> searchPage(
+    String query,
+    ProviderSearchFilters filters, {
+    int offset = 0,
+    int limit = 30,
+    CancelToken? cancelToken,
+  }) async {
+    expect(query, isEmpty);
+    expect(filters.genres, {_catalogGenre});
+    expect(filters.studios, isEmpty);
+    expect(limit, searchPageSize);
+    return _page('genre', offset);
+  }
+
+  ProviderMediaPage _page(String facet, int offset) {
+    requests.add((facet: facet, offset: offset));
+    final nextOffset = switch (offset) {
+      0 => 37,
+      37 => 91,
+      91 => 121,
+      _ => throw StateError('Unexpected fixture cursor: $offset'),
+    };
+    return ProviderMediaPage(
+      items: [
+        for (var index = 0; index < 24; index++)
+          MultimediaItem(
+            title: 'Result ${offset + index}',
+            url: 'https://catalog.test/anime/${offset + index}',
+            provider: _catalogOriginProvider,
+            posterUrl: '',
+            contentType: MultimediaContentType.anime,
+          ),
+      ],
+      nextOffset: nextOffset,
+      hasMore: offset != 91,
+    );
+  }
 }
 
 void main() {
@@ -453,4 +525,178 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final (facet, label) in [
+    ('studio', _catalogStudio),
+    ('genre', 'Drama'),
+  ]) {
+    testWidgets('Details $facet preserves its loaded grid on a nested return', (
+      tester,
+    ) async {
+      tester.view
+        ..physicalSize = const Size(390, 844)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
+      final storage = _Storage();
+      final source = _DetailsCatalogProvider(dio, storage);
+      final origin = MultimediaItem(
+        title: 'Browse from this anime',
+        url: 'https://catalog.test/anime/origin',
+        provider: _catalogOriginProvider,
+        posterUrl: '',
+        description: 'Episode one starts at sea.',
+        contentType: MultimediaContentType.anime,
+        tags: const [_catalogGenre],
+        syncData: const {'awStudio': _catalogStudio},
+      );
+
+      const open = ValueKey('open-catalog-origin-details');
+      const close = ValueKey('pop-catalog-result-details');
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, _) => Scaffold(
+              body: TextButton(
+                key: open,
+                onPressed: () => origin.openDetails(context),
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/details',
+            pageBuilder: (context, state) {
+              final extra = state.extra! as DetailsRouteExtra;
+              final child = extra.item.url == origin.url
+                  ? DetailsScreen(item: origin)
+                  : Scaffold(
+                      appBar: AppBar(
+                        leading: const BackButton(key: close),
+                        title: Text('Details: ${extra.item.title}'),
+                      ),
+                    );
+              final flight = extra.flight;
+              if (flight != null) {
+                return CardFlightPage<void>(
+                  key: state.pageKey,
+                  flight: flight,
+                  detailPage: true,
+                  child: child,
+                );
+              }
+              return MaterialPage<void>(key: state.pageKey, child: child);
+            },
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(storage),
+            detailsControllerProvider(origin.url)
+                .overrideWith(() => _ReadyDetailsController(origin)),
+            itemSourceProvider(_catalogOriginProvider).overrideWithValue(source),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            episodeWatchRepositoryProvider.overrideWithValue(_ProjectionWatch()),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+          ],
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(open));
+      await tester.pumpAndSettle();
+
+      final chip = find.text(label);
+      final detailsScroll = find.descendant(
+        of: find.byKey(const PageStorageKey<String>('desktop-details-info-tab')),
+        matching: find.byType(Scrollable),
+      );
+      Future<void> tapFacet() async {
+        if (chip.evaluate().isEmpty) {
+          await tester.scrollUntilVisible(chip, 260, scrollable: detailsScroll);
+        }
+        await Scrollable.ensureVisible(tester.element(chip), alignment: 0.4);
+        await tester.pumpAndSettle();
+        await tester.tap(chip.hitTestable());
+        await tester.pumpAndSettle();
+      }
+
+      await tapFacet();
+      final catalog = find.byType(ViewAllScreen);
+      expect(tester.widget<ViewAllScreen>(catalog).title, label);
+      final catalogBody = find.descendant(
+        of: catalog,
+        matching: find.byType(CatalogBody),
+      );
+      CatalogBody body() => tester.widget<CatalogBody>(catalogBody);
+      expect(source.requests, [(facet: facet, offset: 0)]);
+      expect(body().itemCount, 24);
+
+      final controller = body().scrollController!;
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      final beforeReturn = controller.position.pixels;
+      expect(beforeReturn, greaterThan(0));
+      expect(body().itemCount, 48);
+      final loaded = [(facet: facet, offset: 0), (facet: facet, offset: 37)];
+      expect(source.requests, loaded);
+      final catalogState = tester.state(catalog);
+
+      final card = find
+          .descendant(of: catalog, matching: find.byType(MultimediaCard))
+          .hitTestable()
+          .first;
+      final title = tester.widget<MultimediaCard>(card).title;
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text('Details: $title'), findsOneWidget);
+      expect(source.requests, loaded);
+
+      await tester.tap(find.byKey(close));
+      await tester.pumpAndSettle();
+      expect(tester.state(catalog), same(catalogState));
+      expect(body().scrollController, same(controller));
+      expect(controller.position.pixels, closeTo(beforeReturn, 0.01));
+      expect(body().itemCount, 48);
+      expect(body().isLoading, isFalse);
+      expect(source.requests, loaded);
+
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(source.requests, [...loaded, (facet: facet, offset: 91)]);
+      expect(body().itemCount, 72);
+
+      // Closing the whole catalog still opens an independent, fresh browse.
+      Navigator.of(tester.element(catalog)).pop();
+      await tester.pumpAndSettle();
+      await tapFacet();
+      expect(tester.state(catalog), isNot(same(catalogState)));
+      expect(body().itemCount, 24);
+      expect(source.requests, [
+        ...loaded,
+        (facet: facet, offset: 91),
+        (facet: facet, offset: 0),
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  }
 }

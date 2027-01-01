@@ -127,6 +127,21 @@ class AnimeInformationSection extends StatelessWidget {
       return;
     }
 
+    final filters = ProviderSearchFilters(studios: <String>{studio});
+    // Keep the catalogue source stable across Navigator rebuilds.
+    final loadPage = (int offset) => nativeProvider != null
+        ? nativeProvider.getStudioPage(
+            studio,
+            offset: offset,
+            limit: nativeProvider.viewAllPageSize,
+          )
+        : provider.searchPage(
+            '',
+            filters,
+            offset: offset,
+            limit: provider.viewAllPageSize,
+          );
+
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ViewAllScreen(
@@ -134,18 +149,7 @@ class AnimeInformationSection extends StatelessWidget {
           initialMediaList: const <MultimediaItem>[],
           category: ViewAllCategory.providerContent,
           forcePortrait: true,
-          loadPage: (offset) => nativeProvider != null
-              ? nativeProvider.getStudioPage(
-                  studio,
-                  offset: offset,
-                  limit: nativeProvider.viewAllPageSize,
-                )
-              : provider.searchPage(
-                  '',
-                  ProviderSearchFilters(studios: <String>{studio}),
-                  offset: offset,
-                  limit: provider.viewAllPageSize,
-                ),
+          loadPage: loadPage,
         ),
       ),
     );

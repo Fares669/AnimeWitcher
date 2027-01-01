@@ -1960,21 +1960,24 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     if (provider == null) return;
 
     final filters = ProviderSearchFilters(genres: <String>{genre});
+    // The Navigator can rebuild this route on a nested Details push/pop.
+    // Reuse the same loader so View All does not reset its source and scroll.
+    final loadPage = (int offset) => provider.searchPage(
+      '',
+      filters,
+      offset: offset,
+      limit: provider.searchPageSize,
+    );
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ViewAllScreen(
-          title: appUsesEnglish(context)
+        builder: (catalogContext) => ViewAllScreen(
+          title: appUsesEnglish(catalogContext)
               ? catalogEnglishLabel('genres', genre)
               : genre,
           initialMediaList: const <MultimediaItem>[],
           category: ViewAllCategory.providerContent,
           forcePortrait: true,
-          loadPage: (offset) => provider.searchPage(
-            '',
-            filters,
-            offset: offset,
-            limit: provider.searchPageSize,
-          ),
+          loadPage: loadPage,
         ),
       ),
     );
