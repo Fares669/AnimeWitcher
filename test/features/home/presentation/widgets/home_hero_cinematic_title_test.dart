@@ -24,6 +24,7 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_cinematic_title.dart';
@@ -1267,6 +1268,104 @@ void main() {
         expect(cachedOutside.cachedReads, 0);
         expect(cachedOutside.networkReads, 0);
         expect(tester.takeException(), isNull);
+
+        // Visit the actual cinematic Details hero with TVDB first. The same
+        // working source and decoded logo must survive, without the floating
+        // credit text, tooltip, or accessible link that Home retains.
+        await _seed(_nativePoster, 390, Future.value(_backdropFrame()));
+        final detailsLogoKey = await ResizeImage(
+          const CachedNetworkImageProvider(tvdb),
+          width: 359,
+          height: 98,
+          policy: ResizeImagePolicy.fit,
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          detailsLogoKey,
+          () => OneFrameImageStreamCompleter(Future.value(_logoFrame())),
+        );
+        settings.replace(
+          const AnimeLogoSettings(
+            order: [
+              AnimeLogoSource.tvdb,
+              AnimeLogoSource.tmdb,
+              AnimeLogoSource.cinemeta,
+            ],
+            tmdbCredential: 'fixture.read.token',
+            tvdbApiKey: 'fixture-key',
+          ),
+        );
+        final detailsItem = item.copyWith(
+          posterUrl: _nativePoster,
+          syncData: {
+            nativeAnimePosterSyncKey: _nativePoster,
+            nativeAnimeBannerSyncKey: _cover,
+          },
+        );
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: _app(
+              Scaffold(
+                body: CinematicAnimeDetailsHero(
+                  item: detailsItem,
+                  compact: true,
+                  onRefresh: () async {},
+                  synopsis: const Text('قصة الأنمي'),
+                  actions: const SizedBox(height: 44),
+                  slivers: const [],
+                ),
+              ),
+            ),
+          ),
+        );
+        await drainWire();
+        await tester.runAsync(() async {
+          expect((await maps.lookup(malId: mal, aniListId: ani))?.malId, mal);
+        });
+        await drainWire();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+        final detailsSlot = find.byKey(
+          const ValueKey('cinematic-anime-title-slot'),
+        );
+        final detailsLogo = find.byKey(
+          const ValueKey('cinematic-anime-logo'),
+        );
+        expect(detailsLogo, findsOneWidget);
+        expect(
+          find.ancestor(
+            of: detailsLogo,
+            matching: find.byWidgetPredicate((widget) {
+              if (widget is! Image) return false;
+              final provider = widget.image;
+              final source = provider is ResizeImage
+                  ? provider.imageProvider
+                  : provider;
+              return source is CachedNetworkImageProvider &&
+                  source.url == tvdb;
+            }),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('TheTVDB'), findsNothing);
+        expect(find.byTooltip('الشعار من TheTVDB'), findsNothing);
+        expect(
+          find.descendant(
+            of: detailsSlot,
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Semantics && widget.properties.link == true,
+            ),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('cinematic-anime-title')),
+          findsNothing,
+        );
+        expect(apiRequests, hasLength(4));
+        expect(cinemetaReads, 1);
+        expect(tester.takeException(), isNull);
+        await _frame(tester, captureName: 'details-cinematic-tvdb-no-badge-ar');
       } finally {
         if (!tmdbImage.isCompleted) tmdbImage.complete(_logoFrame());
         if (!tvdbImage.isCompleted) tvdbImage.complete(_logoFrame());

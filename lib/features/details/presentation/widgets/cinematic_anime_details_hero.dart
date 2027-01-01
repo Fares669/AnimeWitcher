@@ -796,6 +796,7 @@ class _CinematicTitleState extends State<_CinematicTitle> {
       content = CinematicLogoSequence(
         work: work,
         plan: widget.plan,
+        showTvdbCredit: false,
         fallbackPending: widget.lookupPending,
         fallback: (_) => ExcludeSemantics(child: fallback(commit: false)),
         imageBuilder: (_, candidate, decoded, failed) =>

@@ -26,6 +26,7 @@ class CinematicLogoSequence extends ConsumerWidget {
     required this.imageBuilder,
     required this.fallback,
     this.fallbackPending = false,
+    this.showTvdbCredit = true,
   });
 
   final AnimeClearLogoWork work;
@@ -33,6 +34,10 @@ class CinematicLogoSequence extends ConsumerWidget {
   final CinematicLogoImageBuilder imageBuilder;
   final WidgetBuilder fallback;
   final bool fallbackPending;
+
+  // Details can omit the floating link without changing the source or
+  // image decoding. The Home caption retains its existing credit.
+  final bool showTvdbCredit;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -44,6 +49,7 @@ class CinematicLogoSequence extends ConsumerWidget {
       imageBuilder: imageBuilder,
       fallback: fallback,
       fallbackPending: fallbackPending,
+      showTvdbCredit: showTvdbCredit,
     );
   }
 }
@@ -56,6 +62,7 @@ class _LogoAttempts extends StatefulWidget {
     required this.imageBuilder,
     required this.fallback,
     required this.fallbackPending,
+    required this.showTvdbCredit,
   });
 
   final AnimeClearLogoSession session;
@@ -63,6 +70,7 @@ class _LogoAttempts extends StatefulWidget {
   final CinematicLogoImageBuilder imageBuilder;
   final WidgetBuilder fallback;
   final bool fallbackPending;
+  final bool showTvdbCredit;
 
   @override
   State<_LogoAttempts> createState() => _LogoAttemptsState();
@@ -166,7 +174,7 @@ class _LogoAttemptsState extends State<_LogoAttempts> {
     _stopTimers();
     _settled = true;
     _decoded = true;
-    if (_activeSource == AnimeLogoSource.tvdb) {
+    if (widget.showTvdbCredit && _activeSource == AnimeLogoSource.tvdb) {
       // frameBuilder may run during build. Keep the decoded image mounted,
       // and add the source credit on the next frame.
       scheduleMicrotask(() {
@@ -201,7 +209,9 @@ class _LogoAttemptsState extends State<_LogoAttempts> {
             () => _failed(url),
           ),
         ),
-        if (_decoded && _activeSource == AnimeLogoSource.tvdb)
+        if (widget.showTvdbCredit &&
+            _decoded &&
+            _activeSource == AnimeLogoSource.tvdb)
           const PositionedDirectional(
             end: 0,
             bottom: 0,
