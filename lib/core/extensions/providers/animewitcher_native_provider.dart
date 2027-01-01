@@ -6177,10 +6177,17 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
   }
 
   int _normalizeUnixSeconds(dynamic raw) {
-    if (raw == null || _text(raw).isEmpty) return 0;
-    double? value = raw is num ? raw.toDouble() : double.tryParse(_text(raw));
+    if (raw == null) return 0;
+    // Numeric values already have a nonempty decimal representation.
+    // Reuse one immutable string trim, but preserve the exact old sequence
+    // of text observations for every non-string, non-numeric legacy value.
+    final text = raw is String ? raw.trim() : null;
+    if (raw is! num && (text ?? _text(raw)).isEmpty) return 0;
+    double? value = raw is num
+        ? raw.toDouble()
+        : double.tryParse(text ?? _text(raw));
     if (value == null) {
-      final date = DateTime.tryParse(_text(raw));
+      final date = DateTime.tryParse(text ?? _text(raw));
       if (date != null) value = date.millisecondsSinceEpoch / 1000;
     }
     if (value == null ||

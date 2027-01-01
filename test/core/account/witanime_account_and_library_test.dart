@@ -17,7 +17,7 @@ import 'package:animewitcher/features/library/presentation/library_media_kind.da
 import 'package:animewitcher/features/library/presentation/library_provider.dart';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, debugPrintSynchronously;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -104,6 +104,19 @@ class _TrackingItemMap extends MapBase<String, dynamic> {
 
   @override
   dynamic remove(Object? key) => valuesMap.remove(key);
+}
+
+final class _ObservedWitanimeShelfKey {
+  _ObservedWitanimeShelfKey(this.value, this.observe);
+
+  final String value;
+  final void Function() observe;
+
+  @override
+  String toString() {
+    observe();
+    return value;
+  }
 }
 
 class _MemoryTokenStorage extends SecureTokenStorage {
@@ -1088,6 +1101,189 @@ void main() {
     expect(injected.itemsForCategory(LibraryCategory.watching).single.headers, {'fixture': 'source'});
     expect(box.get(key), standard);
     expect(storage.writes, isEmpty);
+  });
+
+  test('Witanime shelf projection preserves ties, duplicate and reviver keys', () async {
+    final root = await Directory.systemTemp.createTemp('aw-witanime-shelf-keys-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    const boxName = 'witanime-shelf-keys-fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    final key = 'witanime_lib_v1:${base64Url.encode(utf8.encode('acc-a'))}';
+    final otherKey = 'witanime_lib_v1:${base64Url.encode(utf8.encode('acc-b'))}';
+    String url(String title) => 'https://witanime.site/anime/fixture-$title';
+    Map<String, Object?> row(
+      String title,
+      LibraryCategory category, {
+      bool favorite = false,
+      String? itemUrl,
+    }) => WitanimeStoredLibraryEntry(
+      item: MultimediaItem(title: title, url: itemUrl ?? url(title),
+        posterUrl: '', provider: WitanimeProvider.id, headers: {'fixture': 'source'}),
+      category: category,
+      favorite: favorite,
+      updatedAtMillis: 7,
+    ).toJson();
+    const watching = LibraryCategory.watching;
+    const completed = LibraryCategory.completed;
+    const planned = LibraryCategory.planToWatch;
+    const favorite = LibraryCategory.favorite;
+    const categories = LibraryCategory.witanimeValues;
+
+    // The default decoder resolves a repeated JSON member before parsing
+    // stored entries. All ranks tie, including a large 66-item shelf; only
+    // the old comparator on the same encounter order is an exact oracle.
+    // Two different storage keys may refer to the same media URL.
+    final members = <MapEntry<String, Object?>>[
+      const MapEntry('duplicate', {'item': {'title': 17}}),
+      for (var i = 0; i < 80; i++)
+        MapEntry('row-$i', row('Row-$i', i < 64 ? watching : i < 72 ? completed : planned,
+          favorite: i % 4 == 0)),
+      MapEntry('duplicate', row('Replacement', watching, favorite: true)),
+      MapEntry('another-storage-key', row('Same-media', watching, itemUrl: url('Row-0'))),
+      const MapEntry('ignored', {'item': 7}),
+    ];
+    final wire = '{${members.map((entry) => '${jsonEncode(entry.key)}:${jsonEncode(entry.value)}').join(',')}}';
+    final otherWire = jsonEncode({'other': row('Other', watching)});
+    await box.putAll({key: wire, otherKey: otherWire});
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _OwnedRowsStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend()
+      ..profilesByCookie['cookie-a'] = const WitanimeProfile(accountId: 'acc-a', displayName: 'A')
+      ..profilesByCookie['cookie-b'] = const WitanimeProfile(accountId: 'acc-b', displayName: 'B');
+    final account = WitanimeAccountService(tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend);
+    final backend = _FakeLibraryBackend();
+    final library = WitanimeLibraryService(storage: storage, accountService: account, backend: backend);
+    addTearDown(account.dispose);
+    addTearDown(library.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+
+    final decoded = jsonDecode(wire) as Map<String, dynamic>;
+    expect(decoded.length, 83);
+    final oldRows = <String, WitanimeStoredLibraryEntry>{};
+    for (final entry in decoded.entries) {
+      final parsed = WitanimeStoredLibraryEntry.fromJson(entry.value);
+      if (parsed != null) oldRows[entry.key.toString()] = parsed;
+    }
+    expect(oldRows.length, 82);
+    final expected = <LibraryCategory, List<Map<String, dynamic>>>{};
+    for (final category in categories) {
+      final entries = oldRows.values.where((entry) => category == favorite
+          ? entry.favorite : entry.category == category).toList()
+        ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
+      expected[category] = [for (final entry in entries) entry.item.toJson()];
+    }
+    expect(expected[watching], hasLength(66));
+    expect(expected[completed], hasLength(8));
+    expect(expected[planned], hasLength(8));
+    expect(expected[favorite], hasLength(21));
+    storage.reads.clear();
+    storage.writes.clear();
+    final actualWires = <String, Object?>{};
+    // C71_WITANIME_DUPLICATE_TRACE_BEGIN
+    for (final category in categories) {
+      final actual = [for (final item in library.itemsForCategory(category)) item.toJson()];
+      expect(actual, expected[category], reason: '$category');
+      actualWires[category.storageKey] = actual;
+    }
+    // C71_WITANIME_DUPLICATE_TRACE_END
+    expect(storage.reads, List<String>.filled(4, key));
+    expect(storage.writes, isEmpty);
+    expect(box.get(key), wire);
+    expect(box.get(otherKey), otherWire);
+    expect(library.itemsForCategory(watching).where((card) => card.url == url('Row-0')), hasLength(2));
+
+    // An unselected malformed row still discards every previously parsed
+    // selected model. The old whole-document validation is not optional.
+    final malformed = jsonEncode({...decoded, 'bad-other-shelf': {
+      'item': {'title': 17, 'url': url('Malformed'), 'posterUrl': ''},
+      'category': completed.storageKey,
+    }});
+    await box.put(key, malformed);
+    expect(library.itemsForCategory(watching), isEmpty);
+    expect(box.get(key), malformed);
+    await box.put(key, wire);
+    expect([for (final item in library.itemsForCategory(watching)) item.toJson()], expected[watching]);
+
+    // Unlike a default JSON object, distinct reviver keys may stringify to
+    // the same storage key. The original decode observes every successful
+    // row's key, including unselected rows, and keeps the last winner.
+    final observedKeys = <String>[];
+    var throwOnTail = false;
+    final failure = StateError('fixture custom shelf key failure');
+    _ObservedWitanimeShelfKey observedKey(String label, String value) =>
+        _ObservedWitanimeShelfKey(value, () {
+          observedKeys.add(label);
+          if (throwOnTail && label == 'tail') throw failure;
+        });
+    final injected = WitanimeLibraryService(
+      storage: storage, accountService: account, backend: backend,
+      entriesDecoder: JsonDecoder((key, value) {
+        if (key != null) return value;
+        return <Object?, Object?>{
+          observedKey('first', 'shared'): row('First', watching, favorite: true),
+          observedKey('middle', 'middle'): row('Middle', watching, favorite: true),
+          observedKey('last', 'shared'): row('Last', completed),
+          observedKey('ignored', 'ignored'): const {'item': 7},
+          observedKey('tail', 'tail'): row('Tail', completed),
+        };
+      }),
+    );
+    addTearDown(injected.dispose);
+    const keyOrder = ['first', 'middle', 'last', 'tail'];
+    const expectedTitles = <LibraryCategory, List<String>>{
+      favorite: ['Middle'], watching: ['Middle'], planned: [], completed: ['Last', 'Tail'],
+    };
+    final customWires = <String, Object?>{};
+    storage.reads.clear();
+    // C71_WITANIME_CUSTOM_TRACE_BEGIN
+    for (final category in categories) {
+      observedKeys.clear();
+      final actual = injected.itemsForCategory(category);
+      expect(actual.map((item) => item.title), expectedTitles[category]);
+      expect(observedKeys, keyOrder);
+      customWires[category.storageKey] = {
+        'cards': [for (final item in actual) item.toJson()],
+        'keys': List<String>.of(observedKeys),
+      };
+    }
+    // C71_WITANIME_CUSTOM_TRACE_END
+    expect(storage.reads, List<String>.filled(4, key));
+    observedKeys.clear();
+    throwOnTail = true;
+    // C71_WITANIME_CUSTOM_ERROR_TRACE_BEGIN
+    expect(injected.itemsForCategory(watching), isEmpty);
+    // C71_WITANIME_CUSTOM_ERROR_TRACE_END
+    expect(observedKeys, keyOrder);
+    throwOnTail = false;
+    expect(injected.itemsForCategory(watching).single.title, 'Middle');
+    expect(box.get(key), wire);
+    expect(storage.writes, isEmpty);
+
+    await account.completeBrowserAuth(sessionCookie: 'cookie-b');
+    expect(library.itemsForCategory(watching).single.title, 'Other');
+    expect(library.itemsForCategory(completed), isEmpty);
+    await account.signOut(notifyRemote: false);
+    storage.reads.clear();
+    expect(library.itemsForCategory(watching), isEmpty);
+    expect(injected.itemsForCategory(watching), isEmpty);
+    expect(storage.reads, isEmpty);
+    await account.completeBrowserAuth(sessionCookie: 'cookie-a');
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(key), wire);
+    expect(box.get(otherKey), otherWire);
+    expect([for (final item in library.itemsForCategory(watching)) item.toJson()], expected[watching]);
+    expect(storage.writes, isEmpty);
+    String digest(Object? value) => sha256.convert(utf8.encode(jsonEncode(value))).toString();
+    debugPrintSynchronously('C71_WITANIME_SHELF_WIRE rows=${oldRows.length} '
+      'raw=${digest(wire)} cards=${digest(actualWires)} custom=${digest(customWires)} '
+      'other=${digest(otherWire)}');
   });
 
   test('Witanime refresh merges a large reopened pending journal with exact '

@@ -116,6 +116,11 @@ const _summaryScanPruned = bool.fromEnvironment(
   defaultValue: true,
 );
 
+const _summaryActiveCacheEnabled = bool.fromEnvironment(
+  'AW_GOPEED_ACTIVE_SUMMARY_CACHE',
+  defaultValue: true,
+);
+
 final class _CreateReplyGate {
   final entered = Completer<String>();
   final release = Completer<void>();
@@ -493,6 +498,162 @@ final class _PollFixture {
     expect(transport._events.isClosed, isTrue);
     expect(transport._events.hasListener, isFalse);
     expect(time.nonPeriodicTimerCount, 0);
+  }
+}
+
+// Real gateway, client, event stream and status polling. Only native transport
+// and wall clock are controlled, so summary and request timing are observable.
+final class _C71ActiveSummaryFixture {
+  _C71ActiveSummaryFixture(this.path) {
+    client = GopeedClient(transport: transport);
+    gateway = GopeedDownloadGateway(
+      client: client,
+      autoStartEngine: false,
+      statusPollThrottle: const Duration(milliseconds: 50),
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'linux',
+      ),
+      onActiveTaskCountChanged: (count, speed) {
+        summaries.add((now.difference(origin).inMilliseconds, count, speed));
+        final hook = onSummary;
+        onSummary = null;
+        hook?.call();
+      },
+    );
+    transport.requestTrace = requests;
+  }
+
+  static final origin = DateTime.utc(2026, 1, 1);
+  static const timeout = Duration(seconds: 5);
+  static const total = 1024 * 1024;
+
+  final String path;
+  final transport = _FakeGopeedTransport();
+  late final GopeedClient client;
+  late final GopeedDownloadGateway gateway;
+  DateTime now = origin;
+  int clockReads = 0;
+  int? clockHookAt;
+  void Function()? onClock;
+  void Function()? onSummary;
+  final summaries = <(int, int, double)>[];
+  final requests = <(String, String, String, String)>[];
+  final wire = <Object?>[];
+
+  Clock get testClock => Clock(() {
+    clockReads++;
+    if (clockReads == clockHookAt) {
+      final hook = onClock;
+      clockHookAt = null;
+      onClock = null;
+      hook?.call();
+    }
+    return now;
+  });
+
+  void at(int milliseconds) {
+    now = origin.add(Duration(milliseconds: milliseconds));
+  }
+
+  _FakeTaskRecord task(
+    String name,
+    GopeedTaskStatus status, {
+    int speed = 0,
+    String? logicalId,
+  }) {
+    final result = _FakeTaskRecord(
+      id: 'gp_$name',
+      url: 'https://fixture.invalid/$name.mp4',
+      savePath: path,
+      fileName: '$name.mp4',
+      headers: <String, String>{},
+      labels: {kGopeedAwTaskIdLabel: logicalId ?? 'aw_$name'},
+      connections: 2,
+      total: total,
+      status: status,
+      downloaded: status == GopeedTaskStatus.done ? total : 1,
+    )..speed = speed;
+    transport.tasks[result.id] = result;
+    return result;
+  }
+
+  void archives(int count) {
+    for (var i = 0; i < count; i++) {
+      task('archive_$i', GopeedTaskStatus.done);
+    }
+  }
+
+  List<Object?> snapshot(DownloadTransportSnapshot value) => [
+    value.taskId,
+    value.status.name,
+    value.transferredBytes,
+    value.totalBytes,
+    value.progress,
+    value.networkSpeedMBps,
+    value.timeRemaining.inMicroseconds,
+    value.configuredConnections,
+    value.activeConnections,
+    value.completedPages,
+    value.totalPages,
+    value.failureCategory?.name,
+    value.failureMessage,
+  ];
+
+  Future<List<DownloadTransportHandle>> recover() async {
+    final handles = await gateway.rehydrate().timeout(timeout);
+    wire.add([for (final handle in handles) snapshot(handle.current)]);
+    return handles;
+  }
+
+  Future<void> progress(
+    _FakeTaskRecord task,
+    DownloadTransportHandle handle,
+    int downloaded,
+    int speed,
+  ) async {
+    final delivered = handle.snapshots.firstWhere(
+      (value) => value.transferredBytes == downloaded,
+    );
+    task
+      ..downloaded = downloaded
+      ..speed = speed;
+    transport.emit(GopeedTaskEvent(
+      type: GopeedTaskEventType.progress,
+      taskId: task.id,
+    ));
+    final value = await delivered.timeout(timeout);
+    expect(value.status, DownloadTransportStatus.running);
+    expect(value.totalBytes, total);
+    expect(value.networkSpeedMBps, speed / (1024 * 1024));
+    expect(value.progress, downloaded / total);
+    expect(value.activeConnections, 2);
+    wire.add(snapshot(value));
+  }
+
+  void phase(String name, int before, int stockVisits, int cacheVisits) {
+    final visits = gateway.debugActiveSummaryHandleVisits - before;
+    expect(visits, _summaryActiveCacheEnabled ? cacheVisits : stockVisits,
+        reason: name);
+    // ignore: avoid_print
+    print('C71_ACTIVE_PHASE $name $visits');
+  }
+
+  void finishWire(String name) {
+    wire.add([for (final value in summaries) [value.$1, value.$2, value.$3]]);
+    wire.add([for (final call in requests) [call.$1, call.$2, call.$3, call.$4]]);
+    wire.add(clockReads);
+    wire.add(transport.statusPolls);
+    // ignore: avoid_print
+    print('C71_ACTIVE_WIRE $name ${sha256.convert(utf8.encode(jsonEncode(wire)))}');
+  }
+
+  Future<void> dispose() async {
+    await gateway.dispose().timeout(timeout);
+    await client.dispose().timeout(timeout);
+    await transport.close().timeout(timeout);
+    expect(transport._events.isClosed, isTrue);
+    expect(transport._events.hasListener, isFalse);
   }
 }
 
@@ -1806,7 +1967,7 @@ void main() {
         await progress(a, first, 1600, 4096);
         expect(
           localGateway.debugActiveSummaryHandleVisits - before,
-          initialHandles,
+          _summaryScanPruned && _summaryActiveCacheEnabled ? 2 : initialHandles,
         );
         expect(summaries.last, (500, 2, 6144.0));
 
@@ -1870,7 +2031,7 @@ void main() {
         await progress(a, first, 2600, 4096);
         expect(
           localGateway.debugActiveSummaryHandleVisits - before,
-          initialHandles + 1,
+          _summaryScanPruned && _summaryActiveCacheEnabled ? 2 : initialHandles + 1,
         );
         expect(summaries.last, (1050, 2, 6144.0));
 
@@ -1941,6 +2102,248 @@ void main() {
     },
     timeout: const Timeout(Duration(seconds: 30)),
   );
+
+  test('C71 actual Gopeed active minority summaries preserve the ordered wire', () async {
+    const timeout = _C71ActiveSummaryFixture.timeout;
+    final fixture = _C71ActiveSummaryFixture(tempDir.path);
+    final gateway = fixture.gateway;
+    await withClock(fixture.testClock, () async {
+      try {
+        fixture.archives(120);
+        final a = fixture.task('a', GopeedTaskStatus.running);
+        final b = fixture.task('b', GopeedTaskStatus.running);
+        final handles = await fixture.recover();
+        final first = handles[120];
+        final second = handles[121];
+        expect(handles, hasLength(122));
+        expect([first.taskId, second.taskId], ['aw_a', 'aw_b']);
+        expect(fixture.summaries, [(0, 2, 0.0)]);
+        expect(fixture.transport.statusPolls, 2);
+        fixture.phase('initial', 0, 122, 122);
+
+        // Real 350ms native progress cadence, 240 accepted summaries from
+        // 480 polls. The other 240 samples retain the previous C20 throttle.
+        var before = gateway.debugActiveSummaryHandleVisits;
+        final clocks = fixture.clockReads;
+        final polls = fixture.transport.statusPolls;
+        final expected = <(int, int, double)>[(0, 2, 0.0)];
+        for (var i = 1; i <= 480; i++) {
+          fixture.at(i * 350);
+          await fixture.progress(
+            i.isOdd ? a : b,
+            i.isOdd ? first : second,
+            i * 1024,
+            (i + 1) * 1024,
+          );
+          if (i.isEven) {
+            expected.add((i * 350, 2, (i * 2 + 1) * 1024.0));
+          }
+          expect(fixture.summaries.last, expected.last);
+          expect(fixture.summaries.length, expected.length);
+        }
+        expect(fixture.summaries, expected);
+        expect(fixture.clockReads - clocks, 1200);
+        expect(fixture.transport.statusPolls - polls, 480);
+        fixture.phase('steady', before, 122 * 240, 2 * 240);
+
+        // Backward wall time still goes through the original summary gate.
+        // Task A's last poll was 350ms earlier, so this is a genuine poll.
+        fixture.at(167900);
+        before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.progress(a, first, 500000, 17);
+        expect(fixture.summaries, expected);
+        fixture.phase('backward', before, 0, 0);
+
+        // Even a clean forced observation must scan the full original map.
+        before = gateway.debugActiveSummaryHandleVisits;
+        final same = await fixture.recover();
+        expect(same, orderedEquals(handles));
+        expected.add((167900, 2, (481 * 1024 + 17).toDouble()));
+        expect(fixture.summaries, expected);
+        fixture.phase('forced', before, 122, 122);
+
+        // A dirty attach invalidates immediately, even before a summary.
+        fixture.task('new_archive', GopeedTaskStatus.done);
+        before = gateway.debugActiveSummaryHandleVisits;
+        final attached = await gateway.attach('aw_new_archive').timeout(timeout);
+        expect(attached!.current.status, DownloadTransportStatus.complete);
+        expect(fixture.summaries, expected);
+        fixture.phase('attach', before, 0, 0);
+        fixture.at(168000);
+        before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.progress(a, first, 501000, 2048);
+        expect(fixture.summaries, expected);
+        fixture.phase('dirty-no-publish', before, 123, 123);
+
+        // Neither the dirty scan nor an ordinary skipped sample moves the
+        // timestamp from the force at 167900.
+        fixture.at(168399);
+        before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.progress(b, second, 502000, 4096);
+        expect(fixture.summaries, expected);
+        fixture.phase('before-boundary', before, 0, 0);
+        fixture.at(168400);
+        before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.progress(a, first, 503000, 8192);
+        expected.add((168400, 2, 12288.0));
+        expect(fixture.summaries, expected);
+        fixture.phase('boundary', before, 123, 2);
+
+        // The actual callback may start a new asynchronous gateway command.
+        // Its removal publishes the original forced summary after the
+        // current event and retires all cached references to the old map.
+        Future<void>? removing;
+        fixture.onSummary = () {
+          removing = gateway.removeTracking('aw_new_archive');
+        };
+        fixture.at(168900);
+        before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.progress(b, second, 504000, 16384);
+        expect(removing, isNotNull);
+        await removing!.timeout(timeout);
+        expected.addAll([(168900, 2, 24576.0), (168900, 2, 24576.0)]);
+        expect(fixture.summaries, expected);
+        fixture.phase('callback-remove', before, 123 + 122, 2 + 122);
+
+        before = gateway.debugActiveSummaryHandleVisits;
+        final lastPolls = fixture.transport.statusPolls;
+        fixture.transport.emit(const GopeedTaskEvent(
+          type: GopeedTaskEventType.progress,
+          taskId: 'gp_new_archive',
+        ));
+        await Future<void>.delayed(Duration.zero);
+        expect(fixture.transport.statusPolls, lastPolls);
+        expect(fixture.summaries, expected);
+        fixture.phase('retired-event', before, 0, 0);
+      } finally {
+        final before = gateway.debugActiveSummaryHandleVisits;
+        await fixture.dispose();
+        fixture.phase('disposed', before, 0, 0);
+      }
+      expect(fixture.summaries.last, (168900, 0, 0.0));
+      expect(fixture.transport.deleteQueries, hasLength(1));
+      expect(fixture.transport.statusPolls, 487);
+      fixture.finishWire('minority');
+    });
+
+    // Real replacement reorders the map entry. Preserve double summation
+    // order, not just mathematical equality of the integer byte rates.
+    final edge = _C71ActiveSummaryFixture(tempDir.path);
+    await withClock(edge.testClock, () async {
+      try {
+        edge.archives(61);
+        const big = 1 << 53;
+        final a = edge.task('a', GopeedTaskStatus.running, speed: big);
+        final b = edge.task('b', GopeedTaskStatus.running, speed: 1);
+        edge.task('c', GopeedTaskStatus.running, speed: 1);
+        final initial = await edge.recover();
+        final old = initial[61] as CompletingDownloadTransportHandleV2;
+        expect(edge.summaries, [(0, 3, big.toDouble())]);
+        edge.phase('order-initial', 0, 64, 64);
+        edge.at(500);
+        var before = edge.gateway.debugActiveSummaryHandleVisits;
+        await edge.progress(b, initial[62], 2, 1);
+        expect(edge.summaries.last, (500, 3, big.toDouble()));
+        edge.phase('order-before', before, 64, 3);
+
+        edge.transport.tasks.remove(a.id);
+        edge.task('a_replacement', GopeedTaskStatus.running,
+            speed: big, logicalId: 'aw_a');
+        before = edge.gateway.debugActiveSummaryHandleVisits;
+        final next = await edge.recover();
+        await old.completion.timeout(timeout);
+        expect(next.last.taskId, 'aw_a');
+        expect(identical(next.last, initial[61]), isFalse);
+        expect(edge.summaries.last, (500, 3, (big + 2).toDouble()));
+        edge.phase('order-replaced', before, 64, 64);
+        edge.at(1000);
+        before = edge.gateway.debugActiveSummaryHandleVisits;
+        await edge.progress(b, next[61], 3, 1);
+        expect(edge.summaries.last, (1000, 3, (big + 2).toDouble()));
+        edge.phase('order-after', before, 64, 3);
+
+        before = edge.gateway.debugActiveSummaryHandleVisits;
+        edge.transport.emit(const GopeedTaskEvent(
+          type: GopeedTaskEventType.progress, taskId: 'gp_a',
+        ));
+        await Future<void>.delayed(Duration.zero);
+        edge.phase('order-retired', before, 0, 0);
+      } finally {
+        final before = edge.gateway.debugActiveSummaryHandleVisits;
+        await edge.dispose();
+        edge.phase('order-disposed', before, 0, 0);
+      }
+      expect(edge.summaries.last, (1000, 0, 0.0));
+      edge.finishWire('order');
+    });
+
+    // Small inventory, exact half, just over half, and densely active sets
+    // keep the previous full-scan semantics when no minority cache applies.
+    for (final (name, total, active) in [
+      ('small', 63, 1),
+      ('half', 64, 32),
+      ('over-half', 64, 33),
+      ('dense', 64, 64),
+    ]) {
+      final control = _C71ActiveSummaryFixture(tempDir.path);
+      await withClock(control.testClock, () async {
+        try {
+          control.archives(total - active);
+          final task = control.task('a', GopeedTaskStatus.running);
+          for (var i = 1; i < active; i++) {
+            control.task('active_$i', GopeedTaskStatus.wait);
+          }
+          final handles = await control.recover();
+          expect(handles, hasLength(total));
+          expect(control.summaries, [(0, active, 0.0)]);
+          control.phase('$name-initial', 0, total, total);
+          control.at(500);
+          final before = control.gateway.debugActiveSummaryHandleVisits;
+          await control.progress(task, handles[total - active], 2, 1024);
+          expect(control.summaries.last, (500, active, 1024.0));
+          control.phase('$name-steady', before, total,
+              name == 'half' ? active : total);
+        } finally {
+          final before = control.gateway.debugActiveSummaryHandleVisits;
+          await control.dispose();
+          control.phase('$name-disposed', before, 0, 0);
+        }
+        control.finishWire(name);
+      });
+    }
+
+    // A custom Clock can reenter shutdown synchronously on either summary
+    // clock read. Cache choice occurs after the first read; invalidation
+    // on the second must not be overwritten by the enclosing observation.
+    for (final (name, hookOffset) in [('clock-gate', 2), ('clock-publish', 3)]) {
+      final reentrant = _C71ActiveSummaryFixture(tempDir.path);
+      await withClock(reentrant.testClock, () async {
+        try {
+          reentrant.archives(63);
+          final task = reentrant.task('a', GopeedTaskStatus.running);
+          final handles = await reentrant.recover();
+          reentrant.phase('$name-initial', 0, 64, 64);
+          Future<void>? closing;
+          reentrant.clockHookAt = reentrant.clockReads + hookOffset;
+          reentrant.onClock = () {
+            closing = reentrant.gateway.dispose();
+          };
+          reentrant.at(500);
+          final before = reentrant.gateway.debugActiveSummaryHandleVisits;
+          await reentrant.progress(task, handles.last, 2, 1024);
+          expect(closing, isNotNull);
+          await closing!.timeout(timeout);
+          expect(reentrant.summaries, [(0, 1, 0.0), (500, 1, 1024.0), (500, 0, 0.0)]);
+          reentrant.phase('$name-reentered', before, 64,
+              hookOffset == 2 ? 64 : 1);
+          expect(reentrant.clockHookAt, isNull);
+        } finally {
+          await reentrant.dispose();
+        }
+        reentrant.finishWire(name);
+      });
+    }
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('slow native status merges trailing progress without waiting timers', () async {
     final fixture = fakeAsync((time) {

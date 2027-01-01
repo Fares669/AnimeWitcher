@@ -892,15 +892,55 @@ class WitanimeLibraryService extends ChangeNotifier {
     return _readPending(accountId).any((m) => m.workUrl == key);
   }
 
+  static bool _matchesShelf(
+    WitanimeStoredLibraryEntry entry,
+    LibraryCategory category,
+  ) => category == LibraryCategory.favorite
+      ? entry.favorite
+      : entry.category == category;
+
+  List<WitanimeStoredLibraryEntry> _readShelfEntries(
+    String accountId,
+    LibraryCategory category,
+  ) {
+    // A custom decoder can produce non-string keys that collide after
+    // stringification. Preserve the full keyed decode for that path.
+    if (!identical(_entriesDecoder, const JsonDecoder())) {
+      return _readEntries(accountId).values
+          .where((entry) => _matchesShelf(entry, category))
+          .toList();
+    }
+    final raw = _storage.getString(_entriesKey(accountId));
+    if (raw == null || raw.isEmpty) return <WitanimeStoredLibraryEntry>[];
+    try {
+      final decoded = _entriesDecoder.convert(raw);
+      if (decoded is! Map) return <WitanimeStoredLibraryEntry>[];
+      // The standard JSON decoder already resolves its string keys. Visit
+      // every row in the same order and fully validate even hidden rows,
+      // but keep just the selected models instead of a second full map.
+      final entries = <WitanimeStoredLibraryEntry>[];
+      for (final row in decoded.values) {
+        final parsed = WitanimeStoredLibraryEntry._fromJson(
+          row,
+          ownsItemMap: true,
+        );
+        if (parsed != null && _matchesShelf(parsed, category)) {
+          entries.add(parsed);
+        }
+      }
+      return entries;
+    } catch (_) {
+      // As in the complete keyed decode, one throwing row invalidates all.
+      return <WitanimeStoredLibraryEntry>[];
+    }
+  }
+
   List<MultimediaItem> itemsForCategory(LibraryCategory category) {
     final accountId = _activeAccountId;
     if (accountId == null || !isWitanimeSyncedCategory(category)) {
       return const <MultimediaItem>[];
     }
-    final entries = _readEntries(accountId).values.where((entry) {
-      if (category == LibraryCategory.favorite) return entry.favorite;
-      return entry.category == category;
-    }).toList()
+    final entries = _readShelfEntries(accountId, category)
       ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
     return [for (final entry in entries) entry.item];
   }

@@ -85,6 +85,7 @@ final class GopeedDownloadGateway
   double _lastBytesPerSec = -1;
   DateTime? _lastActiveNotifyAt;
   bool _activeSummaryMembershipDirty = true;
+  List<_GopeedDownloadTransportHandle>? _activeSummaryHandles;
   int _debugActiveSummaryHandleVisits = 0;
 
   @visibleForTesting
@@ -487,7 +488,7 @@ final class GopeedDownloadGateway
     _awToGopeed[awTaskId] = gopeedTaskId;
     _gopeedToAw[gopeedTaskId] = awTaskId;
     _handles[awTaskId] = handle;
-    _activeSummaryMembershipDirty = true;
+    _invalidateActiveSummaryMembership();
     return handle;
   }
 
@@ -496,7 +497,7 @@ final class GopeedDownloadGateway
     _gopeedToAw.remove(gopeedTaskId);
     final handle = _handles.remove(awTaskId);
     if (handle != null) {
-      _activeSummaryMembershipDirty = true;
+      _invalidateActiveSummaryMembership();
       handle.disposeTimers();
     }
   }
@@ -534,6 +535,11 @@ final class GopeedDownloadGateway
     }
   }
 
+  void _invalidateActiveSummaryMembership() {
+    _activeSummaryMembershipDirty = true;
+    _activeSummaryHandles = null;
+  }
+
   void _notifyActiveTaskCount({bool force = false}) {
     final callback = onActiveTaskCountChanged;
     if (callback == null) return;
@@ -552,9 +558,22 @@ final class GopeedDownloadGateway
       return;
     }
 
+    // Keep only a small active minority of an archive-rich inventory.
+    // Rebuild in the original map order on a dirty scan, preserving both
+    // membership and floating-point summation order. Forced observations
+    // still scan the whole map; a clean accepted sample needs only the
+    // current snapshots of the same running/queued handles.
+    final rebuild = _activeSummaryMembershipDirty;
+    final maxCachedHandles = _handles.length ~/ 2;
+    var collected = rebuild && !_disposed && _handles.length >= 64
+        ? <_GopeedDownloadTransportHandle>[]
+        : null;
+    final Iterable<_GopeedDownloadTransportHandle> handles = !force && !rebuild
+        ? _activeSummaryHandles ?? _handles.values
+        : _handles.values;
     var activeCount = 0;
     var totalBytesPerSec = 0.0;
-    for (final handle in _handles.values) {
+    for (final handle in handles) {
       assert(() {
         _debugActiveSummaryHandleVisits++;
         return true;
@@ -562,6 +581,14 @@ final class GopeedDownloadGateway
       final snapshot = handle.current;
       if (_countsAsActiveSummary(snapshot.status)) {
         activeCount++;
+        if (collected != null) {
+          if (activeCount <= maxCachedHandles) {
+            collected.add(handle);
+          } else {
+            // Dense active sets don't benefit from a second inventory.
+            collected = null;
+          }
+        }
         if (snapshot.status == DownloadTransportStatus.running &&
             snapshot.networkSpeedMBps > 0) {
           totalBytesPerSec += snapshot.networkSpeedMBps * 1024 * 1024;
@@ -569,6 +596,7 @@ final class GopeedDownloadGateway
       }
     }
 
+    if (rebuild) _activeSummaryHandles = collected;
     _activeSummaryMembershipDirty = false;
     final now = clock.now();
     final countChanged = activeCount != _lastActiveCount;
@@ -592,13 +620,14 @@ final class GopeedDownloadGateway
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _activeSummaryHandles = null;
     await _eventSub?.cancel();
     _eventSub = null;
     for (final handle in _handles.values) {
       await handle.dispose();
     }
     _handles.clear();
-    _activeSummaryMembershipDirty = true;
+    _invalidateActiveSummaryMembership();
     _awToGopeed.clear();
     _gopeedToAw.clear();
     _pendingEarlyEvents.clear();
@@ -772,7 +801,7 @@ final class _GopeedDownloadTransportHandle
         next.status == DownloadTransportStatus.running;
     if (_countsAsActiveSummary(_current.status) !=
         _countsAsActiveSummary(next.status)) {
-      _gateway._activeSummaryMembershipDirty = true;
+      _gateway._invalidateActiveSummaryMembership();
     }
     _current = next;
     if (next.isFinal && !_completionCompleter.isCompleted) {
