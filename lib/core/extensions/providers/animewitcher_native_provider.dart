@@ -2010,6 +2010,20 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
   }
 
+  String _nativePosterFromHit(
+    Map<String, dynamic> source,
+    Map<String, dynamic> poster,
+  ) {
+    // Same native fields already delivered in the catalogue hit, excluding
+    // AniList enrichment and never promoting a landscape cover to a poster.
+    return _pickArtwork(<dynamic>[
+      for (final key in _largePosterKeys)
+        nativeAnimeArtworkUrl(_text(poster[key])),
+      nativeAnimeArtworkUrl(_text(source['poster_uri'])),
+      nativeAnimeArtworkUrl(_text(poster['medium'])),
+    ]);
+  }
+
   String _posterFromHit(Map<String, dynamic> source) {
     if (_useHighQualityPosters) return _highestQualityPosterFromHit(source);
     return _standardPosterFromHit(source, _readHitMap(source['poster']));
@@ -2316,10 +2330,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       hitSync['imdbId'] = hitImdbId;
       hitSync['imdb_id'] = hitImdbId;
       hitSync['awImdbId'] = hitImdbId;
+      if (featuredIds?.malId != null || featuredIds?.aniListId != null) {
+        hitSync[nativeAnimeImdbSyncKey] = hitImdbId;
+      }
     }
 
     final poster = _readHitMap(source['poster']);
     final fullPoster = _highestQualityPosterFromHit(source, poster: poster);
+    final nativeBanner = _bannerFromHit(source);
+    hitSync[nativeAnimePosterSyncKey] = _nativePosterFromHit(source, poster);
+    hitSync[nativeAnimeBannerSyncKey] = nativeAnimeArtworkUrl(nativeBanner) ?? '';
     final status = _statusFromHit(source, hitDetails);
     final item = MultimediaItem(
       title: title.isEmpty ? 'AnimeWitcher' : title,
@@ -2332,7 +2352,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // The hero shows this wide, and a poster stretched to that shape is
       // both cropped to a sliver and blown up past its resolution. The
       // catalog's cover art is the banner-shaped image meant for it.
-      bannerUrl: _bannerFromHit(source),
+      bannerUrl: nativeBanner,
       description: description.isEmpty ? null : description,
       contentType: _isMovieType(source['type'])
           ? MultimediaContentType.movie
@@ -5524,6 +5544,9 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
         : poster;
     final rawNativeBanner = _text(source['cover_uri']);
     final syncData = <String, String>{
+      nativeAnimePosterSyncKey: _nativePosterFromHit(
+        source, _readHitMap(source['poster']),
+      ),
       // Reuse the known true-cover rendition where possible; legacy
       // fallback may have moved a MAL URL behind a poster on some networks.
       nativeAnimeBannerSyncKey: rawNativeBanner.isEmpty
@@ -5578,6 +5601,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       syncData['imdbId'] = imdbId;
       syncData['imdb_id'] = imdbId;
       syncData['awImdbId'] = imdbId;
+      final reconciled = _featuredIds(source, details);
+      if (reconciled.imdbId == imdbId &&
+          (reconciled.malId != null || reconciled.aniListId != null)) {
+        syncData[nativeAnimeImdbSyncKey] = imdbId;
+      }
     }
     final rating = _map(source['rating']);
     // Reuse normalized snapshots for readers that originally called _map.

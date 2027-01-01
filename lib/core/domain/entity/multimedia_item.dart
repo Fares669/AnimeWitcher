@@ -13,6 +13,34 @@ const kNotYetAiredArabicState = 'لم يتم بثه بعد';
 /// An empty value is a known missing cover.
 const nativeAnimeBannerSyncKey = 'awNativeBannerUrl';
 
+/// The native record's own best poster; empty means no native portrait art.
+const nativeAnimePosterSyncKey = 'awNativePosterUrl';
+
+/// Canonical IMDb declaration reconciled from native source/detail aliases.
+/// This is separate from the legacy permissive IMDb field.
+const nativeAnimeImdbSyncKey = 'awNativeImdbId';
+
+/// Known external-enrichment image hosts must not supply cinematic native art.
+/// This does not change ordinary catalogue/card fallback behaviour.
+String? nativeAnimeArtworkUrl(Object? raw) {
+  if (raw is! String) return null;
+  final text = raw.trim();
+  final uri = Uri.tryParse(text);
+  if (uri == null ||
+      (uri.scheme != 'https' && uri.scheme != 'http') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) return null;
+  final host = uri.host.toLowerCase();
+  const externalHosts = [
+    'anilist.co', 'anilistcdn.com', 'ani.zip', 'kitsu.app', 'kitsu.io',
+    'metahub.space', 'thetvdb.com', 'tmdb.org', 'fanart.tv',
+  ];
+  for (final external in externalHosts) {
+    if (host == external || host.endsWith('.$external')) return null;
+  }
+  return text;
+}
+
 enum DubStatus { none, dubbed, subbed }
 
 class Actor {

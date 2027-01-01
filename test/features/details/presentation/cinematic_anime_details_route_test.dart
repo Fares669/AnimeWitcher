@@ -321,6 +321,8 @@ void main() {
           'awState': 'مستمر',
           'awYear': '2027',
           'awType': 'مسلسل',
+          nativeAnimePosterSyncKey: cover,
+          nativeAnimeBannerSyncKey: '',
         },
         score: 8.3,
       );
@@ -345,8 +347,7 @@ void main() {
               logoRequests++;
               return (logoUrl: logo, bannerUrl: null);
             }),
-            animeCinematicImageProvider.overrideWith((_, _) => cover),
-          ],
+            ],
           child: MaterialApp(
             locale: const Locale('ar'),
             localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -378,6 +379,16 @@ void main() {
       expect(logoRequests, 1);
       controller.response.complete(const <Episode>[]);
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('cinematic-anime-image:$cover')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('cinematic-anime-image:$cover')),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is RawImage && widget.image != null,
+          ),
+        ),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey(logo)), findsOneWidget);
       expect(
         find.byKey(const ValueKey('cinematic-anime-logo')),

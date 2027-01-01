@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -18,9 +19,10 @@ bool _hasLogoIdentity(AnimeHeroArtworkRequest request) =>
     request.malId != null ||
     request.aniListId != null;
 
-/// Owns the logo work for a mounted cinematic slide. Keep the existing banner
-/// independent and the localized caption visible until a logo actually paints.
-class HomeHeroCinematicTitle extends ConsumerWidget {
+/// Owns the logo work for a mounted cinematic slide. Its reserved caption
+/// stays empty while lookup or decoding is pending, then reveals exactly one
+/// title presentation. The banner and navigation never wait for the logo.
+class HomeHeroCinematicTitle extends ConsumerStatefulWidget {
   const HomeHeroCinematicTitle({
     super.key,
     required this.item,
@@ -41,35 +43,103 @@ class HomeHeroCinematicTitle extends ConsumerWidget {
   final Widget fallback;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final request = animeHeroArtworkRequest(item);
+  ConsumerState<HomeHeroCinematicTitle> createState() =>
+      _HomeHeroCinematicTitleState();
+}
+
+const _captionTimeout = Duration(seconds: 15);
+
+class _HomeHeroCinematicTitleState
+    extends ConsumerState<HomeHeroCinematicTitle> {
+  late AnimeHeroArtworkRequest _request;
+  Timer? _lookupTimeout;
+  bool _lookupSettled = false;
+  String? _settledLogo;
+
+  @override
+  void initState() {
+    super.initState();
+    _request = animeHeroArtworkRequest(widget.item);
+  }
+
+  @override
+  void didUpdateWidget(covariant HomeHeroCinematicTitle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final request = animeHeroArtworkRequest(widget.item);
+    if (_request != request ||
+        oldWidget.item.url != widget.item.url ||
+        oldWidget.item.provider != widget.item.provider) {
+      _stopTimer();
+      _request = request;
+      _lookupSettled = false;
+      _settledLogo = null;
+    }
+  }
+
+  void _stopTimer() {
+    _lookupTimeout?.cancel();
+    _lookupTimeout = null;
+  }
+
+  @override
+  void dispose() {
+    _stopTimer();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     // The existing featured request carries the catalogue IDs alongside its
     // banner. Never do a separate title/detail request just for its logo.
-    final logo = _hasLogoIdentity(request)
-        ? ref.watch(animeHeroArtworkProvider(request)).asData?.value.logoUrl
-        : null;
-    final caption = KeyedSubtree(
-      key: const ValueKey('home-hero-clear-logo-fallback'),
-      child: fallback,
+    if (!_lookupSettled) {
+      final artwork = _hasLogoIdentity(_request)
+          ? ref.watch(animeHeroArtworkProvider(_request))
+          : null;
+      final logo = artwork?.hasValue == true ? artwork?.value?.logoUrl : null;
+      if (logo == null && artwork?.isLoading == true) {
+        final current = _request;
+        _lookupTimeout ??= Timer(_captionTimeout, () {
+          if (mounted && !_lookupSettled && _request == current) {
+            setState(() => _lookupSettled = true);
+          }
+        });
+      } else {
+        _stopTimer();
+        _lookupSettled = true;
+        _settledLogo = logo;
+      }
+    }
+    // A published title presentation stays put for this request. A catalogue
+    // refresh may supply a better answer on the next visit, not flash a new
+    // title over one that has already been shown.
+    final logo = _settledLogo;
+    final caption = _CaptionReveal(
+      key: ValueKey<String>('caption-text-${widget.title}'),
+      child: KeyedSubtree(
+        key: const ValueKey('home-hero-clear-logo-fallback'),
+        child: widget.fallback,
+      ),
     );
     return Semantics(
       container: true,
       header: true,
-      label: title,
+      label: widget.title,
       excludeSemantics: true,
       child: SizedBox(
         width: double.infinity,
-        height: height,
+        height: widget.height,
         child: Align(
-          alignment: alignment,
-          child: logo == null
+          alignment: widget.alignment,
+          child: !_lookupSettled
+              ? const SizedBox.shrink()
+              : logo == null
               ? caption
               : _LogoImage(
-                  key: ValueKey(logo),
+                  key: ValueKey((_request, logo)),
                   logo: logo,
-                  height: logoHeight,
-                  maxWidth: maxLogoWidth,
-                  alignment: alignment,
+                  height: widget.logoHeight,
+                  maxWidth: widget.maxLogoWidth,
+                  alignment: widget.alignment,
                   fallback: caption,
                 ),
         ),
@@ -78,7 +148,7 @@ class HomeHeroCinematicTitle extends ConsumerWidget {
   }
 }
 
-class _LogoImage extends StatelessWidget {
+class _LogoImage extends StatefulWidget {
   const _LogoImage({
     required super.key,
     required this.logo,
@@ -95,42 +165,111 @@ class _LogoImage extends StatelessWidget {
   final Widget fallback;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) {
-      final width = math.min(maxWidth, constraints.maxWidth);
-      return ArtworkDecode(
-        paintedWidth: width,
-        sizeHighQualityToDisplay: !kIsWeb,
-        builder: (_, decodeWidth) => Image(
-          image: ResizeImage.resizeIfNeeded(
-            decodeWidth,
-            null,
-            !kIsWeb &&
-                    defaultTargetPlatform != TargetPlatform.windows &&
-                    decodeWidth != null
-                ? QueuedPosterImageProvider.quietPosterDisk(logo)
-                : CachedNetworkImageProvider(
-                    logo,
-                    cacheManager: posterCacheManager,
-                  ),
-          ),
-          width: width,
-          height: height,
-          alignment: alignment,
-          fit: BoxFit.contain,
-          excludeFromSemantics: true,
-          frameBuilder: (_, child, frame, _) => frame == null
-              ? fallback
-              : Padding(
-                  key: const ValueKey('home-hero-clear-logo'),
-                  padding: const EdgeInsets.only(
-                    bottom: LayoutConstants.spacingXs,
-                  ),
-                  child: child,
+  State<_LogoImage> createState() => _LogoImageState();
+}
+
+class _LogoImageState extends State<_LogoImage> {
+  Timer? _decodeTimeout;
+  bool _decodeExpired = false;
+
+  void _waitForFrame() {
+    _decodeTimeout ??= Timer(_captionTimeout, () {
+      if (mounted) setState(() => _decodeExpired = true);
+    });
+  }
+
+  void _stopTimer() {
+    _decodeTimeout?.cancel();
+    _decodeTimeout = null;
+  }
+
+  @override
+  void dispose() {
+    _stopTimer();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _decodeExpired
+      ? widget.fallback
+      : LayoutBuilder(
+          builder: (context, constraints) {
+            final logo = widget.logo;
+            final width = math.min(widget.maxWidth, constraints.maxWidth);
+            return ArtworkDecode(
+              paintedWidth: width,
+              sizeHighQualityToDisplay: !kIsWeb,
+              builder: (_, decodeWidth) => Image(
+                image: ResizeImage.resizeIfNeeded(
+                  decodeWidth,
+                  null,
+                  !kIsWeb &&
+                          defaultTargetPlatform != TargetPlatform.windows &&
+                          decodeWidth != null
+                      ? QueuedPosterImageProvider.quietPosterDisk(logo)
+                      : CachedNetworkImageProvider(
+                          logo,
+                          cacheManager: posterCacheManager,
+                        ),
                 ),
-          errorBuilder: (_, _, _) => fallback,
-        ),
-      );
-    },
-  );
+                width: width,
+                height: widget.height,
+                alignment: widget.alignment,
+                fit: BoxFit.contain,
+                excludeFromSemantics: true,
+                frameBuilder: (_, child, frame, _) {
+                  if (_decodeExpired) return widget.fallback;
+                  if (frame == null) {
+                    _waitForFrame();
+                    return const SizedBox.shrink();
+                  }
+                  _stopTimer();
+                  return _CaptionReveal(
+                    key: ValueKey<String>('caption-logo-$logo'),
+                    child: Padding(
+                      key: const ValueKey('home-hero-clear-logo'),
+                      padding: const EdgeInsets.only(
+                        bottom: LayoutConstants.spacingXs,
+                      ),
+                      child: child,
+                    ),
+                  );
+                },
+                errorBuilder: (_, _, _) {
+                  _stopTimer();
+                  _decodeExpired = true;
+                  return widget.fallback;
+                },
+              ),
+            );
+          },
+        );
+}
+
+/// Fixed-position title reveal, without leaving any active ticker once shown.
+/// MediaQuery's reduced-motion/accessible-navigation preferences show the
+/// settled presentation immediately, without changing its measured slot.
+class _CaptionReveal extends StatelessWidget {
+  const _CaptionReveal({required super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        MediaQuery.accessibleNavigationOf(context)) {
+      return child;
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (_, opacity, child) => Opacity(
+        key: const ValueKey('home-hero-caption-reveal'),
+        opacity: opacity,
+        child: child,
+      ),
+    );
+  }
 }

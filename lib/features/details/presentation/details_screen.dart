@@ -1079,10 +1079,9 @@ class _DetailsScreenState extends ConsumerState<DetailsScreen>
     );
 
     if (cinematic) {
-      final cinematicEpisodes = _episodesExpanded &&
-              detailsAsync.isLoading &&
-              episodesAsync.hasValue &&
-              episodesAsync.value?.isEmpty == true
+      final catalogDeferred = _episodesVisible &&
+          ref.watch(provider.select((state) => state.episodeCatalogDeferred));
+      final cinematicEpisodes = catalogDeferred
           ? const AsyncLoading<List<Episode>>()
           : episodesAsync;
       return _buildSelectionScaffold(

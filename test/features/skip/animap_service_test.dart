@@ -327,6 +327,67 @@ void main() {
     expect(reopened.adapter.requests, isEmpty);
   });
 
+  test('show logos reuse exact shared seasonal IMDb and corroborated television identities without weakening strict resolution', () async {
+    final rows = <Map<String, Object?>>[
+      {'mal_id': 16498, 'anilist_id': [16498], 'imdb_id': ['tt2560140', 'tt6811662'],
+        'tmdb_id': [{'id': 1429, 'type': 'tv'}], 'tvdb_id': [267440]},
+      {'mal_id': 25777, 'anilist_id': [20958], 'imdb_id': ['tt2560140'],
+        'tmdb_id': [{'id': 1429, 'type': 'tv'}], 'tvdb_id': [267440]},
+      {'mal_id': 35760, 'anilist_id': [99147], 'imdb_id': ['tt2560140'],
+        'tmdb_id': [{'id': 1429, 'type': 'tv'}], 'tvdb_id': [267440]},
+      {'mal_id': 40028, 'anilist_id': [110277],
+        'tmdb_id': [{'id': 1429, 'type': 'tv'}]},
+      {'mal_id': 50000, 'anilist_id': [150000], 'tvdb_id': [267440]},
+      {'mal_id': 50001, 'anilist_id': [], 'imdb_id': ['tt1234567']},
+      {'mal_id': 50002, 'anilist_id': [150002]},
+      {'mal_id': 50003, 'anilist_id': [150003], 'imdb_id': ['tt0000123'],
+        'tmdb_id': [{'id': 1430, 'type': 'tv'}], 'tvdb_id': [267441]},
+      {'mal_id': 50004, 'anilist_id': [150004], 'imdb_id': ['tt0000456'],
+        'tmdb_id': [{'id': 1430, 'type': 'tv'}], 'tvdb_id': [267441]},
+      {'mal_id': 50005, 'anilist_id': [150005],
+        'tmdb_id': [{'id': 1430, 'type': 'tv'}], 'tvdb_id': [267441]},
+      {'mal_id': 50006, 'anilist_id': [150006], 'imdb_id': ['tt0000789'],
+        'tmdb_id': [{'id': 1431, 'type': 'tv'}], 'tvdb_id': [267442]},
+      {'mal_id': 50007, 'anilist_id': [150007],
+        'tmdb_id': [{'id': 1431, 'type': 'movie'}], 'tvdb_id': [267442]},
+      {'mal_id': 50008, 'anilist_id': [150008], 'tvdb_id': [267442]},
+      {'mal_id': 50009, 'anilist_id': [150009],
+        'imdb_id': ['tt0000111', 'tt0000222']},
+    ];
+    final run = _Run(await _directory(), (_) => _wire(jsonEncode(rows)));
+    await run.service.refreshOnLaunch();
+    final service = run.service;
+    // Real Attack on Titan mapping pattern.
+    expect(await service.resolveImdbId(malId: 25777), isNull);
+    expect(await service.resolveLogoImdbId(malId: 25777, aniListId: 20958), 'tt2560140');
+    expect(await service.resolveLogoImdbId(aniListId: 99147), 'tt2560140');
+    expect(await service.resolveLogoImdbId(malId: 16498), 'tt2560140');
+    expect(await service.resolveLogoImdbId(malId: 40028), 'tt2560140');
+    expect(await service.resolveLogoImdbId(malId: 50000), 'tt2560140');
+    expect(await service.resolveLogoImdbId(malId: 50000, allowSeriesFallback: false), isNull);
+    expect(await service.resolveLogoImdbId(malId: 25777, aniListId: 99147), isNull);
+    // Exact MAL and absent AniList alias differ from a known contradiction.
+    expect(await service.resolveLogoImdbId(malId: 50001, aniListId: 999999), 'tt1234567');
+    expect(await service.resolveLogoImdbId(malId: 50001, aniListId: 20958), isNull);
+    expect(await service.resolveLogoImdbId(malId: 25777, aniListId: 999999), isNull);
+    // Missing row alias can use a reconciled explicit native declaration.
+    expect(await service.resolveLogoImdbId(malId: 50002, declared: 'tt2560140'), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50002, declared: 'tt2560140', verifiedNativeImdb: true), 'tt2560140');
+    // Known contradicting local aliases cannot be overridden.
+    expect(await service.resolveLogoImdbId(malId: 25777, declared: 'tt6811662', verifiedNativeImdb: true), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50009), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50009, declared: 'tt0000222'), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50009, declared: 'tt0000222', verifiedNativeImdb: true), 'tt0000222');
+    expect(await service.resolveLogoImdbId(malId: 50009, declared: 'tt0000333', verifiedNativeImdb: true), isNull);
+    // Conflicting mapped siblings and TV/movie TVDB collisions must not guess.
+    expect(await service.resolveLogoImdbId(malId: 50005), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50007), isNull);
+    expect(await service.resolveLogoImdbId(malId: 50008), isNull);
+    final reopened = _Run(run.dir, (_) => throw StateError('offline lookup'));
+    expect(await reopened.service.resolveLogoImdbId(malId: 40028), 'tt2560140');
+    expect(reopened.adapter.requests, isEmpty);
+  });
+
   test('v1 snapshot still resolves skip IDs, migrates without ETag, and then resumes 304', () async {
     final dir = await _directory();
     // The precise original v1 header, row layout, checksum, and validator.

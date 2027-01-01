@@ -27,7 +27,7 @@ typedef AnimeOverviewGenreTap = void Function(
   String genre,
 );
 
-/// A full-height modal like Search's filter panel, but entering from above.
+/// A full-height modal that enters from below and dismisses downward.
 /// Keep the underlying detail and its CardFlight mounted, including scroll
 /// position, playback target, and the shared details provider.
 Future<void> showAnimeOverviewSheet({
@@ -66,7 +66,7 @@ Future<void> showAnimeOverviewSheet({
         ? child
         : SlideTransition(
             position: Tween<Offset>(
-              begin: const Offset(0, -1),
+              begin: const Offset(0, 1),
               end: Offset.zero,
             ).chain(CurveTween(curve: Curves.easeOutCubic)).animate(animation),
             child: child,

@@ -1,12 +1,7 @@
-import 'dart:async';
-
-import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../account/animewitcher_comment_models.dart';
 import '../domain/entity/multimedia_item.dart';
-import '../network/dio_client_provider.dart';
-import '../network/stale_connection_retry.dart';
 import 'animap_service.dart';
 
 /// Keep the backdrop distinct from the title art. In particular, a poster
@@ -20,6 +15,8 @@ typedef AnimeHeroArtworkRequest = ({
   int? malId,
   String? logoUrl,
   String? imdbId,
+  bool verifiedNativeImdb,
+  bool allowSeriesFallback,
   String? bannerUrl,
   bool includeBanner,
 });
@@ -29,16 +26,20 @@ AnimeHeroArtworkRequest animeHeroArtworkRequest(
   bool includeBanner = false,
 }) {
   final ids = _heroItemIds(item);
-  final banner = includeBanner ? _heroUrl(item.bannerUrl) : null;
-  final posterAsBanner =
-      banner == item.posterUrl.trim() || banner == item.fullPosterUrl?.trim();
+  final direct = _explicitHeroImdb(item);
+  final backs = includeBanner
+      ? animeCinematicNativeArtworkCandidates(item, portrait: false)
+      : const <({String url, bool isPoster})>[];
   return (
     aniListId: ids.aniListId,
     malId: ids.malId,
     // Old item.logoUrl may have come from AniZip; never treat it as Cinemeta.
     logoUrl: null,
-    imdbId: _explicitHeroImdb(item),
-    bannerUrl: posterAsBanner ? null : banner,
+    imdbId: direct,
+    verifiedNativeImdb: direct != null &&
+        item.syncData?[nativeAnimeImdbSyncKey] == direct,
+    allowSeriesFallback: item.contentType != MultimediaContentType.movie,
+    bannerUrl: backs.isEmpty ? null : backs.first.url,
     includeBanner: includeBanner,
   );
 }
@@ -172,19 +173,6 @@ int? _heroSyncId(Map<String, String>? sync, List<String> aliases) {
   return result;
 }
 
-String? _heroUrl(Object? raw) {
-  if (raw is! String) return null;
-  final text = raw.trim();
-  final uri = Uri.tryParse(text);
-  if (uri == null ||
-      (uri.scheme != 'https' && uri.scheme != 'http') ||
-      uri.host.isEmpty ||
-      uri.userInfo.isNotEmpty) {
-    return null;
-  }
-  return text;
-}
-
 AnimeHeroArtwork _localHeroArtwork(AnimeHeroArtworkRequest request) => (
   logoUrl: null,
   bannerUrl: request.includeBanner ? request.bannerUrl : null,
@@ -200,7 +188,6 @@ bool _needsHeroLookup(AnimeHeroArtworkRequest request) =>
 final animeHeroArtworkProvider = FutureProvider.autoDispose
     .family<AnimeHeroArtwork, AnimeHeroArtworkRequest>((ref, request) {
       if (!_needsHeroLookup(request)) return _localHeroArtwork(request);
-      final resolver = ref.watch(_animeHeroArtworkResolverProvider);
       final maps = ref.watch(aniMapServiceProvider);
       // The first ready frame starts AniMap's existing cold-launch refresh
       // separately. An active hero must retry local resolution when a v1 or
@@ -211,56 +198,25 @@ final animeHeroArtworkProvider = FutureProvider.autoDispose
           if (ref.mounted) ref.invalidateSelf();
         }),
       );
-      if (request.includeBanner && request.bannerUrl == null) {
-        final dio = ref.watch(dioClientProvider);
-        return resolver.resolve(maps, request, dio);
-      }
-      return resolver.resolve(maps, request, null);
+      return _resolveLogoArtwork(maps, request);
     });
 
-/// A separate orientation-aware artwork request leaves the logo lookup and
-/// its Home carousel consumers unchanged. A banner is never used in portrait.
-typedef AnimeCinematicImageRequest = ({
-  int? aniListId,
-  int? malId,
-  bool portrait,
-  String? nativeBannerUrl,
-});
+// Cinematic backdrops use only artwork already supplied by the native
+// catalogue. A known missing marker must never fall back to external art.
+bool _nativeProvider(MultimediaItem item) => const {
+  animeWitcherNativeProviderId, 'animewitcher', 'anime witcher',
+}.contains(item.provider?.trim().toLowerCase());
 
-AnimeCinematicImageRequest animeCinematicImageRequest(
-  MultimediaItem item, {
-  required bool portrait,
-  bool skipNativeBanner = false,
-}) {
-  final request = animeHeroArtworkRequest(item, includeBanner: !portrait);
-  final native = const {
-    animeWitcherNativeProviderId,
-    'animewitcher',
-    'anime witcher',
-  }.contains(item.provider?.trim().toLowerCase());
-  return (
-    aniListId: request.aniListId,
-    malId: request.malId,
-    portrait: portrait,
-    nativeBannerUrl:
-        !portrait &&
-            !skipNativeBanner &&
-            native &&
-            _heroAnimeNamespace(item.contentType)
-        ? _nativeCinematicBanner(item, request.bannerUrl)
-        : null,
-  );
-}
+final _storyblokStoredSize = RegExp(r'^([0-9]+)x([0-9]+)$');
 
-final _storyblokStoredSize = RegExp(r'^(\d+)x(\d+)$');
-
-String? _nativeCinematicBanner(MultimediaItem item, String? legacyBanner) {
-  final declared = item.syncData?[nativeAnimeBannerSyncKey];
-  // Resolved native details explicitly distinguish a real cover from a
-  // fallback. For older saved cards, only accept the non-poster banner
-  // candidate; its stored Storyblok dimensions can further rule out posters.
-  final banner = declared == null ? legacyBanner : _heroUrl(declared);
+String? _nativeCinematicBanner(MultimediaItem item) {
+  final marker = item.syncData?[nativeAnimeBannerSyncKey];
+  if (marker == null && !_nativeProvider(item)) return null;
+  final banner = nativeAnimeArtworkUrl(marker ?? item.bannerUrl);
   if (banner == null) return null;
+  // Older DTOs used a portrait as the banner when no true cover existed.
+  if (marker == null && (banner == item.posterUrl.trim() ||
+      banner == item.fullPosterUrl?.trim())) return null;
   final uri = Uri.tryParse(banner);
   if (uri?.host == 'a.storyblok.com') {
     final parts = uri!.pathSegments;
@@ -274,203 +230,90 @@ String? _nativeCinematicBanner(MultimediaItem item, String? legacyBanner) {
   return banner;
 }
 
-/// Exact AniList cover in portrait. In landscape, prefer the existing native
-/// banner and use the exact AniList banner for missing/unloadable artwork.
-/// Null means the caller should keep its original poster, not reuse the
-/// other orientation's image. AniList does not expose a textless-cover flag.
-final animeCinematicImageProvider = FutureProvider.autoDispose
-    .family<String?, AnimeCinematicImageRequest>((ref, request) {
-      if (!request.portrait && request.nativeBannerUrl != null) {
-        return request.nativeBannerUrl;
-      }
-      if (request.aniListId == null && request.malId == null) return null;
-      return ref
-          .watch(_animeHeroArtworkResolverProvider)
-          .cinematicImage(ref.watch(dioClientProvider), request);
-    });
+String? _nativeCinematicPoster(MultimediaItem item) {
+  final marker = item.syncData?[nativeAnimePosterSyncKey];
+  if (marker != null) return nativeAnimeArtworkUrl(marker);
+  if (!_nativeProvider(item)) return null;
+  // The legacy native DTO could embed AniList in either field. Reject
+  // enrichment hosts while retaining native-selected cached posters.
+  return nativeAnimeArtworkUrl(item.fullPosterUrl) ??
+      nativeAnimeArtworkUrl(item.posterUrl);
+}
 
-// The artwork cache retains no screen, episode metadata, or unbounded response.
-final _animeHeroArtworkResolverProvider = Provider<_AnimeHeroArtworkResolver>(
-  (ref) => _AnimeHeroArtworkResolver(),
-);
+/// Ordered native artwork choices. On image decode failure the widget can
+/// try the other orientation; it must not start an external image lookup.
+List<({String url, bool isPoster})> animeCinematicNativeArtworkCandidates(
+  MultimediaItem item, {
+  required bool portrait,
+}) {
+  if (!_heroAnimeNamespace(item.contentType)) return const [];
+  final poster = _nativeCinematicPoster(item);
+  final banner = _nativeCinematicBanner(item);
+  final choices = <({String url, bool isPoster})>[
+    if (portrait) ...[
+      if (poster != null) (url: poster, isPoster: true),
+      if (banner != null && banner != poster) (url: banner, isPoster: false),
+    ] else ...[
+      if (banner != null) (url: banner, isPoster: false),
+      if (poster != null && poster != banner) (url: poster, isPoster: true),
+    ],
+  ];
+  return choices;
+}
+
+/// Legacy family API retained as a native-only read for callers/tests.
+/// It never invokes an external metadata or image service.
+typedef AnimeCinematicImageRequest = ({
+  int? aniListId,
+  int? malId,
+  bool portrait,
+  String? nativeBannerUrl,
+  String? nativePosterUrl,
+});
+
+AnimeCinematicImageRequest animeCinematicImageRequest(
+  MultimediaItem item, {
+  required bool portrait,
+  bool skipNativeBanner = false,
+}) {
+  final ids = _heroItemIds(item);
+  return (
+    aniListId: ids.aniListId,
+    malId: ids.malId,
+    portrait: portrait,
+    nativeBannerUrl: skipNativeBanner ? null : _nativeCinematicBanner(item),
+    nativePosterUrl: _nativeCinematicPoster(item),
+  );
+}
+
+final animeCinematicImageProvider = FutureProvider.autoDispose
+    .family<String?, AnimeCinematicImageRequest>((ref, request) =>
+        request.portrait
+            ? request.nativePosterUrl ?? request.nativeBannerUrl
+            : request.nativeBannerUrl ?? request.nativePosterUrl,
+    );
 
 typedef _HeroWorkIds = ({int? aniListId, int? malId});
-typedef _HeroSource<T> = ({T? value, bool answered});
 
-/// Keeps recent positive and negative image URL answers bounded. A timeout, rate limit
-/// or outage is not evidence that the title has no logo or backdrop.
-final class _HeroSourceCache<K, V> {
-  _HeroSourceCache({required this.hasArt});
-
-  final bool Function(V) hasArt;
-  static const _max = 160;
-  static const _hitLife = Duration(hours: 12);
-  static const _missLife = Duration(minutes: 20);
-  final _answers = <K, ({V? value, DateTime expires})>{};
-  final _inFlight = <K, Future<_HeroSource<V>>>{};
-
-  Future<_HeroSource<V>> read(K key, Future<_HeroSource<V>> Function() fetch) {
-    final cached = _answers.remove(key);
-    if (cached != null && cached.expires.isAfter(DateTime.now())) {
-      _answers[key] = cached;
-      return Future.value((value: cached.value, answered: true));
-    }
-    return _inFlight.putIfAbsent(key, () {
-      return fetch()
-          .then((answer) {
-            if (answer.answered) {
-              final value = answer.value;
-              final hit = value != null && hasArt(value);
-              _answers[key] = (
-                value: value,
-                expires: DateTime.now().add(hit ? _hitLife : _missLife),
-              );
-              while (_answers.length > _max) {
-                _answers.remove(_answers.keys.first);
-              }
-            }
-            return answer;
-          })
-          .whenComplete(() {
-            _inFlight.remove(key);
-          });
-    });
-  }
-}
-
-typedef _AniListHeroImages = ({String? poster, String? banner});
-
-final class _AnimeHeroArtworkResolver {
-  static const _timeout = Duration(seconds: 6);
-  final _aniList = _HeroSourceCache<_HeroWorkIds, _AniListHeroImages>(
-    hasArt: (images) => images.poster != null || images.banner != null,
+Future<AnimeHeroArtwork> _resolveLogoArtwork(
+  AniMapService maps,
+  AnimeHeroArtworkRequest request,
+) async {
+  final id = await maps.resolveLogoImdbId(
+    malId: request.malId,
+    aniListId: request.aniListId,
+    declared: request.imdbId,
+    verifiedNativeImdb: request.verifiedNativeImdb,
+    allowSeriesFallback: request.allowSeriesFallback,
+    waitForPendingRefresh: true,
   );
-
-  Future<String?> cinematicImage(
-    Dio dio,
-    AnimeCinematicImageRequest request,
-  ) async {
-    final ids = (aniListId: request.aniListId, malId: request.malId);
-    final images = await _aniListImages(dio, ids);
-    return request.portrait ? images?.poster : images?.banner;
-  }
-
-  Future<_AniListHeroImages?> _aniListImages(Dio dio, _HeroWorkIds ids) async =>
-      (await _aniList.read(ids, () => _imagesFromAniList(dio, ids))).value;
-
-  Future<AnimeHeroArtwork> resolve(
-    AniMapService maps,
-    AnimeHeroArtworkRequest request,
-    Dio? dio,
-  ) async {
-    // Independent futures so the native/AniList artwork need not wait for
-    // the local ID file. Do not fetch Cinemeta's full episode metadata.
-    final logo = _cinemetaLogo(maps, request);
-    final needsBanner = request.includeBanner && request.bannerUrl == null;
-    final ids = (aniListId: request.aniListId, malId: request.malId);
-    final aniListBanner =
-        needsBanner &&
-            dio != null &&
-            (ids.aniListId != null || ids.malId != null)
-        ? (await _aniListImages(dio, ids))?.banner
-        : null;
-    return (
-      logoUrl: await logo,
-      bannerUrl: request.includeBanner
-          ? request.bannerUrl ?? aniListBanner
-          : null,
-    );
-  }
-
-  Future<String?> _cinemetaLogo(
-    AniMapService maps,
-    AnimeHeroArtworkRequest request,
-  ) async {
-    final id = await maps.resolveImdbId(
-      malId: request.malId,
-      aniListId: request.aniListId,
-      declared: request.imdbId,
-    );
-    if (id == null) return null;
-    // Cinemeta's published Meta Object has a single logo URL, not a
-    // language-tagged candidate set. Its official metadata image service
-    // returns one provider-chosen logo per IMDb title. The user accepted
-    // that behaviour. Don't pretend query parameters select languages and
-    // don't request image bytes until an active logo widget displays it.
-    return 'https://images.metahub.space/logo/medium/$id/img';
-  }
-
-  Future<_HeroSource<_AniListHeroImages>> _imagesFromAniList(
-    Dio dio,
-    _HeroWorkIds ids,
-  ) async {
-    const failed = (value: null, answered: false);
-    const missing = (value: null, answered: true);
-    const document = r'''
-query AnimeHeroImages($id: Int, $malId: Int) {
-  Media(id: $id, idMal: $malId, type: ANIME) {
-    id idMal type bannerImage
-    coverImage { extraLarge large medium }
-  }
-}
-''';
-    final cancel = CancelToken();
-    try {
-      final response = await dio
-          .post<Map<String, dynamic>>(
-            'https://graphql.anilist.co',
-            data: <String, dynamic>{
-              'query': document,
-              'variables': <String, int>{
-                'id': ?ids.aniListId,
-                'malId': ?ids.malId,
-              },
-            },
-            options: Options(
-              contentType: Headers.jsonContentType,
-              followRedirects: false,
-              receiveTimeout: _timeout,
-              extra: const {kStaleConnectionRetriedExtra: true},
-            ),
-            cancelToken: cancel,
-          )
-          .timeout(_timeout);
-      if (response.statusCode == 404) return missing;
-      if (response.statusCode case final int status
-          when status < 200 || status >= 300) {
-        return failed;
-      }
-      final errors = response.data?['errors'];
-      if (errors != null && (errors is! List || errors.isNotEmpty)) {
-        return failed;
-      }
-      final data = response.data?['data'];
-      if (data is! Map || !data.containsKey('Media')) return failed;
-      final media = data['Media'];
-      if (media is! Map ||
-          media['type'] != 'ANIME' ||
-          _heroId(media['id']) == null ||
-          (ids.aniListId != null && _heroId(media['id']) != ids.aniListId) ||
-          (ids.malId != null && _heroId(media['idMal']) != ids.malId)) {
-        return missing;
-      }
-      final cover = media['coverImage'];
-      String? poster;
-      if (cover is Map) {
-        for (final size in const ['extraLarge', 'large', 'medium']) {
-          poster = _heroUrl(cover[size]);
-          if (poster != null) break;
-        }
-      }
-      return (
-        value: (poster: poster, banner: _heroUrl(media['bannerImage'])),
-        answered: true,
-      );
-    } on DioException catch (error) {
-      return error.response?.statusCode == 404 ? missing : failed;
-    } on TimeoutException {
-      cancel.cancel();
-      return failed;
-    }
-  }
+  // Cinemeta exposes only one provider-chosen logo per IMDb title. The
+  // widget decodes it and handles missing/failed assets; no metadata fetch.
+  final logo = id == null
+      ? null
+      : 'https://images.metahub.space/logo/medium/$id/img';
+  return (
+    logoUrl: logo,
+    bannerUrl: request.includeBanner ? request.bannerUrl : null,
+  );
 }

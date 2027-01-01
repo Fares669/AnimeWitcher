@@ -21,6 +21,7 @@ import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
 import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_cinematic_title.dart';
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
@@ -33,6 +34,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
@@ -43,11 +45,16 @@ const _title = 'حارس الشفق';
 const _genre = 'فانتازيا';
 const _imdbId = 'tt48276204';
 const _cover = 'https://hero-cinematic.fixture.invalid/cover.png';
+const _nativePoster =
+    'https://hero-cinematic.fixture.invalid/native-poster.png';
+const _outsidePoster =
+    'https://s4.anilist.co/file/anilistcdn/media/anime/banner/test-fixture.jpg';
 const _logo = 'https://hero-cinematic.fixture.invalid/clearlogo.png';
 const _oldLogo = 'https://hero-cinematic.fixture.invalid/old-anizip.png';
 const _accent = Color(0xff9eeffc);
 const _frameKey = ValueKey('home-cinematic-frame');
 final _logoFinder = find.byKey(const ValueKey('home-hero-clear-logo'));
+final _revealFinder = find.byKey(const ValueKey('home-hero-caption-reveal'));
 final _fallbackFinder = find.byKey(
   const ValueKey('home-hero-clear-logo-fallback'),
 );
@@ -59,6 +66,26 @@ final class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
   @override
   Future<String?> getApplicationSupportPath() async => root;
+}
+
+// A fallback already warmed by the ordinary Home route must not override
+// the optional native-only backdrop, even if the global setting stays on.
+final class _CachedOutsideArtwork extends Fake
+    implements ArtworkFallbackService {
+  int cachedReads = 0;
+  int networkReads = 0;
+
+  @override
+  String? cachedAnimeResolution(int malId, {required bool preferBanner}) {
+    cachedReads++;
+    return _outsidePoster;
+  }
+
+  @override
+  Future<String?> bannerFor(int malId) async {
+    networkReads++;
+    return _outsidePoster;
+  }
 }
 
 final class _Storage extends MemoryStorageService {
@@ -129,7 +156,13 @@ void _prepare(WidgetTester tester) {
   });
 }
 
-Widget _app(Widget child) => MaterialApp(
+Widget _app(Widget child, {bool reducedMotion = false}) => MaterialApp(
+  builder: reducedMotion
+      ? (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child!,
+        )
+      : null,
   locale: const Locale('ar'),
   localizationsDelegates: AppLocalizations.localizationsDelegates,
   supportedLocales: AppLocalizations.supportedLocales,
@@ -433,7 +466,7 @@ void main() {
           62978,
         );
         expect(tester.widget<FallbackPosterImage>(poster).imageUrl, _cover);
-        final bannerState = tester.state<State<FallbackPosterImage>>(poster);
+        expect(tester.widget<FallbackPosterImage>(poster).malId, 62978);
         expect(find.text(_title), findsOneWidget);
         expect(find.text(_genre), findsOneWidget);
         expect(homeRequests, 1);
@@ -447,9 +480,18 @@ void main() {
         await settings.setCinematicAnimeDetails(true);
         await tester.pump();
         await tester.pump();
-        expect(find.text(_title), findsOneWidget);
+        expect(find.text(_title), findsNothing); // Metadata is still pending.
         expect(find.text(_genre), findsNothing);
-        expect(_fallbackFinder, findsOneWidget);
+        expect(poster, findsNothing);
+        final nativeBanner = find.descendant(
+          of: carousel,
+          matching: find.byKey(const ValueKey('hero-native-artwork:$_cover')),
+        );
+        expect(nativeBanner, findsOneWidget);
+        final nativeBannerElement = tester.element(nativeBanner);
+        expect(_fallbackFinder, findsNothing);
+        expect(_logoFinder, findsNothing);
+        expect(_revealFinder, findsNothing);
         expect(requests.single.imdbId, isNull);
         expect(requests.single.malId, 62978);
         expect(requests.single.aniListId, 202503);
@@ -459,9 +501,11 @@ void main() {
           heldSeed.isCompleted,
           isFalse,
         ); // Actual logo can start even with a held normal details warmup.
-        final fallbackBottom = tester.getRect(_fallbackFinder).bottom;
+        final captionBottom = tester
+            .getRect(find.byType(HomeHeroCinematicTitle))
+            .bottom;
         expect(
-          fallbackBottom,
+          captionBottom,
           closeTo(tester.getRect(carousel).bottom - 30, .5),
         );
 
@@ -471,7 +515,9 @@ void main() {
         heldLogo.complete(const (logoUrl: _logo, bannerUrl: null));
         await tester.pump();
         await tester.pump();
-        expect(_fallbackFinder, findsOneWidget);
+        expect(_fallbackFinder, findsNothing);
+        expect(find.text(_title), findsNothing);
+        expect(_revealFinder, findsNothing);
         expect(_logoFinder, findsNothing); // A URL is not yet a painted image.
         final pending = await _frame(
           tester,
@@ -483,6 +529,13 @@ void main() {
         await tester.pump();
         expect(_logoFinder, findsOneWidget);
         expect(find.text(_title), findsNothing);
+        expect(tester.widget<Opacity>(_revealFinder).opacity, lessThan(1.0));
+        await tester.pump(const Duration(milliseconds: 80));
+        final opacity = tester.widget<Opacity>(_revealFinder).opacity;
+        expect(opacity, greaterThan(0.0));
+        expect(opacity, lessThan(1.0));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.widget<Opacity>(_revealFinder).opacity, 1.0);
         expect(find.bySemanticsLabel(_title), findsOneWidget);
         final raw = find.descendant(
           of: _logoFinder,
@@ -509,16 +562,14 @@ void main() {
           0x9eeffcff,
         ); // Real logo accent in the frame.
         expect(_pixel(pending, point), isNot(_pixel(ready, point)));
-        expect(
-          tester.state<State<FallbackPosterImage>>(poster),
-          same(bannerState),
-        );
+        expect(tester.element(nativeBanner), same(nativeBannerElement));
 
         await settings.setCinematicAnimeDetails(false);
         await tester.pump();
         expect(_logoFinder, findsNothing);
         expect(find.text(_title), findsOneWidget);
         expect(find.text(_genre), findsOneWidget);
+        expect(tester.widget<FallbackPosterImage>(poster).malId, 62978);
         expect(homeRequests, 1);
         expect(requests, hasLength(1));
         expect(batches, hasLength(1));
@@ -542,6 +593,109 @@ void main() {
       }
     },
   );
+
+  for (final malBlocked in [false, true]) {
+    testWidgets(
+      'cinematic Home discards cached outside art and falls back to native artwork only (MAL blocked=$malBlocked)',
+      (tester) async {
+        _prepare(tester);
+        artworkFallbackEnabled.value = true;
+        final wasMalBlocked = malArtworkUnreachable.value;
+        malArtworkUnreachable.value = malBlocked;
+        addTearDown(() => malArtworkUnreachable.value = wasMalBlocked);
+        final nativeBanner = malBlocked
+            ? 'https://cdn.myanimelist.net/images/anime/fixture.png'
+            : _cover;
+        final brokenCover = Completer<ImageInfo>();
+        if (!malBlocked) await _seed(nativeBanner, 390, brokenCover.future);
+        await _seed(_outsidePoster, 390, Future.value(_backdropFrame()));
+        await _seed(_nativePoster, 390, Future.value(_backdropFrame()));
+        final mode = ValueNotifier<bool>(false);
+        final cached = _CachedOutsideArtwork();
+        final item = MultimediaItem(
+          title: _title,
+          url: 'https://animewitcher.com/watch/native-art-fixture',
+          provider: 'com.fares669.animewitcher.native',
+          posterUrl: _outsidePoster,
+          fullPosterUrl: _nativePoster,
+          bannerUrl: nativeBanner,
+          contentType: MultimediaContentType.anime,
+          syncData: const {'malId': '62978'},
+        );
+        Finder artwork(String url) => find.byWidgetPredicate((widget) {
+          if (widget is! OctoImage) return false;
+          final provider = widget.image;
+          final source = provider is ResizeImage
+              ? provider.imageProvider
+              : provider;
+          return source is CachedNetworkImageProvider && source.url == url;
+        });
+        try {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                deviceProfileProvider.overrideWith(
+                  (_) async => const DeviceProfile(),
+                ),
+                artworkFallbackServiceProvider.overrideWith((_) => cached),
+                animeHeroArtworkProvider.overrideWith(
+                  (_, _) => const (logoUrl: null, bannerUrl: null),
+                ),
+              ],
+              child: _app(
+                Scaffold(
+                  body: ValueListenableBuilder<bool>(
+                    valueListenable: mode,
+                    builder: (_, enabled, _) => HomeHeroCarousel(
+                      movies: [item],
+                      cinematicAnimeDetails: enabled,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          // Non-cinematic Home keeps its previous warmed fallback path.
+          expect(artwork(_outsidePoster), findsOneWidget);
+          expect(cached.cachedReads, greaterThan(0));
+          final before = cached.cachedReads;
+          mode.value = true;
+          await tester.pump();
+          await tester.pump();
+          expect(artwork(_outsidePoster), findsNothing);
+          expect(find.byType(FallbackPosterImage), findsNothing);
+          if (malBlocked) {
+            expect(artwork(nativeBanner), findsNothing);
+          } else {
+            expect(artwork(nativeBanner), findsOneWidget);
+            brokenCover.completeError(StateError('Native banner cannot decode'));
+          }
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 150));
+          expect(artwork(_outsidePoster), findsNothing);
+          expect(artwork(_nativePoster), findsOneWidget);
+          final fallback = find.descendant(
+            of: artwork(_nativePoster),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is RawImage && widget.image != null,
+            ),
+          );
+          expect(fallback, findsOneWidget);
+          expect(cached.cachedReads, before);
+          expect(cached.networkReads, 0);
+          expect(tester.takeException(), isNull);
+        } finally {
+          if (!brokenCover.isCompleted) {
+            brokenCover.complete(_backdropFrame());
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          mode.dispose();
+        }
+      },
+    );
+  }
 
   testWidgets(
     'invalid image leaves the title and never uses the old AniZip logo',
@@ -579,11 +733,16 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(_fallbackFinder, findsOneWidget);
+      expect(_fallbackFinder, findsNothing);
+      expect(find.text(_title), findsNothing);
       image.completeError(StateError('Corrupt Cinemeta logo fixture'));
       await tester.pump();
       await tester.pump();
       expect(_logoFinder, findsNothing);
+      expect(find.text(_title), findsOneWidget);
+      expect(tester.widget<Opacity>(_revealFinder).opacity, lessThan(1.0));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.widget<Opacity>(_revealFinder).opacity, 1.0);
       expect(find.text(_title), findsOneWidget);
       expect(
         find.byWidgetPredicate((widget) {
@@ -600,6 +759,201 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
+
+  for (final reducedMotion in [false, true]) {
+    testWidgets(
+      'missing logo reveals title only after a definitive result (reduced=$reducedMotion)',
+      (tester) async {
+        _prepare(tester);
+        final held = Completer<AnimeHeroArtwork>();
+        final item = MultimediaItem(
+          title: _title,
+          url: 'https://hero-cinematic.fixture.invalid/title/not-found',
+          posterUrl: '',
+          imdbId: _imdbId,
+          contentType: MultimediaContentType.anime,
+        );
+        try {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                deviceProfileProvider.overrideWith(
+                  (_) async => const DeviceProfile(),
+                ),
+                animeHeroArtworkProvider.overrideWith((_, _) => held.future),
+              ],
+              child: _app(
+                Scaffold(
+                  body: HomeHeroCarousel(
+                    movies: [item],
+                    cinematicAnimeDetails: true,
+                  ),
+                ),
+                reducedMotion: reducedMotion,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(find.text(_title), findsNothing);
+          expect(_fallbackFinder, findsNothing);
+          expect(_revealFinder, findsNothing);
+
+          held.complete(const (logoUrl: null, bannerUrl: null));
+          await tester.pump();
+          await tester.pump();
+          expect(_logoFinder, findsNothing);
+          expect(find.text(_title), findsOneWidget);
+          if (reducedMotion) {
+            expect(_revealFinder, findsNothing);
+          } else {
+            expect(
+              tester.widget<Opacity>(_revealFinder).opacity,
+              lessThan(1.0),
+            );
+            await tester.pump(const Duration(milliseconds: 400));
+            expect(tester.widget<Opacity>(_revealFinder).opacity, 1.0);
+          }
+          expect(find.text(_title), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        } finally {
+          if (!held.isCompleted) {
+            held.complete(const (logoUrl: null, bannerUrl: null));
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        }
+      },
+    );
+  }
+
+  for (final waitForImage in [false, true]) {
+    testWidgets(
+      'caption timeout is terminal for the current request (image=$waitForImage)',
+      (tester) async {
+        _prepare(tester);
+        final heldLookup = Completer<AnimeHeroArtwork>();
+        final heldImage = Completer<ImageInfo>();
+        await _seed(_logo, 300, heldImage.future);
+        final item = MultimediaItem(
+          title: _title,
+          url: 'https://hero-cinematic.fixture.invalid/title/timeout',
+          imdbId: _imdbId,
+          posterUrl: '',
+          contentType: MultimediaContentType.anime,
+        );
+        try {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                deviceProfileProvider.overrideWith(
+                  (_) async => const DeviceProfile(),
+                ),
+                animeHeroArtworkProvider.overrideWith(
+                  (_, _) => waitForImage
+                      ? const (logoUrl: _logo, bannerUrl: null)
+                      : heldLookup.future,
+                ),
+              ],
+              child: _app(
+                Scaffold(
+                  body: HomeHeroCarousel(
+                    movies: [item],
+                    cinematicAnimeDetails: true,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 14));
+          expect(find.text(_title), findsNothing);
+          expect(_logoFinder, findsNothing);
+          await tester.pump(const Duration(seconds: 2));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(find.text(_title), findsOneWidget);
+          expect(_logoFinder, findsNothing);
+          heldLookup.complete(const (logoUrl: _logo, bannerUrl: null));
+          heldImage.complete(_logoFrame());
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          // An answer arriving after this request's terminal timeout cannot
+          // flash a second title presentation over the one already shown.
+          expect(find.text(_title), findsOneWidget);
+          expect(_logoFinder, findsNothing);
+          expect(tester.takeException(), isNull);
+        } finally {
+          if (!heldLookup.isCompleted) {
+            heldLookup.complete(const (logoUrl: null, bannerUrl: null));
+          }
+          if (!heldImage.isCompleted) heldImage.complete(_logoFrame());
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        }
+      },
+    );
+  }
+
+  testWidgets('a late catalogue refresh does not replace a settled title', (
+    tester,
+  ) async {
+    _prepare(tester);
+    await _seed(_logo, 300, Future.value(_logoFrame()));
+    final item = MultimediaItem(
+      title: _title,
+      url: 'https://hero-cinematic.fixture.invalid/title/late-refresh',
+      posterUrl: '',
+      imdbId: _imdbId,
+      contentType: MultimediaContentType.anime,
+    );
+    var updated = false;
+    final container = ProviderContainer(
+      overrides: [
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+        animeHeroArtworkProvider.overrideWith((_, _) => (
+          logoUrl: updated ? _logo : null,
+          bannerUrl: null,
+        )),
+      ],
+    );
+    try {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: _app(
+            Scaffold(
+              body: HomeHeroCarousel(
+                movies: [item],
+                cinematicAnimeDetails: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 270));
+      expect(find.text(_title), findsOneWidget);
+      expect(tester.widget<Opacity>(_revealFinder).opacity, 1);
+
+      updated = true;
+      final provider = animeHeroArtworkProvider(animeHeroArtworkRequest(item));
+      final subscription = container.listen(provider, (_, _) {});
+      try {
+        container.invalidate(provider);
+        expect((await container.read(provider.future)).logoUrl, _logo);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 270));
+        expect(find.text(_title), findsOneWidget);
+        expect(_logoFinder, findsNothing);
+        expect(tester.widget<Opacity>(_revealFinder).opacity, 1);
+      } finally {
+        subscription.close();
+      }
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      container.dispose();
+    }
+  });
 
   testWidgets('only mounted anime captions request artwork across slides', (
     tester,

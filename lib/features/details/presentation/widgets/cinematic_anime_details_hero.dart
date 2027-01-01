@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -9,7 +10,6 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/services/artwork_fallback_service.dart';
 import '../../../../core/services/notification_service.dart';
-import '../../../../core/utils/artwork_host_fallback.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_title.dart';
 import '../../../../core/utils/image_fallbacks.dart';
@@ -84,15 +84,17 @@ class _CinematicAnimeDetailsHeroState
     final title = catalogDisplayTitle(context, item);
     final titlePending =
         widget.detailsLoading && (title.trim().isEmpty || title == item.url);
-    final art = ref
-        .watch(animeHeroArtworkProvider(animeHeroArtworkRequest(item)))
-        .asData
-        ?.value;
-    final logos = <String>{
-      // Only Cinemeta supplies cinematic title art. Native items may retain a
-      // logo URL cached by the old AniZip integration; do not use it here.
-      if (AppImageFallbacks.optional(art?.logoUrl) case final logo?) logo,
-    }.toList(growable: false);
+    final artwork = ref.watch(
+      animeHeroArtworkProvider(animeHeroArtworkRequest(item)),
+    );
+    // Only Cinemeta supplies cinematic title art. Keep a successfully
+    // resolved logo during a background refresh, but never flash a title
+    // while the first lookup (or unresolved catalogue metadata) is pending.
+    final logo = AppImageFallbacks.optional(
+      artwork.hasValue ? artwork.value?.logoUrl : null,
+    );
+    final lookupPending = logo == null &&
+        ((artwork.isLoading && !artwork.hasError) || widget.detailsLoading);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -161,13 +163,16 @@ class _CinematicAnimeDetailsHeroState
                               widthFactor: 1,
                               heightFactor: 1,
                               child: _CinematicTitle(
+                                key: ValueKey((item.provider, item.url)),
                                 title: title,
                                 titlePending: titlePending,
-                                urls: logos,
+                                lookupPending: lookupPending,
+                                logoUrl: logo,
                                 width: math.min(
                                   compact ? 330.0 : 480.0,
                                   available * 0.82,
                                 ),
+                                fallbackWidth: math.min(660.0, available),
                                 height: logoHeight,
                                 compact: compact,
                               ),
@@ -335,7 +340,10 @@ class _CinematicAnimeDetailsHeroState
   }
 }
 
-class _CinematicBackdrop extends ConsumerStatefulWidget {
+/// The cinematic design consumes only the original catalogue's own art.
+/// Orientation changes reorder these URLs; they do not start a metadata
+/// request or use the legacy generic poster fallback service.
+class _CinematicBackdrop extends StatelessWidget {
   const _CinematicBackdrop({
     super.key,
     required this.item,
@@ -348,43 +356,6 @@ class _CinematicBackdrop extends ConsumerStatefulWidget {
   final bool portrait;
 
   @override
-  ConsumerState<_CinematicBackdrop> createState() => _CinematicBackdropState();
-}
-
-class _CinematicBackdropState extends ConsumerState<_CinematicBackdrop> {
-  String? _failedNativeBanner;
-  String? _queuedNativeFailure;
-
-  @override
-  void didUpdateWidget(covariant _CinematicBackdrop oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.item.url != widget.item.url ||
-        oldWidget.item.provider != widget.item.provider ||
-        oldWidget.item.bannerUrl != widget.item.bannerUrl) {
-      _failedNativeBanner = null;
-      _queuedNativeFailure = null;
-    }
-  }
-
-  /// A native banner may have a valid URL but fail to decode. Ask AniList
-  /// only then; ordinary landscape visits never require an extra fallback
-  /// request while their own server artwork is working.
-  void _nativeBannerFailed(String url) {
-    if (_failedNativeBanner == url || _queuedNativeFailure == url) return;
-    _queuedNativeFailure = url;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _queuedNativeFailure != url) return;
-      _queuedNativeFailure = null;
-      final request = animeCinematicImageRequest(
-        widget.item,
-        portrait: widget.portrait,
-      );
-      if (request.nativeBannerUrl != url) return;
-      setState(() => _failedNativeBanner = url);
-    });
-  }
-
-  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final surface = theme.scaffoldBackgroundColor;
@@ -393,97 +364,60 @@ class _CinematicBackdropState extends ConsumerState<_CinematicBackdrop> {
       theme.colorScheme.surfaceContainerHighest,
       0.62,
     )!;
-    final item = widget.item;
-    final portrait = widget.portrait;
-    final nativeRequest = animeCinematicImageRequest(item, portrait: portrait);
-    final nativeBanner = nativeRequest.nativeBannerUrl;
-    final skipNative =
-        nativeBanner != null && nativeBanner == _failedNativeBanner;
-    final artwork = ref
-        .watch(
-          animeCinematicImageProvider(
-            skipNative
-                ? animeCinematicImageRequest(
-                    item,
-                    portrait: portrait,
-                    skipNativeBanner: true,
-                  )
-                : nativeRequest,
-          ),
-        )
-        .asData
-        ?.value;
-    final posters = <String>{
-      if (AppImageFallbacks.poster(item.fullPosterUrl) case final poster?)
-        poster,
-      if (AppImageFallbacks.poster(item.posterUrl) case final poster?) poster,
-    };
-    final urls = <String>{
-      if (nativeBanner != null && !skipNative) nativeBanner,
-      if (AppImageFallbacks.optional(artwork) case final url?)
-        if (!skipNative || url != nativeBanner) url,
-      ...posters,
-    };
+    final candidates = animeCinematicNativeArtworkCandidates(
+      item,
+      portrait: portrait,
+    );
     return RepaintBoundary(
       child: Stack(
         fit: StackFit.expand,
         children: [
           ColoredBox(color: artGround),
           LayoutBuilder(
-            builder: (context, bounds) => ValueListenableBuilder<bool>(
-              valueListenable: malArtworkUnreachable,
-              builder: (context, _, _) {
-                final candidates = preferReachableArtwork(urls);
-                Widget at(int index) {
-                  if (index >= candidates.length)
-                    return const SizedBox.shrink();
-                  final url = candidates[index];
-                  final isPoster = portrait || posters.contains(url);
-                  return ArtworkDecode(
-                    // Portrait cover decoding follows its actual display
-                    // width. Landscape cropping gets the additional pixels
-                    // a wide still needs, without inflating the portrait.
-                    paintedWidth: isPoster
-                        ? widget.width
-                        : math.max(widget.width, bounds.maxHeight * 16 / 9),
-                    sizeHighQualityToDisplay: true,
-                    builder: (context, decodeWidth) => Image(
-                      key: ValueKey<String>('cinematic-anime-image:$url'),
-                      image: ResizeImage.resizeIfNeeded(
-                        decodeWidth,
-                        null,
-                        CachedNetworkImageProvider(
-                          storyblokAtStoredWidth(
-                            url,
-                            maxWidth: storyblokBannerWidth,
-                          ),
-                          cacheManager: posterCacheManager,
+            builder: (context, bounds) {
+              Widget at(int index) {
+                if (index >= candidates.length) return const SizedBox.shrink();
+                final candidate = candidates[index];
+                final url = candidate.url;
+                final isPoster = candidate.isPoster;
+                return ArtworkDecode(
+                  // Retain the real artwork shape even for a missing-art
+                  // fallback in the opposite orientation.
+                  paintedWidth: isPoster
+                      ? width
+                      : math.max(width, bounds.maxHeight * 16 / 9),
+                  sizeHighQualityToDisplay: true,
+                  builder: (context, decodeWidth) => Image(
+                    key: ValueKey<String>('cinematic-anime-image:$url'),
+                    image: ResizeImage.resizeIfNeeded(
+                      decodeWidth,
+                      null,
+                      CachedNetworkImageProvider(
+                        storyblokAtStoredWidth(
+                          url,
+                          maxWidth: storyblokBannerWidth,
                         ),
+                        cacheManager: posterCacheManager,
                       ),
-                      // Minimal uniform cover scaling preserves portrait
-                      // composition and never stretches the source.
-                      fit: BoxFit.cover,
-                      alignment: isPoster
-                          ? (portrait
-                                ? Alignment.topCenter
-                                : const Alignment(0, -0.64))
-                          : const Alignment(0, -0.12),
-                      excludeFromSemantics: true,
-                      gaplessPlayback: true,
-                      filterQuality: FilterQuality.medium,
-                      errorBuilder: (_, _, _) {
-                        if (url == nativeBanner && !skipNative) {
-                          _nativeBannerFailed(url);
-                        }
-                        return at(index + 1);
-                      },
                     ),
-                  );
-                }
+                    fit: BoxFit.cover,
+                    alignment: isPoster
+                        ? (portrait
+                              ? Alignment.topCenter
+                              : const Alignment(0, -0.64))
+                        : const Alignment(0, -0.12),
+                    excludeFromSemantics: true,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.medium,
+                    // Try only the next confirmed native artwork, never
+                    // AniList or another external endpoint.
+                    errorBuilder: (_, _, _) => at(index + 1),
+                  ),
+                );
+              }
 
-                return at(0);
-              },
-            ),
+              return at(0);
+            },
           ),
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -620,73 +554,206 @@ class _CinematicForegroundShade extends StatelessWidget {
   }
 }
 
-class _CinematicTitle extends StatelessWidget {
+/// Keep the same title slot through lookup, decode and the final reveal.
+/// The only content shown while a viable source is pending is blank.
+class _CinematicTitle extends StatefulWidget {
   const _CinematicTitle({
+    super.key,
     required this.title,
     required this.titlePending,
-    required this.urls,
+    required this.lookupPending,
+    required this.logoUrl,
     required this.width,
+    required this.fallbackWidth,
     required this.height,
     required this.compact,
   });
 
   final String title;
   final bool titlePending;
-  final List<String> urls;
+  final bool lookupPending;
+  final String? logoUrl;
   final double width;
+  final double fallbackWidth;
   final double height;
   final bool compact;
 
   @override
+  State<_CinematicTitle> createState() => _CinematicTitleState();
+}
+
+class _CinematicTitleState extends State<_CinematicTitle> {
+  static const _pendingLimit = Duration(seconds: 15);
+  static const _fadeDuration = Duration(milliseconds: 220);
+
+  Timer? _deadline;
+  bool _expired = false;
+  double? _devicePixelRatio;
+
+  void _restartDeadline() {
+    _answered();
+    if (_expired || (!widget.lookupPending && widget.logoUrl == null)) return;
+    // A hung lookup or decoder is a failed attempt, not an indefinitely
+    // blank title. Once the fallback is visible for this work, a late
+    // response must not hide or replace it. A new work gets a new key.
+    _deadline = Timer(_pendingLimit, () {
+      if (mounted) setState(() => _expired = true);
+    });
+  }
+
+  void _answered() {
+    _deadline?.cancel();
+    _deadline = null;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    if (_devicePixelRatio != dpr) {
+      _devicePixelRatio = dpr;
+      _restartDeadline();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _CinematicTitle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lookupPending != widget.lookupPending ||
+        oldWidget.logoUrl != widget.logoUrl ||
+        (widget.logoUrl != null &&
+            (oldWidget.width != widget.width ||
+                oldWidget.height != widget.height))) {
+      _restartDeadline();
+    }
+  }
+
+  @override
+  void dispose() {
+    _answered();
+    super.dispose();
+  }
+
+  Widget _reveal(String identity, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return Opacity(
+        key: const ValueKey('cinematic-anime-reveal-opacity'),
+        opacity: 1,
+        child: child,
+      );
+    }
+    return TweenAnimationBuilder<double>(
+      key: ValueKey('cinematic-anime-reveal:$identity'),
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: _fadeDuration,
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, opacity, child) => Opacity(
+        key: const ValueKey('cinematic-anime-reveal-opacity'),
+        opacity: opacity,
+        child: child,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final fallback = titlePending
-        ? ShimmerPlaceholder.rectangular(
+    final style = (theme.textTheme.headlineMedium ?? const TextStyle()).copyWith(
+      color: theme.colorScheme.onSurface,
+      fontSize: widget.compact ? 28 : 44,
+      height: 1.08,
+      fontWeight: FontWeight.w800,
+    );
+    // Measure the eventual text with the real locale and accessibility
+    // scale. A long title reserves its full fallback height from frame one;
+    // neither the logo nor a hidden loading state can change the layout.
+    final painter = TextPainter(
+      text: TextSpan(
+        text: widget.title,
+        style: DefaultTextStyle.of(context).style.merge(style),
+      ),
+      textAlign: TextAlign.center,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      locale: Localizations.maybeLocaleOf(context),
+      maxLines: 3,
+      ellipsis: '\u2026',
+    )..layout(maxWidth: widget.fallbackWidth);
+    final slotHeight = math.max(widget.height, painter.height);
+    painter.dispose();
+
+    Widget fallback() {
+      if (widget.titlePending) {
+        return _reveal(
+          'pending-title',
+          ShimmerPlaceholder.rectangular(
             key: const ValueKey('cinematic-anime-title-loading'),
             width: 144,
             height: 28,
             borderRadius: 5,
-          )
-        : Text(
-            title,
-            key: const ValueKey('cinematic-anime-title'),
-            maxLines: 3,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              color: theme.colorScheme.onSurface,
-              fontSize: compact ? 28 : 44,
-              height: 1.08,
-              fontWeight: FontWeight.w800,
-            ),
-          );
-    final pixelsPerPoint = MediaQuery.devicePixelRatioOf(context) * 1.25;
-
-    Widget at(int index) {
-      if (index >= urls.length) return fallback;
-      return Image(
-        key: ValueKey(urls[index]),
-        image: ResizeImage(
-          CachedNetworkImageProvider(urls[index]),
-          width: (width * pixelsPerPoint).ceil().clamp(1, 2048).toInt(),
-          height: (height * pixelsPerPoint).ceil().clamp(1, 768).toInt(),
-          policy: ResizeImagePolicy.fit,
+          ),
+        );
+      }
+      return _reveal(
+        'text:${widget.title}',
+        Text(
+          widget.title,
+          key: const ValueKey('cinematic-anime-title'),
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+          style: style,
         ),
-        width: width,
-        height: height,
-        fit: BoxFit.contain,
-        excludeFromSemantics: true,
-        filterQuality: FilterQuality.medium,
-        frameBuilder: (context, child, frame, _) => frame == null
-            ? fallback
-            : KeyedSubtree(
-                key: const ValueKey('cinematic-anime-logo'),
-                child: child,
-              ),
-        errorBuilder: (_, _, _) => at(index + 1),
       );
     }
 
-    return at(0);
+    final url = widget.logoUrl;
+    Widget content;
+    if (_expired) {
+      content = fallback();
+    } else if (url != null) {
+      final pixelsPerPoint = MediaQuery.devicePixelRatioOf(context) * 1.25;
+      content = Image(
+        key: ValueKey(url),
+        image: ResizeImage(
+          CachedNetworkImageProvider(url),
+          width: (widget.width * pixelsPerPoint).ceil().clamp(1, 2048).toInt(),
+          height: (widget.height * pixelsPerPoint).ceil().clamp(1, 768).toInt(),
+          policy: ResizeImagePolicy.fit,
+        ),
+        width: widget.width,
+        height: widget.height,
+        fit: BoxFit.contain,
+        excludeFromSemantics: true,
+        filterQuality: FilterQuality.medium,
+        frameBuilder: (context, child, frame, _) {
+          if (frame == null) return const SizedBox.shrink();
+          _answered();
+          return _reveal(
+            'logo:$url',
+            KeyedSubtree(
+              key: const ValueKey('cinematic-anime-logo'),
+              child: child,
+            ),
+          );
+        },
+        errorBuilder: (_, _, _) {
+          _answered();
+          return fallback();
+        },
+      );
+    } else if (widget.lookupPending) {
+      content = const SizedBox.shrink();
+    } else {
+      content = fallback();
+    }
+
+    return SizedBox(
+      key: const ValueKey('cinematic-anime-title-slot'),
+      width: widget.fallbackWidth,
+      height: slotHeight,
+      child: Center(child: content),
+    );
   }
 }

@@ -104,6 +104,10 @@ final class EmptyDetailsSection {
 class DetailsState {
   final AsyncValue<MultimediaItem?> details;
   final AsyncValue<List<Episode>> episodes;
+
+  // The legacy empty snapshot before the optional catalog request is not a
+  // result. Cinematic Details can paint the expanded section during that gap.
+  final bool episodeCatalogDeferred;
   final AsyncValue<List<Actor>> cast;
   final AsyncValue<List<Trailer>> trailers;
   final AsyncValue<List<MultimediaItem>> related;
@@ -140,6 +144,7 @@ class DetailsState {
   const DetailsState({
     this.details = const AsyncLoading(),
     this.episodes = const AsyncLoading(),
+    this.episodeCatalogDeferred = false,
     this.cast = const AsyncLoading(),
     this.trailers = const AsyncLoading(),
     this.related = const AsyncLoading(),
@@ -165,6 +170,7 @@ class DetailsState {
   DetailsState copyWith({
     AsyncValue<MultimediaItem?>? details,
     AsyncValue<List<Episode>>? episodes,
+    bool? episodeCatalogDeferred,
     AsyncValue<List<Actor>>? cast,
     AsyncValue<List<Trailer>>? trailers,
     AsyncValue<List<MultimediaItem>>? related,
@@ -189,6 +195,8 @@ class DetailsState {
     return DetailsState(
       details: details ?? this.details,
       episodes: episodes ?? this.episodes,
+      episodeCatalogDeferred:
+          episodeCatalogDeferred ?? this.episodeCatalogDeferred,
       cast: cast ?? this.cast,
       trailers: trailers ?? this.trailers,
       related: related ?? this.related,
@@ -454,6 +462,7 @@ class DetailsController extends _$DetailsController {
     state = state.copyWith(
       details: const AsyncLoading(),
       episodes: const AsyncData(<Episode>[]),
+      episodeCatalogDeferred: true,
       cast: const AsyncLoading(),
       trailers: const AsyncLoading(),
       related: const AsyncLoading(),
@@ -489,6 +498,7 @@ class DetailsController extends _$DetailsController {
         state = state.copyWith(
           details: AsyncData(rendered),
           episodes: AsyncData(sorted),
+          episodeCatalogDeferred: false,
           cast: AsyncData(rendered.cast ?? const <Actor>[]),
           trailers: AsyncData(rendered.trailers ?? const <Trailer>[]),
           related: AsyncData(rendered.related ?? const <MultimediaItem>[]),
@@ -549,6 +559,7 @@ class DetailsController extends _$DetailsController {
       state = state.copyWith(
         details: asyncError,
         episodes: AsyncError<List<Episode>>(error, stackTrace),
+        episodeCatalogDeferred: false,
         cast: AsyncError<List<Actor>>(error, stackTrace),
         trailers: AsyncError<List<Trailer>>(error, stackTrace),
         related: AsyncError<List<MultimediaItem>>(error, stackTrace),
@@ -805,6 +816,7 @@ class DetailsController extends _$DetailsController {
     state = state.copyWith(
       details: state.details.hasValue ? AsyncData(merged) : null,
       episodes: AsyncData(sorted),
+      episodeCatalogDeferred: false,
       item: merged,
     );
     unawaited(
@@ -1296,7 +1308,10 @@ class DetailsController extends _$DetailsController {
     final keepExistingEpisodes =
         forceReload && (state.episodes.asData?.value.isNotEmpty ?? false);
     if (!keepExistingEpisodes) {
-      state = state.copyWith(episodes: const AsyncLoading());
+      state = state.copyWith(
+        episodes: const AsyncLoading(),
+        episodeCatalogDeferred: false,
+      );
     }
     final generation = _loadGeneration;
     _episodesLoadFuture = _loadEpisodesInBackground(

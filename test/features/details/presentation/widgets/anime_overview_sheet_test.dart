@@ -142,7 +142,7 @@ Finder _verticalOverviewScroll() => find
     .first;
 
 void main() {
-  testWidgets('overview slides from the top and closes to its origin', (
+  testWidgets('overview rises from below and dismisses downward', (
     tester,
   ) async {
     final selectedGenres = <String>[];
@@ -153,12 +153,15 @@ void main() {
     expect(find.byKey(_overview), findsNothing);
     await tester.tap(find.byKey(_open));
     await tester.pump();
-    expect(tester.getTopLeft(find.byKey(_overview)).dy, lessThan(0));
+    final overview = find.byKey(_overview);
+    final start = tester.getTopLeft(overview).dy;
+    expect(start, greaterThanOrEqualTo(844));
+    await tester.pump(const Duration(milliseconds: 145));
+    final opening = tester.getTopLeft(overview).dy;
     await tester.pumpAndSettle();
-    expect(
-      tester.getTopLeft(find.byKey(_overview)).dy,
-      greaterThanOrEqualTo(0),
-    );
+    final settled = tester.getTopLeft(overview).dy;
+    expect(settled, greaterThanOrEqualTo(0));
+    expect(opening, allOf(greaterThan(settled), lessThan(start)));
     expect(find.text('Anime details'), findsOneWidget);
     expect(find.text('Synopsis'), findsOneWidget);
     expect(tester.widget<Text>(find.text(_synopsis)).maxLines, isNull);
@@ -184,8 +187,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(refreshed), findsOneWidget);
     await tester.tap(find.byKey(_close));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 145));
+    expect(
+      tester.getTopLeft(overview).dy,
+      allOf(greaterThan(settled), lessThan(start)),
+    );
     await tester.pumpAndSettle();
-    expect(find.byKey(_overview), findsNothing);
+    expect(overview, findsNothing);
     expect(find.byKey(_open), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -246,15 +255,19 @@ void main() {
       textScale: 1.9,
     );
     await tester.tap(find.byKey(_open));
+    await tester.pump();
+    final overview = find.byKey(_overview);
+    final initialTop = tester.getTopLeft(overview).dy;
+    expect(initialTop, inInclusiveRange(0.0, 20.0));
+    final route = ModalRoute.of(tester.element(overview))!;
+    expect(route.transitionDuration, Duration.zero);
+    expect(route.reverseTransitionDuration, Duration.zero);
     await tester.pumpAndSettle();
+    expect(tester.getTopLeft(overview).dy, initialTop);
     expect(find.text('تفاصيل الأنمي'), findsOneWidget);
     final close = tester.getCenter(find.byKey(_close));
     final title = tester.getCenter(find.text('The Midnight Timetable'));
     expect(close.dx, lessThan(title.dx));
-    expect(
-      tester.getTopLeft(find.byKey(_overview)).dy,
-      greaterThanOrEqualTo(0),
-    );
     await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
     await tester.pumpAndSettle();
     expect(

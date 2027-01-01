@@ -136,6 +136,10 @@ final class _AniMapIndex {
     this._sharedTmdb,
     this._imdbKeys,
     this._imdbRowOffsets,
+    this._seriesLogoKeys,
+    this._seriesLogoIds,
+    this._tvdbLogoKeys,
+    this._tvdbLogoIds,
   );
 
   final Uint32List words;
@@ -150,6 +154,13 @@ final class _AniMapIndex {
   final Uint32List _imdbKeys;
   // offset+1, 0 if the IMDb title is shared by distinct MAL rows.
   final Uint32List _imdbRowOffsets;
+  // Compact consensus for shared, typed TMDB television identities only.
+  final Uint32List _seriesLogoKeys;
+  final Uint32List _seriesLogoIds;
+  // TVDB aliases are untyped: retain only those anchored to exactly one
+  // typed TMDB television identity, with no mapped sibling contradiction.
+  final Uint32List _tvdbLogoKeys;
+  final Uint32List _tvdbLogoIds;
 
   static _AniMapIndex validate(Uint32List words, int minimumRows, int version) {
     if (version != _legacyVersion && version != _version)
@@ -232,6 +243,74 @@ final class _AniMapIndex {
     final keys = reverseAni.keys.toList()..sort();
     final sharedIds = shared.toList()..sort();
     final imdbKeys = imdbOwners.keys.toList()..sort();
+    // A season's MAL IMDb alias can be absent while the exact series TMDB-TV
+    // identity is shared with siblings. Require at least one unambiguous
+    // sibling and corroboration from every mapped sibling; never infer via
+    // title text, TMDB movies or a mixed/ambiguous TMDB target.
+    final seriesLogos = <int, int>{};
+    final tvdbLogos = <int, ({int series, int imdb})>{};
+    if (version == _version) {
+      for (final offset in offsets) {
+        final count = words[offset + 2];
+        if (count != 1 || words[offset + 4] != 1) continue;
+        final tmdbAt = offset + 5 + words[offset + 1];
+        final packed = words[tmdbAt];
+        if (packed.isOdd) continue;
+        final tvdbCount = words[offset + 3];
+        final imdb = words[tmdbAt + count + tvdbCount];
+        if (shared.contains(packed)) {
+          final prior = seriesLogos[packed];
+          seriesLogos[packed] = prior == null || prior == imdb ? imdb : 0;
+        }
+        if (tvdbCount == 1) {
+          final tvdb = words[tmdbAt + count];
+          final candidate = (series: packed, imdb: imdb);
+          final prior = tvdbLogos[tvdb];
+          tvdbLogos[tvdb] = prior == null || prior == candidate
+              ? candidate : (series: 0, imdb: 0);
+        }
+      }
+      for (final offset in offsets) {
+        final count = words[offset + 2];
+        final tvdbCount = words[offset + 3];
+        final imdbCount = words[offset + 4];
+        final tmdbAt = offset + 5 + words[offset + 1];
+        final tvdbAt = tmdbAt + count;
+        final imdbAt = tvdbAt + tvdbCount;
+        bool agrees(int candidate) {
+          if (imdbCount == 0) return true;
+          for (var j = 0; j < imdbCount; j++) {
+            if (words[imdbAt + j] == candidate) return true;
+          }
+          return false;
+        }
+        for (var i = 0; i < count; i++) {
+          final packed = words[tmdbAt + i];
+          final candidate = seriesLogos[packed];
+          if (candidate != null && candidate != 0 && !agrees(candidate)) {
+            seriesLogos[packed] = 0;
+          }
+        }
+        for (var i = 0; i < tvdbCount; i++) {
+          final tvdb = words[tvdbAt + i];
+          final candidate = tvdbLogos[tvdb];
+          if (candidate == null || candidate.imdb == 0) continue;
+          if (tvdbCount != 1 ||
+              (count != 0 && (count != 1 || words[tmdbAt] != candidate.series)) ||
+              !agrees(candidate.imdb)) {
+            tvdbLogos[tvdb] = (series: 0, imdb: 0);
+          }
+        }
+      }
+    }
+    final seriesKeys = [
+      for (final entry in seriesLogos.entries)
+        if (entry.value != 0) entry.key,
+    ]..sort();
+    final tvdbKeys = [
+      for (final entry in tvdbLogos.entries)
+        if (entry.value.imdb != 0) entry.key,
+    ]..sort();
     return _AniMapIndex._(
       words,
       version,
@@ -243,6 +322,10 @@ final class _AniMapIndex {
       Uint32List.fromList(sharedIds),
       Uint32List.fromList(imdbKeys),
       Uint32List.fromList([for (final key in imdbKeys) imdbOwners[key]!]),
+      Uint32List.fromList(seriesKeys),
+      Uint32List.fromList([for (final key in seriesKeys) seriesLogos[key]!]),
+      Uint32List.fromList(tvdbKeys),
+      Uint32List.fromList([for (final key in tvdbKeys) tvdbLogos[key]!.imdb]),
     );
   }
 
@@ -304,6 +387,92 @@ final class _AniMapIndex {
         ? _formattedImdb(words[at])
         : null;
     return AniMapMatch._(mal, ani, tmdb, tvdb, imdb, imdbCount != 0);
+  }
+
+  // A logo belongs to a show, not an episode coordinate. Keep the existing
+  // strict resolveImdbId contract for consumers that need unique MAL ownership.
+  String? resolveLogoImdbId({
+    int? malId,
+    int? aniListId,
+    String? declared,
+    bool verifiedNativeImdb = false,
+    bool allowSeriesFallback = true,
+  }) {
+    final direct = _parsedImdb(declared);
+    if (declared != null && direct == null) return null;
+    if ((malId != null && !_positiveId(malId)) ||
+        (aniListId != null && !_positiveId(aniListId))) return null;
+
+    final aniPosition = aniListId == null ? -1 : _search(_aniKeys, aniListId);
+    final int? offset;
+    if (malId != null) {
+      offset = _byMal(malId);
+    } else {
+      offset = aniPosition < 0 || _aniRowOffsets[aniPosition] == 0
+          ? null
+          : _aniRowOffsets[aniPosition] - 1;
+    }
+    if (offset == null) {
+      // Preserve direct-ID fallback only when no known alias contradicts it.
+      return resolveImdbId(malId: malId, aniListId: aniListId, declared: declared);
+    }
+    final aniCount = words[offset + 1];
+    final header = schemaVersion == _legacyVersion ? 4 : 5;
+    if (aniListId != null) {
+      var agrees = false;
+      for (var i = 0; i < aniCount; i++) {
+        if (words[offset + header + i] == aniListId) agrees = true;
+      }
+      // A wholly missing AniList alias is different from a known
+      // contradiction; MAL is exact, but never override a mapped alias.
+      if (!agrees && (aniCount != 0 || aniPosition >= 0)) return null;
+    }
+    final tmdbCount = words[offset + 2];
+    final tvdbCount = words[offset + 3];
+    final imdbCount = schemaVersion == _legacyVersion ? 0 : words[offset + 4];
+    final tmdbAt = offset + header + aniCount;
+    final imdbAt = tmdbAt + tmdbCount + tvdbCount;
+
+    if (imdbCount == 1) {
+      // Sharing the same exact IMDb between seasons is valid for title art.
+      final id = words[imdbAt];
+      return direct == null || direct == id ? _formattedImdb(id) : null;
+    }
+
+    int? series;
+    if (allowSeriesFallback) {
+      if (tmdbCount == 1 && words[tmdbAt].isEven) {
+        final hit = _search(_seriesLogoKeys, words[tmdbAt]);
+        if (hit >= 0) series = _seriesLogoIds[hit];
+      }
+      if (tvdbCount == 1 &&
+          (tmdbCount == 0 || (tmdbCount == 1 && words[tmdbAt].isEven))) {
+        final hit = _search(_tvdbLogoKeys, words[tmdbAt + tmdbCount]);
+        if (hit >= 0) {
+          final corroborated = _tvdbLogoIds[hit];
+          if (series != null && series != corroborated) return null;
+          series = corroborated;
+        }
+      }
+    }
+    if (imdbCount > 1) {
+      // A native declaration must point at one of the row's exact aliases.
+      // Without a declaration, use only a corroborated unique TV-series ID.
+      final candidate = direct == null ? series : verifiedNativeImdb ? direct : null;
+      if (candidate == null) return null;
+      for (var i = 0; i < imdbCount; i++) {
+        if (words[imdbAt + i] == candidate) return _formattedImdb(candidate);
+      }
+      return null;
+    }
+    if (series != null) {
+      return direct == null || direct == series ? _formattedImdb(series) : null;
+    }
+    // A validated native declaration on this exact MAL/AniList record is
+    // independent evidence. A sibling may own the series-level IMDb while
+    // this row has no alias; that alone is not a logo contradiction.
+    if (verifiedNativeImdb && direct != null) return _formattedImdb(direct);
+    return resolveImdbId(malId: malId, aniListId: aniListId, declared: declared);
   }
 
   String? resolveImdbId({int? malId, int? aniListId, String? declared}) {
@@ -602,6 +771,7 @@ final class AniMapService {
     Future<Directory> Function()? directory,
     int minimumRows = 10000,
     int maximumBodyBytes = _maximumBodyBytes,
+    bool expectStartupRefresh = false,
   }) : _dio =
            dio ??
            Dio(
@@ -613,7 +783,8 @@ final class AniMapService {
        _ownsDio = dio == null,
        _directory = directory ?? localApplicationSupport,
        _minimumRows = minimumRows,
-       _maximumBytes = maximumBodyBytes {
+       _maximumBytes = maximumBodyBytes,
+       _expectStartupRefresh = expectStartupRefresh {
     if (minimumRows < 1 ||
         minimumRows > _maxRows ||
         maximumBodyBytes < 1 ||
@@ -627,6 +798,8 @@ final class AniMapService {
   final Future<Directory> Function() _directory;
   final int _minimumRows;
   final int _maximumBytes;
+  final bool _expectStartupRefresh;
+  Completer<void>? _launchStarted;
   Future<void>? _restore;
   Future<void>? _launch;
   String? _path;
@@ -717,8 +890,64 @@ final class AniMapService {
           );
   }
 
+  /// Resolve show-level identity for title logos without weakening the
+  /// unique-ownership rules used by the regular IMDb resolver.
+  Future<String?> resolveLogoImdbId({
+    int? malId,
+    int? aniListId,
+    String? declared,
+    bool verifiedNativeImdb = false,
+    bool allowSeriesFallback = true,
+    bool waitForPendingRefresh = false,
+  }) async {
+    if (_reset) return null;
+    if ((malId != null && !_positiveId(malId)) ||
+        (aniListId != null && !_positiveId(aniListId)) ||
+        (declared != null && _parsedImdb(declared) == null)) return null;
+    if (!kIsWeb) await _restoreOnce();
+    if (_reset) return null;
+
+    String? local() {
+      final index = _snapshot?.index;
+      return index == null
+          ? declared
+          : index.resolveLogoImdbId(
+              malId: malId,
+              aniListId: aniListId,
+              declared: declared,
+              verifiedNativeImdb: verifiedNativeImdb,
+              allowSeriesFallback: allowSeriesFallback,
+            );
+    }
+    final initial = local();
+    if (initial != null || !waitForPendingRefresh || kIsWeb ||
+        (malId == null && aniListId == null)) return initial;
+    // The title widget may wait for the already scheduled cold-launch
+    // refresh, without starting a download or delaying any other app work.
+    // A missing connection cannot keep the title hidden indefinitely.
+    if (_launch == null && _expectStartupRefresh) {
+      final started = _launchStarted ??= Completer<void>();
+      await started.future.timeout(
+        const Duration(seconds: 2), onTimeout: () {},
+      );
+    }
+    final launching = _launch;
+    if (launching != null) {
+      await launching.timeout(const Duration(seconds: 10), onTimeout: () {});
+    }
+    return _reset ? null : local();
+  }
+
   /// Coalesced and attempted at most once per service/process, even on error.
-  Future<void> refreshOnLaunch() => _launch ??= _refresh();
+  Future<void> refreshOnLaunch() {
+    final existing = _launch;
+    if (existing != null) return existing;
+    final launching = _refresh();
+    _launch = launching;
+    final signal = _launchStarted;
+    if (signal != null && !signal.isCompleted) signal.complete();
+    return launching;
+  }
 
   Future<void> _refresh() async {
     if (kIsWeb || _reset) {
@@ -832,6 +1061,8 @@ final class AniMapService {
   /// recreate the snapshot behind the reset.
   Future<void> clearForReset(Directory support) async {
     _reset = true;
+    final signal = _launchStarted;
+    if (signal != null && !signal.isCompleted) signal.complete();
     _snapshot = null;
     _cancel?.cancel('AniMap cache reset');
     try {
@@ -872,7 +1103,7 @@ final class AniMapProcess {
       service.clearForReset(support);
 }
 
-final _processAniMap = AniMapProcess(() => AniMapService());
+final _processAniMap = AniMapProcess(() => AniMapService(expectStartupRefresh: true));
 AniMapService get processAniMapService => _processAniMap.service;
 
 final aniMapServiceProvider = Provider<AniMapService>(

@@ -18,6 +18,7 @@ import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/network/queued_poster_image_provider.dart';
+import '../../../../core/utils/artwork_host_fallback.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
@@ -36,7 +37,7 @@ import '../../../../core/providers/device_info_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/services/artwork_fallback_service.dart'
-    show supportsCinematicAnimeArtwork;
+    show animeCinematicNativeArtworkCandidates, supportsCinematicAnimeArtwork;
 import '../../../details/presentation/details_ratings.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
@@ -842,13 +843,29 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required Color scaffoldColor,
     required ThemeData theme,
   }) {
-    // Prefer the wide banner and use the known catalogue poster only if
-    // there is no banner or its image fails.
+    final cinematic =
+        widget.cinematicAnimeDetails && supportsCinematicAnimeArtwork(movie);
+    // Home's wide Hero remains banner-first, even on a portrait phone.
+    // The optional mode uses only catalogue-proven artwork, so an unavailable
+    // banner can fall back to a catalogue poster but never start an external
+    // picture search or use another widget's cached AniList/AniZip result.
+    final nativeUrls = cinematic
+        ? <String>{
+            for (final candidate in animeCinematicNativeArtworkCandidates(
+              movie,
+              portrait: false,
+            ))
+              candidate.isPoster
+                  ? candidate.url
+                  : storyblokAtStoredWidth(
+                      candidate.url,
+                      maxWidth: storyblokBannerWidth,
+                    ),
+          }.toList(growable: false)
+        : const <String>[];
+    // Keep the original non-cinematic picture choice unchanged.
     final banner = movie.bannerUrl?.trim();
     final poster = movie.posterImageUrl.trim();
-    // Asked for at the size it was uploaded at. The catalog's URLs carry a
-    // rendition directive — often 576px wide — which is invisible on a card
-    // and plain on a banner drawn the width of the window.
     final imageUrl = banner == null || banner.isEmpty
         ? poster
         : storyblokAtStoredWidth(banner, maxWidth: storyblokBannerWidth);
@@ -888,11 +905,59 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
           ),
         );
+        Widget directFallback(
+          String url,
+          Widget Function() onFailure, {
+          bool nativeOnly = false,
+        }) => OctoImage(
+          key: ValueKey<String>(
+            nativeOnly ? 'hero-native-artwork:$url' : 'hero-fallback-$url',
+          ),
+          image:
+              !kIsWeb &&
+                      defaultTargetPlatform != TargetPlatform.windows &&
+                      decodeWidth != null
+                  ? (nativeOnly
+                        ? QueuedPosterImageProvider.quietPosterDisk(url)
+                        : QueuedPosterImageProvider.posterDiskWithProgress(url))
+                  : CachedNetworkImageProvider(
+                      url,
+                      cacheManager: posterCacheManager,
+                    ),
+          fit: BoxFit.cover,
+          memCacheWidth: decodeWidth,
+          filterQuality: FilterQuality.medium,
+          fadeInDuration: const Duration(milliseconds: 120),
+          fadeOutDuration: Duration.zero,
+          placeholderBuilder: (_) => blank(),
+          errorBuilder: (_, _, _) => onFailure(),
+        );
+        if (cinematic) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: malArtworkUnreachable,
+            builder: (_, malBlocked, _) {
+              Widget nativeAt(int index) {
+                while (index < nativeUrls.length) {
+                  final url = nativeUrls[index++];
+                  if (malBlocked && isMalArtworkUrl(url)) continue;
+                  final next = index;
+                  return directFallback(
+                    url,
+                    () => nativeAt(next),
+                    nativeOnly: true,
+                  );
+                }
+                return missing();
+              }
+
+              return nativeAt(0);
+            },
+          );
+        }
         return FallbackPosterImage(
           imageUrl: imageUrl,
           // Static hero placeholders already use this native path in Details.
           quietNativeDisk: true,
-          // A banner lookup still has priority when this preference is on.
           preferBanner: true,
           malId: movie.artworkLookupMalId,
           title: movie.artworkLookupTitle,
@@ -902,20 +967,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           placeholder: (_) => blank(),
           errorWidget: (_) =>
               poster.isEmpty || poster == imageUrl || poster == banner
-              ? missing()
-              : OctoImage(
-                  key: ValueKey<String>('hero-fallback-$poster'),
-                  image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
-                      ? QueuedPosterImageProvider.posterDiskWithProgress(poster)
-                      : CachedNetworkImageProvider(poster, cacheManager: posterCacheManager),
-                  fit: BoxFit.cover,
-                  memCacheWidth: decodeWidth,
-                  filterQuality: FilterQuality.medium,
-                  fadeInDuration: const Duration(milliseconds: 120),
-                  fadeOutDuration: Duration.zero,
-                  placeholderBuilder: (_) => blank(),
-                  errorBuilder: (_, _, _) => missing(),
-                ),
+                  ? missing()
+                  : directFallback(poster, missing),
         );
       },
     );
@@ -967,9 +1020,6 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         ),
       ),
     );
-    final cinematic =
-        widget.cinematicAnimeDetails &&
-        supportsCinematicAnimeArtwork(movie);
     final content = _buildCarouselContent(
       height: height,
       isDesktop: isDesktop,
