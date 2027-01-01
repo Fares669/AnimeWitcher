@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          for path in test/core/extensions/providers/anime3rb_external_id_walk_work_test.dart test/core/account/animewitcher_watching_shelf_cache_test.dart test/core/extensions/providers/animewitcher_upcoming_airing_test.dart test/core/services/download_v2/download_startup_recovered_index_test.dart test/tools/cycle73_anime3rb_external_id_walk_probe.py test/tools/cycle73_upcoming_airing_utf8_probe.py test/tools/cycle73_manga_tracker_prefix_probe.py; do
+          for path in test/core/extensions/providers/anime3rb_external_id_walk_work_test.dart test/core/account/animewitcher_watching_shelf_cache_test.dart test/core/extensions/providers/animewitcher_upcoming_airing_test.dart test/core/services/download_v2/download_startup_recovered_index_test.dart test/core/services/download_v2/download_manager_v2_manga_test.dart test/tools/cycle73_anime3rb_external_id_walk_probe.py test/tools/cycle73_upcoming_airing_utf8_probe.py test/tools/cycle73_manga_tracker_prefix_probe.py; do
             mkdir -p "$(dirname "$path")"
             git show "$GITHUB_SHA:$path" > "$path"
           done
@@ -42,6 +42,43 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter gen-l10n
           dart run build_runner build
+      - name: Diagnose obsolete global child-limit fixture on pinned stock
+        if: ${{ !cancelled() && matrix.mode == 'stock' }}
+        run: |
+          set -euo pipefail
+          original=test/core/services/download_v2/download_manager_v2_manga_test.dart
+          witness=test/core/services/download_v2/cycle73_inherited_manga_cap_witness_test.dart
+          test ! -e "$witness"
+          trap 'rm -f "$witness"' EXIT
+          git show "HEAD:$original" > "$witness"
+          log="$RUNNER_TEMP/cycle73-inherited-manga-cap.log"
+          if flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "$witness" --reporter expanded > "$log" 2>&1; then
+            cat "$log"
+            echo "Original obsolete fixture unexpectedly passed; inspect before accepting repair."
+            exit 1
+          fi
+          cat "$log"
+          python3 - "$log" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          text = Path(sys.argv[1]).read_text()
+          failures = [line.split(': ', 1)[-1] for line in text.splitlines() if line.endswith(' [E]')]
+          names = [
+              'large chapters retain width 16 while global 32 cap queues FIFO',
+              'a fresh unresolved width 32 is conservatively queued behind a short chapter',
+              'replacement cannot reuse a smaller bound and resolved page list is frozen',
+              'cold recovered owner without local immutable-list proof reserves full width',
+          ]
+          assert len(failures) == 4, failures
+          assert all(sum(line.endswith(name + ' [E]') for line in failures) == 1 for name in names), failures
+          assert text.count('Expected: DownloadTransportStatus:<DownloadTransportStatus.queued>') == 4
+          assert text.count('Actual: DownloadTransportStatus:<DownloadTransportStatus.running>') == 4
+          print('C73 stock reproduces all four inherited obsolete global child-cap assertions')
+          PYTHON
+      - name: Verify corrected logical task-cap fixture on stock and candidate
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/services/download_v2/download_manager_v2_manga_test.dart --reporter expanded
       - name: Measure actual Anime3rb external ID DOM walk
         if: ${{ !cancelled() }}
         env:
