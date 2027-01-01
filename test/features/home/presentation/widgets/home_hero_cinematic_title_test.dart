@@ -15,6 +15,7 @@ import 'package:animewitcher/core/extensions/providers/animewitcher_native_provi
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/animap_service.dart';
+import 'package:animewitcher/core/services/anime_clear_logo_candidates.dart';
 import 'package:animewitcher/core/services/anime_logo_settings.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/external_clear_logo_service.dart';
@@ -30,6 +31,7 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/cinematic_logo_sequence.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -1146,9 +1148,28 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 6; i++) {
-          await tester.pump();
+        // Dio's interceptor pipeline queues Future/Timer events. A pump with
+        // no Duration drains microtasks only in this FakeAsync widget test.
+        // Advance a tiny, bounded amount of fake time to dispatch requests;
+        // never pumpAndSettle through the actual held logo or its deadline.
+        Future<void> drainWire() async {
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 10));
+          }
         }
+
+        await drainWire();
+        expect(find.byType(HomeHeroCinematicTitle), findsOneWidget);
+        expect(find.byType(CinematicLogoSequence), findsOneWidget);
+        expect(container.read(animeClearLogoPlanProvider).sources, [
+          AnimeLogoSource.tmdb,
+          AnimeLogoSource.tvdb,
+          AnimeLogoSource.cinemeta,
+        ]);
+        final work = animeClearLogoWork(item).artwork;
+        expect(work.malId, mal);
+        expect(work.aniListId, ani);
+
         expect(apiRequests, ['/3/tv/73223/images']);
         expect(cinemetaReads, 0);
         expect(_fallbackFinder, findsNothing);
@@ -1165,9 +1186,7 @@ void main() {
         final nativeElement = tester.element(nativeImage);
 
         tmdbImage.completeError(StateError('Corrupt TMDB artwork fixture'));
-        for (var i = 0; i < 8; i++) {
-          await tester.pump();
-        }
+        await drainWire();
         expect(apiRequests, [
           '/3/tv/73223/images',
           '/v4/login',
@@ -1196,9 +1215,7 @@ void main() {
             tvdbApiKey: 'fixture-key',
           ),
         );
-        for (var i = 0; i < 8; i++) {
-          await tester.pump();
-        }
+        await drainWire();
         await tester.pump(const Duration(milliseconds: 400));
         expect(cinemetaReads, 1);
         expect(apiRequests, hasLength(4));

@@ -467,50 +467,38 @@ void main() {
     },
   );
 
-  testWidgets(
+  test(
     'network deadline cancels Dio and does not cache a late response',
-    (tester) async {
+    () async {
       final wire = _HeldLogoAdapter();
       final service = ExternalClearLogoService(
         dio: Dio()..httpClientAdapter = wire,
       );
       addTearDown(service.dispose);
-      List<String>? arrived;
       final first = service.tmdbLogos(
         id: 42,
         isMovie: false,
         credential: _tmdbKey,
       );
-      unawaited(
-        first.then((value) {
-          arrived = value;
-        }),
-      );
-      await tester.pump();
-      expect(wire.reached.isCompleted, isTrue);
-      expect(arrived, isNull);
-      await tester.pump(const Duration(seconds: 5));
-      expect(arrived, isEmpty);
-      expect(wire.cancelled.isCompleted, isTrue);
+      // Dio dispatches its interceptor chain over the real event queue.
+      // Wait until the request reaches the held adapter before checking the
+      // four-second production deadline and actual cancellation notification.
+      await wire.reached.future.timeout(const Duration(seconds: 3));
+      expect(wire.cancelled.isCompleted, isFalse);
+      expect(await first.timeout(const Duration(seconds: 6)), isEmpty);
+      await wire.cancelled.future.timeout(const Duration(seconds: 2));
       wire.held.complete(
         _json({
           'id': 42,
           'logos': [_tmdbLogo('/discarded.png', 'ar')],
         }),
       );
-      List<String>? retried;
-      final retry = service.tmdbLogos(
+      final retry = await service.tmdbLogos(
         id: 42,
         isMovie: false,
         credential: _tmdbKey,
       );
-      unawaited(
-        retry.then((value) {
-          retried = value;
-        }),
-      );
-      await tester.pump();
-      expect(retried, ['https://image.tmdb.org/t/p/w500/fresh.png']);
+      expect(retry, ['https://image.tmdb.org/t/p/w500/fresh.png']);
       expect(wire.calls, 2);
     },
   );
