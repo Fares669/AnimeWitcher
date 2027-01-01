@@ -4236,7 +4236,12 @@ final class DownloadManagerV2 {
     if (parent != null &&
         parent.pageIndex == null &&
         parent.logicalId.value.startsWith('manga_')) {
+      // A matching child must start with the exact logical ID in the
+      // generated-ID grammar. Reject unrelated archive handles before
+      // parsing; keep the full parser and generation checks for every hit.
+      final logicalPrefix = 'aw_v2_${parent.logicalId.value}_g';
       for (final id in _handlesByTaskId.keys) {
+        if (!id.startsWith(logicalPrefix)) continue;
         final child = parseDownloadTaskIdentityV2(id);
         if (child != null &&
             child.pageIndex != null &&

@@ -35,7 +35,11 @@ class _UpcomingAiringCache {
       return null;
     }
     final id = AnimeWitcherSyncIds.nativePreviewAnimeId(item);
-    return id != null && utf8.encode(id).length <= 1500 ? id : null;
+    // A UTF-16 code unit contributes at most three UTF-8 bytes. Longer IDs
+    // still need the exact byte-length check.
+    return id != null && (id.length <= 500 || utf8.encode(id).length <= 1500)
+        ? id
+        : null;
   }
 
   void restore(Map<String, NativeUpcomingAiringRecord> saved) {

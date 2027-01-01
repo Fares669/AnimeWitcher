@@ -8,11 +8,14 @@ import 'package:animewitcher/core/account/animewitcher_watching_shelf_cache.dart
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/domain/entity/native_upcoming_airing.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint, debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 
@@ -324,6 +327,107 @@ void main() {
         'cardsSha=${_digest(_cardWire(cards))} timingSha=${_digest(_airingWire(airing))} '
         'rawASha=${_digest(box.get(aKey) as String)} rawBSha=${_digest(box.get(bKey) as String)}');
 
+    // Use the actual provider's Home projection, completeness, persisted
+    // projection and refresh over the reopened account-scoped shelf.
+    final clock = DateTime.utc(2030, 1, 1);
+    final owner = account.animeLibrarySessionIdentity!;
+    final requests = <List<Object?>>[];
+    const document =
+        'projects/animewitcher-1c66d/databases/(default)/documents/anime_list/title-0';
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add([
+        options.method, options.uri.path, options.responseType.name, options.data,
+      ]);
+      final data = options.data;
+      final documents = data is Map<String, dynamic> ? data['documents'] : null;
+      if (options.uri.path.endsWith('/documents:batchGet') &&
+          documents is List<Object?> &&
+          documents.length == 1 &&
+          documents.single == document) {
+        handler.resolve(Response<dynamic>(
+          requestOptions: options,
+          data: [
+            {'found': {
+              'name': document,
+              'fields': {
+                'details': {'mapValue': {'fields': {
+                  'state': {'stringValue': 'مستمر'},
+                }}},
+                'nextEpTimeInSec': {'integerValue': '${timing.unixTime}'},
+              },
+            }},
+          ],
+        ));
+      } else {
+        handler.reject(DioException(
+          requestOptions: options, error: 'unexpected timing request',
+        ));
+      }
+    }));
+    final source = AnimeWitcherNativeProvider(dio, SettingsRepository(storage));
+    source.prepareUpcomingAiringScope(owner, airing);
+    List<MultimediaItem> expectedUpcoming(Iterable<MultimediaItem> rows) =>
+        [for (final item in rows) item.copyWith(
+          status: ShowStatus.ongoing,
+          nextAiring: NextAiring(episode: 0, unixTime: timing.unixTime!),
+        )]..sort((a, b) => a.url.compareTo(b.url));
+    final coldCards = _cardWire(expectedUpcoming(cards.skip(1)));
+    final warmCards = _cardWire(expectedUpcoming(cards));
+    final warmTiming = _airingWire({
+      for (var i = 0; i < count; i++) 'title-$i': timing,
+    });
+    var updates = 0;
+    // C73_COLD_WORK_BEGIN
+    final actualColdCards = _cardWire(source.cachedUpcomingAiring(cards, now: clock));
+    expect(actualColdCards, coldCards);
+    expect(source.hasCompleteUpcomingAiring(cards, now: clock), isFalse);
+    expect(_airingWire(source.upcomingAiringSnapshot(owner, cards)!), expectedTiming);
+    await source.refreshUpcomingAiring(cards, now: () => clock,
+        onBatchUpdated: () => updates++);
+    // C73_COLD_WORK_END
+    expect(requests, hasLength(1));
+    final request = requests.single;
+    expect(request.take(3), [
+      'POST',
+      '/v1/projects/animewitcher-1c66d/databases/(default)/documents:batchGet',
+      'plain',
+    ]);
+    final payload = request.last! as Map<String, dynamic>;
+    expect(payload['documents'], [document]);
+    final mask = (payload['mask'] as Map<String, dynamic>)['fieldPaths'];
+    expect(mask, containsAll(['nextEpTimeInSec', 'details.nextEpTimeInSec', 'details.state']));
+    expect(mask, isNot(contains(anyOf('episode', 'poster', 'name'))));
+    expect(updates, 1);
+
+    var actualWarmCards = '';
+    // C73_WARM_WORK_BEGIN
+    for (var i = 0; i < 20; i++) {
+      actualWarmCards = _cardWire(source.cachedUpcomingAiring(cards, now: clock));
+      expect(actualWarmCards, warmCards);
+      expect(source.hasCompleteUpcomingAiring(cards, now: clock), isTrue);
+    }
+    final updated = source.upcomingAiringSnapshot(owner, cards)!;
+    await source.refreshUpcomingAiring(cards, now: () => clock,
+        onBatchUpdated: () => updates++);
+    // C73_WARM_WORK_END
+    expect(_airingWire(updated), warmTiming);
+    expect(requests, hasLength(1));
+    expect(updates, 1);
+    expect(storage.shelfReads, [aKey]);
+    expect(storage.shelfWrites, isEmpty);
+    expect(firestore.requests, isEmpty);
+    expect(notifications, 0);
+    expect(box.get(aKey), aWire);
+    expect(box.get(bKey), bWire);
+    debugPrintSynchronously(
+      'C73_AIRING_SHELF_WIRE $count ${requests.length} $updates '
+      '${_digest(actualColdCards)} ${_digest(actualWarmCards)} '
+      '${_digest(_airingWire(updated))} ${_digest(jsonEncode(requests))} '
+      '${_digest(box.get(aKey) as String)} ${_digest(box.get(bKey) as String)}',
+    );
+
     // A caller's held model and its nested mutable values are not aliased to
     // the next independently decoded snapshot or to the serialized data.
     final held = cards.first;
@@ -337,6 +441,12 @@ void main() {
     expect(cache.cards.single.title, 'private-b');
     expect(cache.airingRecords, isEmpty);
     expect(cache.hasCompleteSnapshot, isTrue);
+    final otherOwner = account.animeLibrarySessionIdentity!;
+    expect(otherOwner, isNot(owner));
+    source.prepareUpcomingAiringScope(otherOwner, cache.airingRecords);
+    expect(source.upcomingAiringSnapshot(owner, cards), isNull);
+    expect(source.cachedUpcomingAiring(cache.cards, now: clock), isEmpty);
+    expect(source.upcomingAiringSnapshot(otherOwner, cache.cards), isEmpty);
     await cache.ensureSnapshot();
     expect(firestore.requests, isEmpty);
 

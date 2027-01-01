@@ -1651,10 +1651,24 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       anidbId ??= _anidbAnimeIdRegex.firstMatch(raw)?.group(1);
     }
 
-    for (final anchor in doc.querySelectorAll('a[href]')) {
-      inspectUrl(anchor.attributes['href']?.trim());
-      if (malId != null && anidbId != null) break;
+    // The IDs are normally near the title metadata, before the episode list.
+    // Walk the same descendant elements in selector order without collecting
+    // every link in the document after both first matches have been found.
+    bool visit(Node parent) {
+      for (final element in parent.nodes.whereType<Element>()) {
+        if (element.localName == 'a') {
+          final href = element.attributes['href'];
+          if (href != null) {
+            inspectUrl(href.trim());
+            if (malId != null && anidbId != null) return true;
+          }
+        }
+        if (visit(element)) return true;
+      }
+      return false;
     }
+
+    visit(doc);
 
     final sameAs = json['sameAs'];
     if (sameAs is String) {

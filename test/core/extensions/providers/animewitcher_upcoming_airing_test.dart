@@ -1,11 +1,14 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:animewitcher/core/account/animewitcher_sync_ids.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/domain/entity/native_upcoming_airing.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
@@ -20,7 +23,192 @@ MultimediaItem _item(String id, {String provider = _native}) => MultimediaItem(
   provider: provider,
 );
 
+String _repeat(String value, int length) => List<String>.filled(length, value).join();
+
+String _digest(Object? value) => sha256.convert(utf8.encode(jsonEncode(value))).toString();
+
+MultimediaItem _boundaryItem(String id, {
+  String? rawUrl,
+  String? provider = _native,
+  MultimediaContentType type = MultimediaContentType.anime,
+}) => MultimediaItem(
+  title: 'Boundary fixture',
+  url: rawUrl ?? 'https://animewitcher.com/watch/${Uri.encodeComponent(id)}',
+  posterUrl: '',
+  contentType: type,
+  provider: provider,
+);
+
+// The pinned pre-optimization gate, including the provider and media-type
+// read ordering. The real controller is exercised by its public methods.
+String? _oldUpcomingId(MultimediaItem item) {
+  if (item.provider != _native && item.provider != 'AnimeWitcher') return null;
+  if (item.contentType != MultimediaContentType.anime &&
+      item.contentType != MultimediaContentType.series) return null;
+  final id = AnimeWitcherSyncIds.nativePreviewAnimeId(item);
+  return id != null && utf8.encode(id).length <= 1500 ? id : null;
+}
+
+Object _outcome(Object? Function() call) {
+  try {
+    return ['value', call()];
+  } catch (error) {
+    return ['error', error.runtimeType.toString()];
+  }
+}
+
+class _VirtualAiringItem extends MultimediaItem {
+  _VirtualAiringItem(this.failUrl) : super(
+    title: 'Virtual anime',
+    url: 'https://animewitcher.com/watch/virtual',
+    posterUrl: '',
+    contentType: MultimediaContentType.anime,
+    provider: _native,
+  );
+
+  final bool failUrl;
+  final reads = <String>[];
+
+  @override
+  String? get provider {
+    reads.add('provider');
+    return super.provider;
+  }
+
+  @override
+  MultimediaContentType get contentType {
+    reads.add('type');
+    return super.contentType;
+  }
+
+  @override
+  String get url {
+    reads.add('url');
+    if (failUrl) throw StateError('fixture virtual URL');
+    return super.url;
+  }
+}
+
 void main() {
+  test('C73 upcoming timing byte boundary and exact native validation', () {
+    final clock = DateTime.utc(2026, 12, 29, 8);
+    final timing = _saved(clock, clock.add(const Duration(hours: 2)));
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final source = AnimeWitcherNativeProvider(dio, SettingsRepository(MemoryStorageService()));
+    final short = <(String, String, bool)>[
+      ('short', 'short-anime', true),
+      ('ascii500', _repeat('a', 500), true),
+      ('cjk500', _repeat('界', 500), true),
+      ('latin500', _repeat('é', 500), true),
+      ('emoji250', _repeat('😀', 250), true),
+    ];
+    final long = <(String, String, bool)>[
+      ('ascii1500', _repeat('a', 1500), true),
+      ('ascii1501', _repeat('a', 1501), false),
+      ('cjk501', _repeat('界', 501), false),
+      ('mixed1500', '${_repeat('界', 499)}abc', true),
+      ('mixed1501', '${_repeat('界', 499)}abcd', false),
+      ('latin750', _repeat('é', 750), true),
+      ('latin751', _repeat('é', 751), false),
+      ('emoji375', _repeat('😀', 375), true),
+      ('emoji376', _repeat('😀', 376), false),
+      ('ascii501', _repeat('a', 501), true),
+    ];
+    // Seed accepted and rejected IDs alike, so an invalid oversized ID
+    // cannot accidentally pass merely because it has no saved timing.
+    source.prepareUpcomingAiringScope('bounds', {
+      for (final (_, id, _) in [...short, ...long]) id: timing,
+    });
+    final wire = <Object?>[];
+    void check(List<(String, String, bool)> cases) {
+      for (final (label, id, accepted) in cases) {
+        final item = _boundaryItem(id);
+        final expected = accepted ? id : null;
+        expect(_oldUpcomingId(item), expected, reason: label);
+        final snapshot = source.upcomingAiringSnapshot('bounds', [item])!;
+        expect(snapshot, {if (accepted) id: timing}, reason: label);
+        wire.add([label, id.length, utf8.encode(id).length,
+          snapshot.keys.map((key) => key.codeUnits).toList()]);
+      }
+    }
+    // C73_SHORT_WORK_BEGIN
+    check(short);
+    // C73_SHORT_WORK_END
+    // C73_LONG_WORK_BEGIN
+    check(long);
+    // C73_LONG_WORK_END
+
+    final unpaired = String.fromCharCodes([0xd800, 0x61, 0xdc00]);
+    expect(utf8.encode(unpaired), [0xef, 0xbf, 0xbd, 0x61, 0xef, 0xbf, 0xbd]);
+    final edge = [
+      _boundaryItem(' trim '),
+      _boundaryItem('عنوان الأنمي'),
+      _boundaryItem('series', type: MultimediaContentType.series),
+      _boundaryItem('legacy', provider: 'AnimeWitcher'),
+      _boundaryItem('movie', type: MultimediaContentType.movie),
+      _boundaryItem('manga', type: MultimediaContentType.manga),
+      _boundaryItem('foreign', provider: 'Other'),
+      _boundaryItem('untagged', provider: null),
+      _boundaryItem('local', provider: 'Local'),
+      _boundaryItem('a/b'),
+      _boundaryItem(r'a\b'),
+      _boundaryItem('a\u0000b'),
+      _boundaryItem('a\u007fb'),
+      _boundaryItem('.'),
+      _boundaryItem('..'),
+      for (final raw in [
+        'http://www.animewitcher.com/watch/legacy?x=1#part',
+        'https://animewitcher.com:8443/watch/port',
+        'https://animewitcher.com/WATCH/uppercase',
+        'https://animewitcher.com/watch/bad%zz',
+        'https://name@animewitcher.com/watch/userinfo',
+        'https://example.invalid/watch/foreign',
+        'https://animewitcher.com/watch/one/two',
+        'https://animewitcher.com/watch/$unpaired',
+        'https://animewitcher.com/watch/%ED%A0%80',
+        'https://animewitcher.com/watch/%FF',
+        'https://animewitcher.com/watch/%E2%82',
+      ]) _boundaryItem('', rawUrl: raw),
+    ];
+    for (final (index, item) in edge.indexed) {
+      final owner = 'edge-$index';
+      source.prepareUpcomingAiringScope(owner, const {});
+      String? expected;
+      final original = _outcome(() {
+        expected = _oldUpcomingId(item);
+        return expected == null;
+      });
+      expect(_outcome(() => source.hasCompleteUpcomingAiring([item], now: clock)),
+          original, reason: owner);
+      if (expected case final id?) {
+        source.prepareUpcomingAiringScope(owner, {id: timing});
+      }
+      final actual = _outcome(() => source.upcomingAiringSnapshot(owner, [item])!
+          .keys.map((key) => key.codeUnits).toList());
+      expect(actual, _outcome(() => [
+        if (_oldUpcomingId(item) case final id?) id.codeUnits,
+      ]), reason: owner);
+      wire.add([index, item.url.codeUnits, original, actual]);
+    }
+    for (final fail in [false, true]) {
+      final original = _VirtualAiringItem(fail);
+      final actual = _VirtualAiringItem(fail);
+      final owner = 'virtual-$fail';
+      source.prepareUpcomingAiringScope(owner, {'virtual': timing});
+      final before = _outcome(() => [
+        if (_oldUpcomingId(original) case final id?) id.codeUnits,
+      ]);
+      final after = _outcome(() => source.upcomingAiringSnapshot(owner, [actual])!
+          .keys.map((key) => key.codeUnits).toList());
+      expect(after, before);
+      expect(actual.reads, original.reads);
+      expect(actual.reads, isNot(isEmpty));
+      wire.add([fail, after, actual.reads]);
+    }
+    debugPrintSynchronously('C73_AIRING_BOUNDARY_WIRE ${wire.length} ${_digest(wire)}');
+  });
+
   test('restored future dates paint immediately, obey filters and skip fresh network', () async {
     final clock = DateTime.utc(2026, 12, 29, 8);
     var hide = true;
@@ -89,6 +277,7 @@ void main() {
     var clock = DateTime.utc(2026, 12, 29, 8);
     final deadline = clock.add(const Duration(hours: 2));
     final requests = <List<String>>[];
+    final initialWire = <Object?>[];
     final fallbackRequests = <RequestOptions>[];
     var omitLast = false;
     var hidden = true;
@@ -110,6 +299,7 @@ void main() {
       final mask = List<String>.from(options.data['mask']['fieldPaths'] as List);
       expect(mask, containsAll(['nextEpTimeInSec', 'details.nextEpTimeInSec', 'details.state']));
       expect(mask, isNot(contains(anyOf('episode', 'latest_episode', 'poster', 'name'))));
+      initialWire.add([options.method, options.uri.path, options.responseType.name, names, mask]);
       handler.resolve(Response<dynamic>(
         requestOptions: options,
         data: [
@@ -158,6 +348,7 @@ void main() {
       _item('unrelated', provider: 'anime3rb'),
     ];
     DateTime now() => clock;
+    // C73_BATCH_WORK_BEGIN
     await source.refreshUpcomingAiring(items, now: now);
     expect(requests.map((batch) => batch.length), [30, 3]);
     expect(source.hasCompleteUpcomingAiring(items, now: clock), isTrue);
@@ -165,9 +356,14 @@ void main() {
     expect(upcoming.single.title, 'id31');
     expect(upcoming.single.nextAiring!.episode, 0);
     hidden = false;
-    expect(source.cachedUpcomingAiring(items, now: clock).map((item) => item.title), [
+    final visible = source.cachedUpcomingAiring(items, now: clock);
+    expect(visible.map((item) => item.title), [
       'hidden', 'id31',
     ]);
+    // C73_BATCH_WORK_END
+    debugPrintSynchronously('C73_AIRING_BATCH_WIRE ${requests.length} '
+        '${_digest([initialWire, upcoming.map((item) => item.toJson()).toList(),
+          visible.map((item) => item.toJson()).toList()])}');
 
     clock = clock.add(const Duration(minutes: 4));
     await source.refreshUpcomingAiring(items, now: now);
