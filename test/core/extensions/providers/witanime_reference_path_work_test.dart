@@ -160,6 +160,12 @@ void _assertMixed(MultimediaItem item) {
   expect(item.contentType, MultimediaContentType.anime);
   expect(item.episodes!.map((episode) => episode.toJson()).toList(), [
     Episode(
+      name: 'Special token',
+      url: _canonicalWatch('%2F'),
+      episode: 0,
+      serverName: 'Special token',
+    ).toJson(),
+    Episode(
       name: 'Episode One',
       url: _canonicalWatch('1'),
       episode: 1,
@@ -181,12 +187,6 @@ void _assertMixed(MultimediaItem item) {
       episode: 3,
       serverName: 'الحلقة 3',
       serverNumber: '3',
-    ).toJson(),
-    Episode(
-      name: 'Special token',
-      url: _canonicalWatch('%2F'),
-      episode: 0,
-      serverName: 'Special token',
     ).toJson(),
   ]);
   expect(item.related, hasLength(1));
