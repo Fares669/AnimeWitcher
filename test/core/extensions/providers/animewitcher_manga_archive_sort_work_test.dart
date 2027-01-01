@@ -24,7 +24,7 @@ const _archiveHost = 'manga-leko.net';
 const _archive = '/tag/$_slug/';
 const _mirrors = [
   'mangalik.net', 'manga-leko.net', 'lekmanga.online',
-  'like-manga.net', 'manga-leko.site', 'manga-leko.site',
+  'like-manga.net', 'lekmanga.site', 'manga-leko.site',
 ];
 
 typedef _Work = ({
