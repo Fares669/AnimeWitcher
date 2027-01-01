@@ -1670,6 +1670,11 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     'type',
     'poster',
     'details',
+    // The featured card needs its exact catalogue IDs and artwork together.
+    // Do not wait for a separate title/detail request to resolve ClearLogo.
+    ..._featuredMalAliases,
+    ..._featuredAniListAliases,
+    ..._featuredImdbAliases,
     'imdb_rate',
     'imdbRate',
     'imdb_score',
@@ -1677,6 +1682,12 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     'cover_uri',
     'tags',
   ];
+
+  static const _featuredMalAliases = <String>['mal_id', 'malId', 'malID'];
+  static const _featuredAniListAliases = <String>[
+    'aniList_id', 'anilist_id', 'aniListId', 'anilistId',
+  ];
+  static const _featuredImdbAliases = <String>['imdb_id', 'imdbId', 'imdbID'];
 
   static const List<String> _recentAttributes = <String>[
     'filler',
@@ -2139,10 +2150,57 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     return match == null ? 0 : (int.tryParse(match.group(0)!) ?? 0);
   }
 
+  // The home carousel's direct identity must be exact, unlike the permissive
+  // legacy card ID parser used elsewhere. Do not select one of conflicting
+  // aliases or read an incidental number from a malformed ID.
+  static final _featuredDecimal = RegExp(r'^\d{1,10}$');
+  static final _featuredImdb = RegExp(r'^tt[0-9]{7,10}$');
+
+  ({int? malId, int? aniListId, String? imdbId}) _featuredIds(
+    Map<String, dynamic> source,
+    Map<String, dynamic> details,
+  ) {
+    var ambiguous = false;
+    T? read<T>(List<String> aliases, T? Function(String) parse) {
+      T? found;
+      for (final fields in [source, details]) {
+        for (final alias in aliases) {
+          final raw = _text(fields[alias]);
+          if (raw.isEmpty || raw == '0') continue;
+          final value = parse(raw);
+          if (value == null || (found != null && found != value)) {
+            ambiguous = true;
+          } else {
+            found = value;
+          }
+        }
+      }
+      return found;
+    }
+    int? decimal(String raw) {
+      final id = _featuredDecimal.hasMatch(raw) ? int.tryParse(raw) : null;
+      return id != null && id > 0 && id <= 2147483647 ? id : null;
+    }
+    final malId = read<int>(_featuredMalAliases, decimal);
+    final anilistId = read<int>(_featuredAniListAliases, decimal);
+    final imdbId = read<String>(_featuredImdbAliases, (raw) {
+      if (!_featuredImdb.hasMatch(raw)) return null;
+      final id = int.tryParse(raw.substring(2));
+      return id != null && id > 0 && id <= 0xffffffff &&
+              raw == 'tt${id.toString().padLeft(7, '0')}'
+          ? raw
+          : null;
+    });
+    return ambiguous
+        ? (malId: null, aniListId: null, imdbId: null)
+        : (malId: malId, aniListId: anilistId, imdbId: imdbId);
+  }
+
   MultimediaItem _mapHit(
     Map<String, dynamic> source, {
     bool recent = false,
     bool includeBroadcastAiring = false,
+    bool featured = false,
     String? url,
     List<String>? tags,
   }) {
@@ -2223,7 +2281,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     );
     putHitSync('awAge', age);
 
-    final hitMalId = _malId(source, hitDetails);
+    final featuredIds = featured ? _featuredIds(source, hitDetails) : null;
+    final hitMalId = featured
+        ? featuredIds?.malId ?? 0
+        : _malId(source, hitDetails);
     if (hitMalId > 0) {
       hitSync['malId'] = '$hitMalId';
       hitSync['mal_id'] = '$hitMalId';
@@ -2240,16 +2301,21 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     if (hitEnglishTitle.isNotEmpty) {
       hitSync['englishTitle'] = hitEnglishTitle;
     }
-    final hitAniListId = _firstText(source, const <String>[
-      'aniList_id',
-      'anilist_id',
-      'aniListId',
-      'anilistId',
-    ]);
+    final hitAniListId = featured
+        ? featuredIds?.aniListId?.toString() ?? ''
+        : _firstText(source, const <String>[
+            'aniList_id', 'anilist_id', 'aniListId', 'anilistId',
+          ]);
     if (hitAniListId.isNotEmpty) {
       hitSync['anilist'] = hitAniListId;
       hitSync['anilistId'] = hitAniListId;
       hitSync['anilist_id'] = hitAniListId;
+    }
+    final hitImdbId = featuredIds?.imdbId;
+    if (hitImdbId != null) {
+      hitSync['imdbId'] = hitImdbId;
+      hitSync['imdb_id'] = hitImdbId;
+      hitSync['awImdbId'] = hitImdbId;
     }
 
     final poster = _readHitMap(source['poster']);
@@ -2277,6 +2343,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       status: status,
       tags: tags ?? _stringList(source['tags']),
       source: 'AnimeWitcher Native',
+      imdbId: hitImdbId,
       episodeBadge: episodeBadge,
       catalogEpisodeNumber: recent
           ? _catalogEpisodeNumber(source, episodeBadge)
@@ -2506,6 +2573,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     bool recent = false,
     bool applyEcchiFilter = true,
     bool includeBroadcastAiring = false,
+    bool featured = false,
   }) async {
     Map<String, Map<String, dynamic>>? retained;
     if (recent && _useHighQualityPosters) {
@@ -2539,6 +2607,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
           hit,
           recent: recent,
           includeBroadcastAiring: includeBroadcastAiring,
+          featured: featured,
           url: url,
           tags: tags,
         ),
@@ -4703,9 +4772,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final plan = _homePlanFromOfficial(official);
     final pageNumber = safeOffset ~/ safeLimit;
     final isManga = official.id == 'most_viewed_manga';
+    final isFeatured = official.type == 'carousel';
     final attributes = isManga
         ? _mangaCardAttributes
-        : official.type == 'carousel'
+        : isFeatured
         ? _carouselAttributes
         : plan.recent
         ? _recentAttributes
@@ -4728,7 +4798,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final rawHits = _list(payload['hits']);
     final items = isManga
         ? _dedupeMangaSearchHits(rawHits)
-        : await _dedupeHits(rawHits, recent: plan.recent);
+        : await _dedupeHits(rawHits, recent: plan.recent, featured: isFeatured);
     final nbPages = int.tryParse(_text(payload['nbPages'])) ?? 0;
     final hasMore = nbPages > 0
         ? pageNumber + 1 < nbPages
@@ -5452,7 +5522,16 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
     final banner = providerCover.isNotEmpty
         ? storyblokAtStoredWidth(providerCover, maxWidth: storyblokBannerWidth)
         : poster;
-    final syncData = <String, String>{};
+    final rawNativeBanner = _text(source['cover_uri']);
+    final syncData = <String, String>{
+      // Reuse the known true-cover rendition where possible; legacy
+      // fallback may have moved a MAL URL behind a poster on some networks.
+      nativeAnimeBannerSyncKey: rawNativeBanner.isEmpty
+          ? ''
+          : rawNativeBanner == providerCover
+          ? banner
+          : storyblokAtStoredWidth(rawNativeBanner, maxWidth: storyblokBannerWidth),
+    };
     void putSync(String key, dynamic raw) {
       final value = _text(raw);
       if (value.isNotEmpty) syncData[key] = value;

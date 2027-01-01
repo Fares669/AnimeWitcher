@@ -8,6 +8,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../network/dio_client_provider.dart';
 import '../storage/storage_service.dart';
 
+export 'anime_hero_artwork.dart';
+
 part 'artwork_fallback_service.g.dart';
 
 typedef _MangaArt = ({String? cover, String? banner});

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'home_hero_cinematic_title.dart';
 import 'home_hero_layout.dart';
 
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
@@ -34,6 +35,8 @@ import 'package:animewitcher/core/utils/catalog_title.dart';
 import '../../../../core/providers/device_info_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/services/artwork_fallback_service.dart'
+    show supportsCinematicAnimeArtwork;
 import '../../../details/presentation/details_ratings.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
@@ -59,6 +62,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
   final void Function(MultimediaItem)? onTap;
   final void Function(MultimediaItem)? onPlay;
   final VoidCallback? onNavigateUp;
+  final bool cinematicAnimeDetails;
 
   /// Called once after initState with the internal [HeroCarouselController]
   /// so the parent can drive prev/next from an external UI (e.g. header arrows).
@@ -72,6 +76,7 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
     this.onTap,
     this.onPlay,
     this.onNavigateUp,
+    this.cinematicAnimeDetails = false,
     this.onControllerReady,
   });
 
@@ -962,12 +967,16 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         ),
       ),
     );
+    final cinematic =
+        widget.cinematicAnimeDetails &&
+        supportsCinematicAnimeArtwork(movie);
     final content = _buildCarouselContent(
       height: height,
       isDesktop: isDesktop,
       movie: movie,
       theme: theme,
       context: context,
+      cinematic: cinematic,
     );
 
     // Keep the art edge to edge, but never place the title or actions in
@@ -975,6 +984,17 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final safe = MediaQuery.paddingOf(context);
     // Keep an 8dp gap beside each desktop navigation target.
     final captionInset = isDesktop && widget.movies.length > 1 ? 64.0 : 24.0;
+    // The title takes the former genre slot, without covering the progress
+    // dots or the readable counter used when the full rail doesn't fit.
+    var captionBottom = 48.0;
+    if (cinematic && !isDesktop) {
+      final compactCounter =
+          widget.movies.length > 1 &&
+          _ProgressDotState.totalWidth(widget.movies.length) + 24 > size.width;
+      captionBottom = compactCounter
+          ? math.max(30.0, 26.0 + MediaQuery.textScalerOf(context).scale(11))
+          : 30.0;
+    }
 
     final backdrop = Stack(fit: StackFit.expand, children: [artwork, gradient]);
     // The two opposing inset changes used to relayout the stack at every
@@ -1009,7 +1029,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           Positioned(
             left: safe.left + captionInset,
             right: safe.right + captionInset,
-            bottom: 48,
+            bottom: captionBottom,
             child: parallax
                 ? ValueListenableBuilder<int>(
                     valueListenable: _parallaxRevision,
@@ -1047,6 +1067,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required MultimediaItem movie,
     required ThemeData theme,
     required BuildContext context,
+    required bool cinematic,
   }) {
     final logoUrl = movie.logoUrl?.trim();
     final name = catalogDisplayTitle(context, movie).trim();
@@ -1066,6 +1087,20 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         context.isHandsetLandscape ||
         (context.isDesktopLandscape && size.height < 560);
     final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+    final cinematicLogoHeight = cinematic
+        ? math.min(
+            height * 0.4,
+            compactLandscape ? 72.0 : (isDesktop ? 120.0 : 84.0),
+          )
+        : 0.0;
+    final cinematicTitleHeight = cinematic
+        ? math.max(
+            MediaQuery.textScalerOf(context).scale(
+              _titleFontSize(isDesktop, compactLandscape),
+            ) * 1.2,
+            cinematicLogoHeight,
+          ) + LayoutConstants.spacingXs
+        : 0.0;
     final synopsis = isDesktop ? movie.description?.trim() ?? '' : '';
     int synopsisLines = 0;
     if (synopsis.isNotEmpty) {
@@ -1073,7 +1108,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       // any remaining room for the optional summary rather than clipping
       // the start of the stack behind the artwork edge.
       final scaler = MediaQuery.textScalerOf(context);
-      final titleHeight = hasLogo
+      final titleHeight = cinematic
+          ? cinematicTitleHeight
+          : hasLogo
           ? compactLandscape
                 ? 88 + LayoutConstants.spacingSm
                 : 140 + LayoutConstants.spacingLg
@@ -1103,7 +1140,24 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (hasLogo)
+        if (cinematic)
+          HomeHeroCinematicTitle(
+            item: movie,
+            title: title,
+            height: cinematicTitleHeight,
+            logoHeight: cinematicLogoHeight,
+            maxLogoWidth: compactLandscape ? 220 : (isDesktop ? 360 : 300),
+            alignment: isDesktop
+                ? AlignmentDirectional.bottomStart
+                : Alignment.bottomCenter,
+            fallback: _buildTitleFallback(
+              context,
+              title,
+              isDesktop: isDesktop,
+              compactLandscape: compactLandscape,
+            ),
+          )
+        else if (hasLogo)
           Padding(
             padding: EdgeInsets.only(
               bottom: compactLandscape
@@ -1124,7 +1178,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             isDesktop: isDesktop,
             compactLandscape: compactLandscape,
           ),
-        if (genres.isNotEmpty)
+        if (!cinematic && genres.isNotEmpty)
           // Under the name and on the same edge as it. Pinned left to right
           // in a box the width of the window, the line ran to the far side
           // of the screen from the title it belongs to.
@@ -1345,7 +1399,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: Colors.white,
-          fontSize: compactLandscape ? 18 : (isDesktop ? 26 : 19),
+          fontSize: _titleFontSize(isDesktop, compactLandscape),
           // Match MultimediaCard title typography: use the app's default
           // font face with the same semibold weight and line height.
           fontWeight: FontWeight.w600,
@@ -1356,6 +1410,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     );
   }
 }
+
+double _titleFontSize(bool isDesktop, bool compactLandscape) =>
+    compactLandscape ? 18 : (isDesktop ? 26 : 19);
 
 /// The two posters scale as they crossfade, but their contents rarely change.
 /// Retain the slide in the transform layer itself, only during the transition.

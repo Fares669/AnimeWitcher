@@ -21,12 +21,17 @@ import 'package:animewitcher/core/services/download_v2/logical_download_store_v2
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
 import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/features/details/presentation/details_screen.dart';
 import 'package:animewitcher/features/details/presentation/widgets/anime_information_section.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_actions.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_desktop_hero.dart';
+import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
+import 'package:animewitcher/features/details/presentation/widgets/details_rotating_arrow.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_poster_grid.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_extra_tabs.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_layout_widgets.dart';
@@ -845,6 +850,227 @@ class _EpisodeCopyPaths extends PathProviderPlatform {
 }
 
 void main() {
+
+  testWidgets(
+    'cinematic setting switches the live Details route without losing episode intent',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final oldQuality = highQualityArtwork.value;
+      highQualityArtwork.value = false;
+      addTearDown(() => highQualityArtwork.value = oldQuality);
+      await tester.runAsync(loadArabicSurfaceFonts);
+      const cover = 'https://cinematic.test/portrait.jpg';
+      const logo = 'https://cinematic.test/logo.png';
+      const legacyLogo = 'https://cinematic.test/legacy-logo.png';
+      final image = (await tester.runAsync(() async {
+        final bytes = await rootBundle.load('assets/images/anime4k_sample.jpg');
+        final codec = await ui.instantiateImageCodec(
+          bytes.buffer.asUint8List(),
+        );
+        try {
+          return (await codec.getNextFrame()).image;
+        } finally {
+          codec.dispose();
+        }
+      }))!;
+      final coverKey = await ResizeImage.resizeIfNeeded(
+        390,
+        null,
+        CachedNetworkImageProvider(cover, cacheManager: posterCacheManager),
+      ).obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(
+        coverKey,
+        () => OneFrameImageStreamCompleter(
+          SynchronousFuture(ImageInfo(image: image.clone())),
+        ),
+      );
+      final logoRecorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(logoRecorder);
+      final layout = TextPainter(
+        text: const TextSpan(
+          text: 'THE SEA',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 45,
+            fontFamily: AppTheme.appFontFamily,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      layout.paint(canvas, Offset.zero);
+      layout.dispose();
+      final picture = logoRecorder.endRecording();
+      final logoImage = picture.toImageSync(320, 80);
+      picture.dispose();
+      // The title decode is exactly the production's 350 * .82 width,
+      // multiplied by 1.25 for logo headroom. It lives in the same cache.
+      for (final url in [logo, legacyLogo]) {
+        final key = await ResizeImage(
+          CachedNetworkImageProvider(url),
+          width: 359,
+          height: 98,
+          policy: ResizeImagePolicy.fit,
+        ).obtainKey(ImageConfiguration.empty);
+        imageCache.putIfAbsent(
+          key,
+          () => OneFrameImageStreamCompleter(
+            SynchronousFuture(ImageInfo(image: logoImage.clone())),
+          ),
+        );
+        addTearDown(() => imageCache.evict(key));
+      }
+      final legacyKey = await ResizeImage.resizeIfNeeded(
+        null,
+        70,
+        QueuedPosterImageProvider.defaultCacheDisk(legacyLogo),
+      ).obtainKey(ImageConfiguration.empty);
+      imageCache.putIfAbsent(
+        legacyKey,
+        () => OneFrameImageStreamCompleter(
+          SynchronousFuture(ImageInfo(image: logoImage.clone())),
+        ),
+      );
+      addTearDown(() => imageCache.evict(legacyKey));
+      image.dispose();
+      logoImage.dispose();
+      addTearDown(() => imageCache.evict(coverKey));
+      const boundary = ValueKey('cinematic-route-capture');
+      final item = MultimediaItem(
+        title: 'رحلة إلى البحر',
+        url: 'https://example.test/cinematic-episodes',
+        posterUrl: '',
+        logoUrl: legacyLogo,
+        description: 'تبدأ رحلة جديدة إلى البحر، حيث يبحث الأصدقاء عن أسرار الجزيرة الغامضة ويتعلمون الصبر والشجاعة.',
+        contentType: MultimediaContentType.anime,
+        year: 2027,
+        catalogType: 'مسلسل',
+        syncData: const {
+          'awState': 'مستمر',
+          'awYear': '2027',
+          'awType': 'مسلسل',
+        },
+        score: 8.3,
+      );
+      final controller = _PendingEpisodeDetails(item);
+      var logoRequests = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageServiceProvider.overrideWithValue(_Storage()),
+            detailsControllerProvider(item.url).overrideWith(() => controller),
+            libraryProvider.overrideWith(_EmptyLibrary.new),
+            episodeWatchRepositoryProvider.overrideWithValue(
+              _ProjectionWatch(),
+            ),
+            episodeSortAscendingProvider.overrideWith(_ProjectionSort.new),
+            logicalDownloadStoreV2Provider.overrideWithValue(
+              InMemoryLogicalDownloadStoreV2(),
+            ),
+            downloadsProvider.overrideWith(_EmptyDownloads.new),
+            downloadedFilesProvider.overrideWith(_ProjectionFiles.new),
+            animeHeroArtworkProvider.overrideWith((_, _) {
+              logoRequests++;
+              return (logoUrl: logo, bannerUrl: null);
+            }),
+            animeCinematicImageProvider.overrideWith((_, _) => cover),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette)
+                .copyWith(platform: TargetPlatform.iOS),
+            builder: (_, child) =>
+                RepaintBoundary(key: boundary, child: child!),
+            home: DetailsScreen(item: item),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailsDesktopHero), findsOneWidget);
+      expect(find.byType(CinematicAnimeDetailsHero), findsNothing);
+      expect(controller.requests, 0);
+      expect(logoRequests, 0);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(DetailsScreen)),
+        listen: false,
+      );
+      final settings = container.read(generalSettingsProvider.notifier);
+      await settings.setCinematicAnimeDetails(true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(CinematicAnimeDetailsHero), findsOneWidget);
+      expect(find.byType(DetailsDesktopHero), findsNothing);
+      expect(controller.requests, 1);
+      expect(logoRequests, 1);
+      controller.response.complete(const <Episode>[]);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey(logo)), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('cinematic-anime-logo')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey(legacyLogo)), findsNothing);
+      final more = find.byKey(const ValueKey('cinematic-anime-more'));
+      expect(more.hitTestable(), findsOneWidget);
+      await captureArabicSurface(
+        tester,
+        boundary,
+        'cinematic-anime-details-ar',
+      );
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('cinematic-anime-overview')),
+        findsOneWidget,
+      );
+      await captureArabicSurface(
+        tester,
+        boundary,
+        'cinematic-anime-overview-ar',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('cinematic-anime-overview-close')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(CinematicAnimeDetailsHero), findsOneWidget);
+      bool expanded() => tester
+          .widget<DetailsRotatingArrow>(
+            find.descendant(
+              of: find.byKey(const ValueKey('details-episodes-toggle')),
+              matching: find.byType(DetailsRotatingArrow),
+            ),
+          )
+          .flipped;
+      expect(expanded(), isTrue);
+      await settings.setCinematicAnimeDetails(false);
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailsDesktopHero), findsOneWidget);
+      expect(expanded(), isFalse);
+      await settings.setCinematicAnimeDetails(true);
+      await tester.pumpAndSettle();
+      expect(expanded(), isTrue);
+      expect(controller.requests, 1);
+      final toggle = find.byKey(const ValueKey('details-episodes-toggle'));
+      await Scrollable.ensureVisible(tester.element(toggle));
+      await tester.pumpAndSettle();
+      await tester.tap(toggle.hitTestable());
+      await tester.pumpAndSettle();
+      expect(expanded(), isFalse);
+      await settings.setCinematicAnimeDetails(false);
+      await tester.pumpAndSettle();
+      expect(expanded(), isFalse);
+      await settings.setCinematicAnimeDetails(true);
+      await tester.pumpAndSettle();
+      expect(expanded(), isFalse);
+      expect(controller.requests, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   Directory? episodeDefaultCacheRoot;
   tearDownAll(() => episodeDefaultCacheRoot?.deleteSync(recursive: true));
   for(final platform in [TargetPlatform.android,TargetPlatform.iOS,TargetPlatform.windows]) {

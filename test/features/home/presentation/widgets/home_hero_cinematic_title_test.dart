@@ -1,0 +1,631 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/firestore_rest_client.dart';
+import 'package:animewitcher/core/domain/entity/manga.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/extensions/base_provider.dart';
+import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
+import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/storage/settings_repository.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
+import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
+import 'package:animewitcher/core/utils/artwork_quality.dart';
+import 'package:animewitcher/features/home/presentation/home_screen.dart';
+import 'package:animewitcher/features/home/presentation/widgets/home_hero_carousel.dart';
+import 'package:animewitcher/features/library/presentation/history_provider.dart';
+import 'package:animewitcher/features/search/data/mal_rankings.dart';
+import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
+import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:visibility_detector/visibility_detector.dart';
+
+import '../../../../support/debug_shots.dart';
+import '../../../../support/memory_storage_service.dart';
+
+const _title = 'حارس الشفق';
+const _genre = 'فانتازيا';
+const _imdbId = 'tt48276204';
+const _cover = 'https://hero-cinematic.fixture.invalid/cover.png';
+const _logo = 'https://hero-cinematic.fixture.invalid/clearlogo.png';
+const _oldLogo = 'https://hero-cinematic.fixture.invalid/old-anizip.png';
+const _accent = Color(0xff9eeffc);
+const _frameKey = ValueKey('home-cinematic-frame');
+final _logoFinder = find.byKey(const ValueKey('home-hero-clear-logo'));
+final _fallbackFinder = find.byKey(
+  const ValueKey('home-hero-clear-logo-fallback'),
+);
+
+final class _Storage extends MemoryStorageService {
+  @override
+  T? getPlayerSetting<T>(String key, {T? defaultValue}) {
+    final value = settings[key];
+    return value is T ? value : defaultValue;
+  }
+
+  @override
+  Future<void> setPlayerSetting(String key, dynamic value) async {
+    settings[key] = value;
+  }
+}
+
+final class _SignedOut extends AnimeWitcherAccountController {
+  @override
+  Future<AnimeWitcherAccountSnapshot> build() async =>
+      const AnimeWitcherAccountSnapshot();
+}
+
+final class _History extends ContinueWatchingNotifier {
+  @override
+  List<HistoryItem> build() => const [];
+
+  @override
+  Future<void> refreshFromServer() async {}
+}
+
+final class _NativeSource extends AnimeWitcherNativeProvider {
+  _NativeSource(Dio dio, _Storage storage)
+    : super(dio, SettingsRepository(storage));
+
+  @override
+  Future<ProviderNewsPage> getHomeNewsPage({int offset = 0, int limit = 10}) =>
+      Future.value(
+        const ProviderNewsPage(items: [], nextOffset: 0, hasMore: false),
+      );
+
+  @override
+  Future<MangaLatestChapterPage> getLatestMangaPage({
+    int offset = 0,
+    int limit = 30,
+  }) => Future.value(
+    const MangaLatestChapterPage(items: [], nextOffset: 0, hasMore: false),
+  );
+}
+
+void _prepare(WidgetTester tester) {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  final visibility = VisibilityDetectorController.instance;
+  final oldInterval = visibility.updateInterval;
+  final oldQuality = highQualityArtwork.value;
+  final oldLookup = artworkFallbackEnabled.value;
+  visibility.updateInterval = Duration.zero;
+  highQualityArtwork.value = false;
+  artworkFallbackEnabled.value = false;
+  addTearDown(() {
+    tester.view.reset();
+    visibility.notifyNow();
+    visibility.updateInterval = oldInterval;
+    highQualityArtwork.value = oldQuality;
+    artworkFallbackEnabled.value = oldLookup;
+    imageCache
+      ..clear()
+      ..clearLiveImages();
+  });
+}
+
+Widget _app(Widget child) => MaterialApp(
+  locale: const Locale('ar'),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+  home: RepaintBoundary(key: _frameKey, child: child),
+);
+
+Future<void> _seed(String url, int width, Future<ImageInfo> frame) async {
+  final provider = ResizeImage.resizeIfNeeded(
+    width,
+    null,
+    CachedNetworkImageProvider(url, cacheManager: posterCacheManager),
+  );
+  final key = await provider.obtainKey(ImageConfiguration.empty);
+  imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(frame));
+}
+
+ImageInfo _image(int width, int height, void Function(ui.Canvas) draw) {
+  final recorder = ui.PictureRecorder();
+  draw(ui.Canvas(recorder));
+  final picture = recorder.endRecording();
+  final frame = ImageInfo(image: picture.toImageSync(width, height));
+  picture.dispose();
+  return frame;
+}
+
+ImageInfo _backdropFrame() => _image(390, 630, (canvas) {
+  const art = Rect.fromLTWH(0, 0, 390, 630);
+  canvas.drawRect(
+    art,
+    Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xff402b75), Color(0xff5178b1), Color(0xffc28c98)],
+      ).createShader(art),
+  );
+  canvas.drawCircle(
+    const Offset(290, 209),
+    72,
+    Paint()..color = const Color(0xfff8cec9),
+  );
+  final ridge = Path()
+    ..moveTo(0, 410)
+    ..lineTo(126, 238)
+    ..lineTo(254, 403)
+    ..lineTo(335, 299)
+    ..lineTo(390, 370)
+    ..lineTo(390, 630)
+    ..lineTo(0, 630)
+    ..close();
+  canvas.drawPath(ridge, Paint()..color = const Color(0xff171c42));
+});
+
+ImageInfo _logoFrame() => _image(300, 100, (canvas) {
+  canvas.drawRect(
+    const Rect.fromLTWH(110, 50, 80, 5),
+    Paint()..color = _accent,
+  );
+  final text = TextPainter(
+    text: const TextSpan(
+      text: 'TWILIGHT GUARD',
+      style: TextStyle(
+        fontFamily: AppTheme.appFontFamily,
+        fontSize: 28,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 1.1,
+        color: Colors.white,
+      ),
+    ),
+    maxLines: 1,
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: 300);
+  text.paint(canvas, Offset((300 - text.width) / 2, 60));
+  text.dispose();
+});
+
+Future<ByteData> _frame(WidgetTester tester, {String? captureName}) async {
+  final boundary = tester.renderObject<RenderRepaintBoundary>(
+    find.byKey(_frameKey),
+  );
+  return (await tester.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final directory = captureName == null ? null : debugShotDirectory();
+      if (directory != null) {
+        final png = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+        await File('${directory.path}/$captureName.png')
+            .writeAsBytes(Uint8List.sublistView(png));
+      }
+      return (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
+int _pixel(ByteData frame, Offset point) =>
+    frame.getUint32((point.dy.round() * 390 + point.dx.round()) * 4);
+
+void main() {
+  if (debugShotDirectory() != null) {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    setUpAll(() async {
+      final loader = FontLoader(AppTheme.appFontFamily);
+      for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
+        loader.addFont(
+          rootBundle.load('assets/fonts/readex_pro/ReadexPro-$weight.ttf'),
+        );
+      }
+      await loader.load();
+    });
+  }
+
+  testWidgets(
+    'native Home gets IDs with the banner in one request and paints the logo without waiting for details',
+    (tester) async {
+      _prepare(tester);
+      final storage = _Storage();
+      final heldSeed = Completer<void>();
+      final heldLogo = Completer<AnimeHeroArtwork>();
+      final heldImage = Completer<ImageInfo>();
+      await _seed(_cover, 390, Future.value(_backdropFrame()));
+      await _seed(_logo, 300, heldImage.future);
+      var homeRequests = 0;
+      final batches = <List<String>>[];
+      final requests = <AnimeHeroArtworkRequest>[];
+      final dio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) async {
+              final path = request.uri.path;
+              Object response;
+              if (path.endsWith('/Settings/home_sections2')) {
+                response = {
+                  'fields': FirestoreValueCodec.encodeFields({
+                    'sections': [
+                      {
+                        'title': 'مميز هذا الموسم',
+                        'type': 'carousel',
+                        'index_name': 'series_fav_count_desc',
+                        'order': 1,
+                        'hits_per_page': 10,
+                        'enabled': true,
+                      },
+                    ],
+                  }),
+                };
+              } else if (path.endsWith('/Settings/constants')) {
+                response = {
+                  'fields': FirestoreValueCodec.encodeFields({
+                    'search_settings': {
+                      'app_id_v3': 'FIXTURE',
+                      'api_key': 'fixture-search-key',
+                      'is_search_active': true,
+                    },
+                  }),
+                };
+              } else if (path.endsWith('/series_fav_count_desc/query')) {
+                homeRequests++;
+                final data = request.data as Map<String, dynamic>;
+                final params = Uri.splitQueryString(data['params'] as String);
+                final fields = (jsonDecode(
+                  params['attributesToRetrieve']!,
+                ) as List<Object?>).cast<String>();
+                expect(
+                  fields,
+                  containsAll([
+                    'cover_uri',
+                    'mal_id',
+                    'malId',
+                    'malID',
+                    'aniList_id',
+                    'imdb_id',
+                    'details',
+                  ]),
+                );
+                // Honor the actual Algolia mask: an ID omitted from the wire
+                // request cannot appear in the response even in a fixture.
+                final hit = {
+                  'objectID': 'hero',
+                  'name': _title,
+                  'type': 'مسلسل',
+                  'cover_uri': _cover,
+                  'tags': [_genre],
+                  'mal_id': 62978,
+                  'details': {'anilistId': '202503'},
+                };
+                response = {
+                  'hits': [
+                    Map.fromEntries(
+                      hit.entries.where((entry) => fields.contains(entry.key)),
+                    ),
+                  ],
+                  'nbPages': 1,
+                };
+              } else if (path.endsWith('documents:batchGet')) {
+                final data = request.data as Map<String, dynamic>;
+                final mask = data['mask'] as Map<String, dynamic>;
+                expect(mask['fieldPaths'], contains('imdb_id'));
+                final documents = (data['documents'] as List<Object?>)
+                    .cast<String>();
+                batches.add(documents);
+                await heldSeed.future;
+                response = [
+                  for (final document in documents)
+                    {
+                      'found': {
+                        'name': document,
+                        'fields': FirestoreValueCodec.encodeFields({
+                          'name': _title,
+                          'type': 'مسلسل',
+                          'cover_uri': _cover,
+                          'imdb_id': _imdbId,
+                          'mal_id': 62978,
+                        }),
+                      },
+                    },
+                ];
+              } else {
+                fail('Unexpected Home request: ${request.method} $path');
+              }
+              handler.resolve(
+                Response<Object>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: response,
+                ),
+              );
+            },
+          ),
+        );
+      addTearDown(dio.close);
+      final source = _NativeSource(dio, storage);
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          activeProviderProvider.overrideWithValue(source),
+          extensionManagerProvider.overrideWithValue([source]),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+          continueWatchingProvider.overrideWith(_History.new),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+          homeMalRankingPageProvider.overrideWith(
+            (_, _) async => const ProviderMediaPage(
+              items: [],
+              nextOffset: 0,
+              hasMore: false,
+            ),
+          ),
+          animeHeroArtworkProvider.overrideWith((_, request) {
+            requests.add(request);
+            return heldLogo.future;
+          }),
+        ],
+      );
+      addTearDown(container.dispose);
+      final semantics = tester.ensureSemantics();
+      addTearDown(semantics.dispose);
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: _app(const HomeScreen()),
+        ),
+      );
+      for (var i = 0; i < 10 && batches.isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      final carousel = find.byType(HomeHeroCarousel);
+      final poster = find.descendant(
+        of: carousel,
+        matching: find.byType(FallbackPosterImage),
+      );
+      expect(
+        tester.widget<HomeHeroCarousel>(carousel).movies.single.imdbId,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<HomeHeroCarousel>(carousel)
+            .movies
+            .single
+            .artworkLookupMalId,
+        62978,
+      );
+      expect(tester.widget<FallbackPosterImage>(poster).imageUrl, _cover);
+      final bannerState = tester.state<State<FallbackPosterImage>>(poster);
+      expect(find.text(_title), findsOneWidget);
+      expect(find.text(_genre), findsOneWidget);
+      expect(homeRequests, 1);
+      expect(
+        batches,
+        hasLength(1),
+      ); // Existing visible-card warmup, not the logo.
+      expect(requests, isEmpty);
+
+      final settings = container.read(generalSettingsProvider.notifier);
+      await settings.setCinematicAnimeDetails(true);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(_title), findsOneWidget);
+      expect(find.text(_genre), findsNothing);
+      expect(_fallbackFinder, findsOneWidget);
+      expect(requests.single.imdbId, isNull);
+      expect(requests.single.malId, 62978);
+      expect(requests.single.aniListId, 202503);
+      expect(requests.single.includeBanner, isFalse);
+      expect(batches, hasLength(1));
+      expect(
+        heldSeed.isCompleted,
+        isFalse,
+      ); // Actual logo can start even with a held normal details warmup.
+      final fallbackBottom = tester.getRect(_fallbackFinder).bottom;
+      expect(fallbackBottom, closeTo(tester.getRect(carousel).bottom - 30, .5));
+
+      expect(batches.single.single, endsWith('/anime_list/hero'));
+      expect(_logoFinder, findsNothing);
+
+      heldLogo.complete(const (logoUrl: _logo, bannerUrl: null));
+      await tester.pump();
+      await tester.pump();
+      expect(_fallbackFinder, findsOneWidget);
+      expect(_logoFinder, findsNothing); // A URL is not yet a painted image.
+      final pending = await _frame(
+        tester,
+        captureName: 'home-hero-cinematic-title-loading-ar',
+      );
+
+      heldImage.complete(_logoFrame());
+      await tester.pump();
+      await tester.pump();
+      expect(_logoFinder, findsOneWidget);
+      expect(find.text(_title), findsNothing);
+      expect(find.bySemanticsLabel(_title), findsOneWidget);
+      final raw = find.descendant(
+        of: _logoFinder,
+        matching: find.byType(RawImage),
+      );
+      final image = tester.widget<RawImage>(raw).image!;
+      final sourceSize = Size(image.width.toDouble(), image.height.toDouble());
+      final slot = tester.getRect(raw);
+      final fitted = Alignment.bottomCenter.inscribe(
+        applyBoxFit(BoxFit.contain, sourceSize, slot.size).destination,
+        slot,
+      );
+      final point =
+          fitted.topLeft + Offset(fitted.width * .5, fitted.height * .52);
+      final ready = await _frame(
+        tester,
+        captureName: 'home-hero-cinematic-cinemeta-ar',
+      );
+      expect(
+        _pixel(ready, point),
+        0x9eeffcff,
+      ); // Real logo accent in the frame.
+      expect(_pixel(pending, point), isNot(_pixel(ready, point)));
+      expect(
+        tester.state<State<FallbackPosterImage>>(poster),
+        same(bannerState),
+      );
+
+      await settings.setCinematicAnimeDetails(false);
+      await tester.pump();
+      expect(_logoFinder, findsNothing);
+      expect(find.text(_title), findsOneWidget);
+      expect(find.text(_genre), findsOneWidget);
+      expect(homeRequests, 1);
+      expect(requests, hasLength(1));
+      expect(batches, hasLength(1));
+      heldSeed.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(requests, hasLength(1));
+      expect(batches, hasLength(1));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'invalid image leaves the title and never uses the old AniZip logo',
+    (tester) async {
+      _prepare(tester);
+      final image = Completer<ImageInfo>();
+      await _seed(_logo, 300, image.future);
+      final item = MultimediaItem(
+        title: _title,
+        url: 'https://hero-cinematic.fixture.invalid/title/known',
+        posterUrl: '',
+        imdbId: _imdbId,
+        logoUrl: _oldLogo,
+        contentType: MultimediaContentType.anime,
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(),
+            ),
+            animeHeroArtworkProvider.overrideWith((_, request) {
+              expect(request.imdbId, _imdbId);
+              return const (logoUrl: _logo, bannerUrl: null);
+            }),
+          ],
+          child: _app(
+            Scaffold(
+              body: HomeHeroCarousel(
+                movies: [item],
+                cinematicAnimeDetails: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(_fallbackFinder, findsOneWidget);
+      image.completeError(StateError('Corrupt Cinemeta logo fixture'));
+      await tester.pump();
+      await tester.pump();
+      expect(_logoFinder, findsNothing);
+      expect(find.text(_title), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((widget) {
+          if (widget is! Image) return false;
+          final provider = widget.image;
+          final source = provider is ResizeImage
+              ? provider.imageProvider
+              : provider;
+          return source is CachedNetworkImageProvider && source.url == _oldLogo;
+        }),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets('only mounted anime captions request artwork across slides', (
+    tester,
+  ) async {
+    _prepare(tester);
+    final ids = <int?>[];
+    final controller = Completer<HeroCarouselController>();
+    MultimediaItem item(
+      int id, {
+      MultimediaContentType type = MultimediaContentType.anime,
+    }) => MultimediaItem(
+      title: 'Title $id',
+      url: 'https://hero-cinematic.fixture.invalid/$id',
+      posterUrl: '',
+      contentType: type,
+      tags: const [_genre],
+      syncData: {'malId': '$id'},
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+          animeHeroArtworkProvider.overrideWith((_, request) {
+            ids.add(request.malId);
+            return const (logoUrl: null, bannerUrl: null);
+          }),
+        ],
+        child: _app(
+          Scaffold(
+            body: HomeHeroCarousel(
+              movies: [
+                item(1),
+                item(2, type: MultimediaContentType.manga),
+                item(3),
+                item(4),
+              ],
+              cinematicAnimeDetails: true,
+              onControllerReady: controller.complete,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(ids, [1]);
+    expect(find.text('Title 1'), findsOneWidget);
+    expect(
+      tester.getRect(_fallbackFinder).bottom,
+      lessThan(tester.getRect(find.byKey(const ValueKey('hcd_0'))).top),
+    );
+    final controls = await controller.future;
+    controls.nextPage();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 440));
+    await tester.pump();
+    expect(ids, [1]);
+    expect(find.text('Title 2'), findsOneWidget);
+    expect(find.text(_genre), findsOneWidget);
+    controls.nextPage();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 440));
+    await tester.pump();
+    expect(ids, [1, 3]);
+    expect(find.text('Title 3'), findsOneWidget);
+    expect(_fallbackFinder, findsOneWidget);
+    expect(_logoFinder, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+}

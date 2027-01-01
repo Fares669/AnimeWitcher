@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:animewitcher/core/services/animap_service.dart';
 import 'package:animewitcher/features/skip/data/anime_id_mappings.dart';
 import 'package:animewitcher/features/skip/data/mal_id_resolver.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -27,8 +28,11 @@ List<Map<String, Object?>> _rows({bool updated = false}) => [
   {
     'mal_id': _mal + 4,
     'anilist_id': [_ani + 3],
-    'tmdb_id': [{'id': _tmdb + 3, 'type': 'tv'}],
+    'tmdb_id': [
+      {'id': _tmdb + 3, 'type': 'tv'},
+    ],
     'tvdb_id': [_tvdb + 3],
+    'imdb_id': ['tt1234567'],
   },
   {
     'mal_id': _mal + 1,
@@ -38,7 +42,7 @@ List<Map<String, Object?>> _rows({bool updated = false}) => [
       {'id': _tmdb + (updated ? 99 : 1), 'type': 'tv'},
     ],
     'tvdb_id': [_tvdb + 1, _tvdb + 1],
-    'imdb_id': ['tt12345', 'tt54321'],
+    'imdb_id': ['tt0012345', 'tt0054321'],
     'title': _titleMarker,
     'synonyms': List.filled(100, _titleMarker),
     'unused_artwork': 'https://fixture.invalid/unused.webp',
@@ -46,14 +50,20 @@ List<Map<String, Object?>> _rows({bool updated = false}) => [
   {
     'mal_id': _mal + 2,
     'anilist_id': [_ani + 22, _ani + 2],
-    'tmdb_id': [{'id': _tmdb + 2, 'type': 'movie'}],
+    'tmdb_id': [
+      {'id': _tmdb + 2, 'type': 'movie'},
+    ],
+    'imdb_id': ['tt48276204', 'tt48276204'],
     'tvdb_id': [_tvdb + 2],
   },
   {
     'mal_id': _mal + 3,
     'anilist_id': [_ani + 3],
-    'tmdb_id': [{'id': _tmdb + 3, 'type': 'tv'}],
+    'tmdb_id': [
+      {'id': _tmdb + 3, 'type': 'tv'},
+    ],
     'tvdb_id': [_tvdb + 3],
+    'imdb_id': ['tt1234567'],
   },
   {
     'mal_id': _mal + 5,
@@ -102,15 +112,21 @@ ResponseBody _wire(
   String? tag,
   String? length,
   String? encoding,
-}) => ResponseBody.fromString(body, status, headers: {
-  Headers.contentTypeHeader: [Headers.jsonContentType],
-  if (tag != null) 'etag': [tag],
-  if (length != null) 'content-length': [length],
-  if (encoding != null) 'content-encoding': [encoding],
-});
+}) => ResponseBody.fromString(
+  body,
+  status,
+  headers: {
+    Headers.contentTypeHeader: [Headers.jsonContentType],
+    if (tag != null) 'etag': [tag],
+    if (length != null) 'content-length': [length],
+    if (encoding != null) 'content-encoding': [encoding],
+  },
+);
 
 class _Run {
-  _Run(this.dir, FutureOr<ResponseBody> Function(RequestOptions) respond, {
+  _Run(
+    this.dir,
+    FutureOr<ResponseBody> Function(RequestOptions) respond, {
     int maximumBodyBytes = 24 * 1024 * 1024,
   }) {
     adapter = FirestoreWireAdapter(respond);
@@ -150,7 +166,10 @@ Future<_Run> _seed(Directory dir) async {
   return run;
 }
 
-Future<AniMapMatch> _first(AniMapService service, {bool updated = false}) async {
+Future<AniMapMatch> _first(
+  AniMapService service, {
+  bool updated = false,
+}) async {
   final match = (await service.lookup(malId: _mal + 1))!;
   expect(match.malId, _mal + 1);
   expect(match.aniListIds, [_ani + 1]);
@@ -173,14 +192,25 @@ void main() {
       await release.future;
       // Native Dio decompresses gzip. Here the adapter supplies that decoded
       // stream and preserves a smaller compressed Content-Length.
-      return _wire(jsonEncode(_rows()), tag: _tag1, length: '123', encoding: 'gzip');
+      return _wire(
+        jsonEncode(_rows()),
+        tag: _tag1,
+        length: '123',
+        encoding: 'gzip',
+      );
     });
-    addTearDown(() { if (!release.isCompleted) release.complete(); });
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
     final starting = run.service.refreshOnLaunch();
     expect(identical(starting, run.service.refreshOnLaunch()), isTrue);
     await arrived.future.timeout(const Duration(seconds: 5));
-    expect(await run.service.lookup(malId: _mal + 1)
-        .timeout(const Duration(seconds: 2)), isNull);
+    expect(
+      await run.service
+          .lookup(malId: _mal + 1)
+          .timeout(const Duration(seconds: 2)),
+      isNull,
+    );
     expect(run.adapter.requests, hasLength(1));
     release.complete();
     await starting;
@@ -191,15 +221,33 @@ void main() {
     final first = await _first(run.service);
     final reverse = (await run.service.lookup(aniListId: _ani + 1))!;
     expect(reverse.malId, first.malId);
-    expect((await run.service.lookup(malId: _mal + 2, aniListId: _ani + 22))!
-        .tmdb.single.type, AniMapMediaType.movie);
+    expect(
+      (await run.service.lookup(
+        malId: _mal + 2,
+        aniListId: _ani + 22,
+      ))!.tmdb.single.type,
+      AniMapMediaType.movie,
+    );
     expect((await run.service.lookup(aniListId: _ani + 22))!.malId, _mal + 2);
     expect(await run.service.lookup(aniListId: _ani + 3), isNull);
-    expect((await run.service.lookup(malId: _mal + 3, aniListId: _ani + 3))!
-        .tmdb.single.sharedAcrossMal, isTrue);
-    expect((await run.service.lookup(malId: _mal + 4, aniListId: _ani + 3))!
-        .tmdb.single.sharedAcrossMal, isTrue);
-    expect(await run.service.lookup(malId: _mal + 1, aniListId: _ani + 2), isNull);
+    expect(
+      (await run.service.lookup(
+        malId: _mal + 3,
+        aniListId: _ani + 3,
+      ))!.tmdb.single.sharedAcrossMal,
+      isTrue,
+    );
+    expect(
+      (await run.service.lookup(
+        malId: _mal + 4,
+        aniListId: _ani + 3,
+      ))!.tmdb.single.sharedAcrossMal,
+      isTrue,
+    );
+    expect(
+      await run.service.lookup(malId: _mal + 1, aniListId: _ani + 2),
+      isNull,
+    );
     final multiple = (await run.service.lookup(malId: _mal + 5))!;
     expect(multiple.tmdb.map((target) => (target.id, target.type)), [
       (_tmdb + 5, AniMapMediaType.tv),
@@ -219,8 +267,117 @@ void main() {
     final saved = utf8.decode(bytes, allowMalformed: true);
     expect(saved, isNot(contains(_titleMarker)));
     expect(saved, isNot(contains('https://fixture.invalid/unused.webp')));
-    expect(saved, isNot(contains('tt12345')));
+    expect(saved, isNot(contains('tt0012345')));
+    expect(saved, isNot(contains('tt48276204')));
     expect(bytes.length, lessThan(utf8.encode(jsonEncode(_rows())).length));
+  });
+
+  test('IMDb resolves only one canonical alias and rejects shared or contradictory work IDs', () async {
+    final run = await _seed(await _directory());
+    final service = run.service;
+    expect((await service.lookup(malId: _mal + 2))!.imdbId, 'tt48276204');
+    expect((await service.lookup(malId: _mal + 1))!.hasImdbAliases, isTrue);
+    expect((await service.lookup(malId: _mal + 1))!.imdbId, isNull);
+    expect((await service.lookup(malId: _mal + 3))!.imdbId, isNull);
+    expect((await service.lookup(malId: _mal + 4))!.imdbId, isNull);
+    expect(
+      await service.resolveImdbId(malId: _mal + 2, aniListId: _ani + 22),
+      'tt48276204',
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 2, declared: 'tt1234567'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 1, declared: 'tt0012345'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 6, declared: 'tt1234567'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 6, declared: 'tt48276204'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 6, declared: 'tt0012345'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(malId: _mal + 6, declared: 'tt0000001'),
+      'tt0000001',
+    );
+    expect(
+      await service.resolveImdbId(aniListId: _ani + 3, declared: 'tt0000001'),
+      isNull,
+    );
+    expect(
+      await service.resolveImdbId(
+        malId: _mal + 2,
+        aniListId: _ani + 1,
+        declared: 'tt48276204',
+      ),
+      isNull,
+    );
+    expect(await service.resolveImdbId(declared: 'tt123'), isNull);
+    expect(await service.resolveImdbId(declared: 'tt4294967296'), isNull);
+    final reopened = _Run(run.dir, (_) => throw StateError('offline lookup'));
+    expect(await reopened.service.resolveImdbId(malId: _mal + 2), 'tt48276204');
+    expect(reopened.adapter.requests, isEmpty);
+  });
+
+  test('v1 snapshot still resolves skip IDs, migrates without ETag, and then resumes 304', () async {
+    final dir = await _directory();
+    // The precise original v1 header, row layout, checksum, and validator.
+    final tag = utf8.encode(_tag1);
+    final words = [1, _mal + 1, 1, 1, 1, _ani + 1, (_tmdb + 1) * 2, _tvdb + 1];
+    final end = 16 + tag.length + words.length * 4;
+    final bytes = Uint8List(end + 32);
+    final data = ByteData.sublistView(bytes);
+    data.setUint32(0, 0x41574d50, Endian.little);
+    data.setUint32(4, 1, Endian.little);
+    data.setUint32(8, tag.length, Endian.little);
+    data.setUint32(12, words.length, Endian.little);
+    bytes.setRange(16, 16 + tag.length, tag);
+    for (var i = 0; i < words.length; i++) {
+      data.setUint32(16 + tag.length + i * 4, words[i], Endian.little);
+    }
+    bytes.setRange(
+      end,
+      bytes.length,
+      sha256.convert(Uint8List.sublistView(bytes, 0, end)).bytes,
+    );
+    final disk = File(p.join(dir.path, aniMapCacheFileName));
+    await disk.writeAsBytes(bytes, flush: true);
+
+    final failed = _Run(dir, (request) {
+      _expectExport(request, null);
+      return _wire('offline', status: 503);
+    });
+    final old = await _first(failed.service);
+    expect(old.imdbId, isNull);
+    expect(old.hasImdbAliases, isFalse);
+    await failed.service.refreshOnLaunch();
+    expect(await disk.readAsBytes(), bytes);
+    await _first(failed.service);
+
+    final migrated = _Run(dir, (request) {
+      _expectExport(request, null);
+      return _wire(jsonEncode(_rows()), tag: _tag1);
+    });
+    await _first(migrated.service);
+    await migrated.service.refreshOnLaunch();
+    expect(await migrated.service.resolveImdbId(malId: _mal + 2), 'tt48276204');
+    final upgraded = await disk.readAsBytes();
+    expect(ByteData.sublistView(upgraded).getUint32(4, Endian.little), 2);
+
+    final reopened = _Run(dir, (request) {
+      _expectExport(request, _tag1);
+      return _wire('', status: 304, tag: _tag1);
+    });
+    await reopened.service.refreshOnLaunch();
+    expect(await reopened.service.resolveImdbId(malId: _mal + 2), 'tt48276204');
   });
 
   test('native Dio gzip stream bounds decoded bytes and replays a real 304 validator', () async {
@@ -247,7 +404,10 @@ void main() {
           sentBytes.add(0);
         } else {
           response.statusCode = 200;
-          response.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+          response.headers.set(
+            HttpHeaders.contentTypeHeader,
+            'application/json',
+          );
           response.headers.set(HttpHeaders.contentEncodingHeader, 'gzip');
           response.contentLength = compressed.length;
           response.add(compressed);
@@ -267,13 +427,17 @@ void main() {
 
     AniMapService native(String? expectedEtag, {int? max}) {
       final dio = Dio();
-      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
-        _expectExport(options, expectedEtag);
-        // Rewire only this synthetic test request before the native adapter.
-        // It still exercises the production service's streaming/options.
-        options.path = 'http://127.0.0.1:${server.port}/export';
-        handler.next(options);
-      }));
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            _expectExport(options, expectedEtag);
+            // Rewire only this synthetic test request before the native adapter.
+            // It still exercises the production service's streaming/options.
+            options.path = 'http://127.0.0.1:${server.port}/export';
+            handler.next(options);
+          },
+        ),
+      );
       addTearDown(dio.close);
       return AniMapService(
         dio: dio,
@@ -287,8 +451,11 @@ void main() {
     await tooBig.refreshOnLaunch();
     expect(await tooBig.lookup(malId: _mal + 1), isNull);
     final file = File(p.join(dir.path, aniMapCacheFileName));
-    expect(await file.exists(), isFalse,
-        reason: 'Compressed length passed cap; actual decoded stream did not');
+    expect(
+      await file.exists(),
+      isFalse,
+      reason: 'Compressed length passed cap; actual decoded stream did not',
+    );
 
     final good = native(null);
     await good.refreshOnLaunch();
@@ -315,7 +482,9 @@ void main() {
       await release.future;
       return _wire('', status: 304, tag: _tag1);
     });
-    addTearDown(() { if (!release.isCompleted) release.complete(); });
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
     final refreshing = next.service.refreshOnLaunch();
     await arrived.future.timeout(const Duration(seconds: 5));
     await _first(next.service).timeout(const Duration(seconds: 2));
@@ -351,28 +520,120 @@ void main() {
     final oldBytes = await old.disk.readAsBytes();
     final valid = jsonEncode(_rows(updated: true));
     final attempts = <({String name, ResponseBody Function() body, int max})>[
-      (name: '503', body: () => _wire('Unavailable', status: 503), max: 24 * 1024 * 1024),
-      (name: 'bad-json', body: () => _wire('[{"mal_id":', tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'shape', body: () => _wire('{"rows":[]}', tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'partial', body: () => _wire(jsonEncode([_rows(updated: true).first]), tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'duplicate-mal', body: () => _wire(jsonEncode([..._rows(), _rows().first]), tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'invalid-type', body: () => _wire(jsonEncode([
-        ..._rows(), {'mal_id': _mal + 20, 'tmdb_id': [{'id': 123, 'type': 'unknown'}]},
-      ]), tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'bad-alias', body: () => _wire(jsonEncode([
-        ..._rows(), {'mal_id': _mal + 21, 'anilist_id': ['12']},
-      ]), tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'bad-tmdb-id', body: () => _wire(jsonEncode([
-        ..._rows(), {'mal_id': _mal + 22, 'tmdb_id': [{'id': 0, 'type': 'tv'}]},
-      ]), tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'declared-truncation', body: () => _wire(valid, tag: _tag2,
-        length: '${utf8.encode(valid).length + 1}'), max: 24 * 1024 * 1024),
-      (name: 'declared-oversize', body: () => _wire(valid, tag: _tag2,
-        length: '10000'), max: 128),
-      (name: 'decoded-oversize', body: () => _wire(valid, tag: _tag2,
-        length: '12', encoding: 'gzip'), max: 128),
-      (name: 'empty-body', body: () => _wire('', tag: _tag2), max: 24 * 1024 * 1024),
-      (name: 'nonempty-304', body: () => _wire('unexpected body', status: 304, tag: _tag2), max: 24 * 1024 * 1024),
+      (
+        name: '503',
+        body: () => _wire('Unavailable', status: 503),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'bad-json',
+        body: () => _wire('[{"mal_id":', tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'shape',
+        body: () => _wire('{"rows":[]}', tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'partial',
+        body: () => _wire(jsonEncode([_rows(updated: true).first]), tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'duplicate-mal',
+        body: () => _wire(jsonEncode([..._rows(), _rows().first]), tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'invalid-type',
+        body: () => _wire(
+          jsonEncode([
+            ..._rows(),
+            {
+              'mal_id': _mal + 20,
+              'tmdb_id': [
+                {'id': 123, 'type': 'unknown'},
+              ],
+            },
+          ]),
+          tag: _tag2,
+        ),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'bad-alias',
+        body: () => _wire(
+          jsonEncode([
+            ..._rows(),
+            {
+              'mal_id': _mal + 21,
+              'anilist_id': ['12'],
+            },
+          ]),
+          tag: _tag2,
+        ),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'bad-tmdb-id',
+        body: () => _wire(
+          jsonEncode([
+            ..._rows(),
+            {
+              'mal_id': _mal + 22,
+              'tmdb_id': [
+                {'id': 0, 'type': 'tv'},
+              ],
+            },
+          ]),
+          tag: _tag2,
+        ),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'bad-imdb-id',
+        body: () => _wire(
+          jsonEncode([
+            ..._rows(),
+            {
+              'mal_id': _mal + 23,
+              'imdb_id': ['tt4294967296'],
+            },
+          ]),
+          tag: _tag2,
+        ),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'declared-truncation',
+        body: () => _wire(
+          valid,
+          tag: _tag2,
+          length: '${utf8.encode(valid).length + 1}',
+        ),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'declared-oversize',
+        body: () => _wire(valid, tag: _tag2, length: '10000'),
+        max: 128,
+      ),
+      (
+        name: 'decoded-oversize',
+        body: () => _wire(valid, tag: _tag2, length: '12', encoding: 'gzip'),
+        max: 128,
+      ),
+      (
+        name: 'empty-body',
+        body: () => _wire('', tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
+      (
+        name: 'nonempty-304',
+        body: () => _wire('unexpected body', status: 304, tag: _tag2),
+        max: 24 * 1024 * 1024,
+      ),
     ];
     for (final attempt in attempts) {
       final run = _Run(dir, (request) {
@@ -391,7 +652,10 @@ void main() {
     }
     final offline = _Run(dir, (request) {
       _expectExport(request, _tag1);
-      throw DioException(requestOptions: request, type: DioExceptionType.connectionError);
+      throw DioException(
+        requestOptions: request,
+        type: DioExceptionType.connectionError,
+      );
     });
     await offline.service.refreshOnLaunch();
     await _first(offline.service);
@@ -429,21 +693,30 @@ void main() {
     final seed = await _seed(dir);
     final oldTemp = File('${seed.disk.path}.tmp.123.456');
     await oldTemp.writeAsString('Crash leftover');
-    await oldTemp.setLastModified(DateTime.now().subtract(const Duration(days: 2)));
+    await oldTemp.setLastModified(
+      DateTime.now().subtract(const Duration(days: 2)),
+    );
     final recentTemp = File('${seed.disk.path}.tmp.123.457');
     await recentTemp.writeAsString('Recent temp');
     final unrelated = File('${seed.disk.path}.tmp.not-owned');
     await unrelated.writeAsString('Unrelated file');
-    final run = _Run(dir, (_) =>
-        throw StateError('A local restore must not start a network request'));
+    final run = _Run(
+      dir,
+      (_) =>
+          throw StateError('A local restore must not start a network request'),
+    );
     await _first(run.service);
     expect(await oldTemp.exists(), isFalse);
     expect(await recentTemp.exists(), isTrue);
     expect(await unrelated.exists(), isTrue);
     expect(run.adapter.requests, isEmpty);
 
-    final pendingRun = _Run(dir, (_) =>
-        throw StateError('Deferred cold launch must not recreate reset metadata'));
+    final pendingRun = _Run(
+      dir,
+      (_) => throw StateError(
+        'Deferred cold launch must not recreate reset metadata',
+      ),
+    );
     var created = 0;
     final process = AniMapProcess(() {
       created++;
@@ -462,30 +735,35 @@ void main() {
     expect(pendingRun.adapter.requests, isEmpty);
   });
 
-  test('factory reset cancels held refresh and cannot recreate the public file', () async {
-    final dir = await _directory();
-    await _seed(dir);
-    final arrived = Completer<void>();
-    final release = Completer<void>();
-    final next = _Run(dir, (request) async {
-      _expectExport(request, _tag1);
-      arrived.complete();
-      await release.future;
-      return _wire(jsonEncode(_rows(updated: true)), tag: _tag2);
-    });
-    addTearDown(() { if (!release.isCompleted) release.complete(); });
-    final launch = next.service.refreshOnLaunch();
-    await arrived.future.timeout(const Duration(seconds: 5));
-    await _first(next.service);
-    final resetting = next.service.clearForReset(dir);
-    release.complete();
-    await resetting;
-    await launch;
-    expect(await next.disk.exists(), isFalse);
-    expect(await next.service.lookup(malId: _mal + 1), isNull);
-    await next.service.refreshOnLaunch();
-    expect(next.adapter.requests, hasLength(1));
-  });
+  test(
+    'factory reset cancels held refresh and cannot recreate the public file',
+    () async {
+      final dir = await _directory();
+      await _seed(dir);
+      final arrived = Completer<void>();
+      final release = Completer<void>();
+      final next = _Run(dir, (request) async {
+        _expectExport(request, _tag1);
+        arrived.complete();
+        await release.future;
+        return _wire(jsonEncode(_rows(updated: true)), tag: _tag2);
+      });
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final launch = next.service.refreshOnLaunch();
+      await arrived.future.timeout(const Duration(seconds: 5));
+      await _first(next.service);
+      final resetting = next.service.clearForReset(dir);
+      release.complete();
+      await resetting;
+      await launch;
+      expect(await next.disk.exists(), isFalse);
+      expect(await next.service.lookup(malId: _mal + 1), isNull);
+      await next.service.refreshOnLaunch();
+      expect(next.adapter.requests, hasLength(1));
+    },
+  );
 
   test('actual skip ID resolvers prefer exact local MAL/AniList matches, retain legacy fallback and media type', () async {
     final dir = await _directory();
@@ -502,18 +780,29 @@ void main() {
       final ani = int.tryParse(query['anilist_id'] ?? '');
       if (mal == _mal + 6) return _wire('Unavailable', status: 503);
       if (ani == _ani + 3 || ani == _ani + 6) {
-        return _wire(jsonEncode({'mappings': {
-          'mal_id': _mal + 3, 'themoviedb_id': 990003,
-          'thetvdb_id': 995003, 'anilist_id': ani,
-        }}));
+        return _wire(
+          jsonEncode({
+            'mappings': {
+              'mal_id': _mal + 3,
+              'themoviedb_id': 990003,
+              'thetvdb_id': 995003,
+              'anilist_id': ani,
+            },
+          }),
+        );
       }
       expect(mal, anyOf(_mal + 1, _mal + 2, _mal + 3, _mal + 5));
       final id = mal!;
-      return _wire(jsonEncode({'mappings': {
-        'mal_id': id, 'imdb_id': 'tt123456',
-        'themoviedb_id': 990000 + (id - _mal),
-        'thetvdb_id': 995000 + (id - _mal),
-      }}));
+      return _wire(
+        jsonEncode({
+          'mappings': {
+            'mal_id': id,
+            'imdb_id': 'tt123456',
+            'themoviedb_id': 990000 + (id - _mal),
+            'thetvdb_id': 995000 + (id - _mal),
+          },
+        }),
+      );
     });
     final dio = Dio()..httpClientAdapter = adapter;
     addTearDown(dio.close);
@@ -521,7 +810,9 @@ void main() {
     final resolver = MalIdResolver(dio, null, seeded.service);
 
     final tv = (await mappings.byMalId(
-      _mal + 1, aniListId: _ani + 1, isMovie: false,
+      _mal + 1,
+      aniListId: _ani + 1,
+      isMovie: false,
     ))!;
     expect(tv.tmdbId, _tmdb + 1);
     expect(tv.tmdbType, AniMapMediaType.tv);
@@ -534,10 +825,12 @@ void main() {
     expect(movie.tmdbId, _tmdb + 2);
     expect(movie.tmdbType, AniMapMediaType.movie);
     expect(await resolver.resolveExternalIds(aniListId: _ani + 2), _mal + 2);
-    expect(await resolver.resolveForItem(syncData: {
-      'malId': '${_mal + 9}',
-      'anilistId': '${_ani + 1}',
-    }), _mal + 9); // Existing explicit MAL identity wins.
+    expect(
+      await resolver.resolveForItem(
+        syncData: {'malId': '${_mal + 9}', 'anilistId': '${_ani + 1}'},
+      ),
+      _mal + 9,
+    ); // Existing explicit MAL identity wins.
     expect(fallbackCalls, isEmpty);
 
     // Wrong requested media kind, shared TV work, ambiguous TMDB targets,
@@ -545,7 +838,10 @@ void main() {
     expect((await mappings.byMalId(_mal + 2, isMovie: false))?.tmdbId, 990002);
     expect((await mappings.byMalId(_mal + 3, isMovie: false))?.tmdbId, 990003);
     expect((await mappings.byMalId(_mal + 5, isMovie: false))?.tmdbId, 990005);
-    expect((await mappings.byMalId(_mal + 1, aniListId: _ani + 2))?.tmdbId, 990001);
+    expect(
+      (await mappings.byMalId(_mal + 1, aniListId: _ani + 2))?.tmdbId,
+      990001,
+    );
     final tvdbOnly = (await mappings.byMalId(_mal + 6, isMovie: false))!;
     expect(tvdbOnly.tvdbId, _tvdb + 6);
     expect(tvdbOnly.tmdbId, isNull);
@@ -566,26 +862,45 @@ void main() {
 
     // A subsequently correct local match still wins over an earlier legacy
     // cached response, and none of these reads requested another export.
-    expect((await mappings.byMalId(_mal + 1, aniListId: _ani + 1,
-      isMovie: false))?.tmdbId, _tmdb + 1);
+    expect(
+      (await mappings.byMalId(
+        _mal + 1,
+        aniListId: _ani + 1,
+        isMovie: false,
+      ))?.tmdbId,
+      _tmdb + 1,
+    );
     expect(fallbackCalls, hasLength(8));
     // Existing per-ID persisted cache remains reachable when the local
     // catalogue has no match, without any new transport.
     final storage = MemoryStorageService();
-    await storage.setString('anime_id_mappings_json', jsonEncode({
-      '${_mal + 88}': {'imdb': 'tt987654', 'tmdb': 988088, 'tvdb': 985088},
-    }));
-    await storage.setString('mal_id_by_title_json', jsonEncode({
-      'anilist:${_ani + 88}': _mal + 88,
-    }));
-    final persisted = await AnimeIdMappings(dio, storage, seeded.service)
-        .byMalId(_mal + 88, isMovie: false);
+    await storage.setString(
+      'anime_id_mappings_json',
+      jsonEncode({
+        '${_mal + 88}': {'imdb': 'tt987654', 'tmdb': 988088, 'tvdb': 985088},
+      }),
+    );
+    await storage.setString(
+      'mal_id_by_title_json',
+      jsonEncode({'anilist:${_ani + 88}': _mal + 88}),
+    );
+    final persisted = await AnimeIdMappings(
+      dio,
+      storage,
+      seeded.service,
+    ).byMalId(_mal + 88, isMovie: false);
     expect(persisted?.imdbId, 'tt987654');
     expect(persisted?.tmdbId, 988088);
     expect(persisted?.tvdbId, 985088);
     expect(persisted?.tmdbType, isNull); // Old untyped fallback unchanged.
-    expect(await MalIdResolver(dio, storage, seeded.service)
-        .resolveExternalIds(aniListId: _ani + 88), _mal + 88);
+    expect(
+      await MalIdResolver(
+        dio,
+        storage,
+        seeded.service,
+      ).resolveExternalIds(aniListId: _ani + 88),
+      _mal + 88,
+    );
     expect(fallbackCalls, hasLength(8));
     expect(seeded.adapter.requests, hasLength(1));
   });

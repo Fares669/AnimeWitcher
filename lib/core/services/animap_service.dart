@@ -37,6 +37,8 @@ final class AniMapMatch {
     List<int> aniListIds,
     List<AniMapTmdbTarget> tmdb,
     List<int> tvdbIds,
+    this.imdbId,
+    this.hasImdbAliases,
   ) : aniListIds = List<int>.unmodifiable(aniListIds),
       tmdb = List<AniMapTmdbTarget>.unmodifiable(tmdb),
       tvdbIds = List<int>.unmodifiable(tvdbIds);
@@ -45,6 +47,14 @@ final class AniMapMatch {
   final List<int> aniListIds;
   final List<AniMapTmdbTarget> tmdb;
   final List<int> tvdbIds;
+
+  /// Only a single IMDb alias owned by this exact MAL row is eligible.
+  /// Several seasons can share a series ID; never silently choose one.
+  final String? imdbId;
+
+  /// True even for an ambiguous/denied IMDb mapping. A caller with its own
+  /// direct ID may distinguish absence from an explicit conflicting mapping.
+  final bool hasImdbAliases;
 }
 
 const aniMapCacheFileName = 'animap-index-v1.bin';
@@ -53,10 +63,29 @@ const _maximumBodyBytes = 24 * 1024 * 1024;
 const _maxRows = 100000;
 const _maxAliases = 128;
 const _maxId = 0x7fffffff;
+const _maxImdb = 0xffffffff;
+final _imdbPattern = RegExp(r'^tt[0-9]{7,10}$');
+
+/// IMDb IDs use at least 7 decimal digits; retain their canonical form.
+int? _parsedImdb(Object? value) {
+  if (value is! String || !_imdbPattern.hasMatch(value)) return null;
+  final number = int.tryParse(value.substring(2));
+  if (number == null ||
+      number <= 0 ||
+      number > _maxImdb ||
+      _formattedImdb(number) != value)
+    return null;
+  return number;
+}
+
+String _formattedImdb(int number) => 'tt${number.toString().padLeft(7, '0')}';
 const _maxWords = 2 * 1024 * 1024;
 const _maxEtagBytes = 512;
 const _magic = 0x41574d50; // AWMP
-const _version = 1;
+// Keep the app-owned file name so v1 remains usable during migration.
+// The header governs the row layout and whether a conditional GET is safe.
+const _legacyVersion = 1;
+const _version = 2;
 const _headerBytes = 16;
 const _checksumBytes = 32;
 const _maxSnapshotBytes =
@@ -65,8 +94,7 @@ const _maxSnapshotBytes =
 Never _invalid(String description) =>
     throw FormatException('Invalid AniMap catalogue: $description');
 
-bool _positiveId(Object? value) =>
-    value is int && value > 0 && value <= _maxId;
+bool _positiveId(Object? value) => value is int && value > 0 && value <= _maxId;
 
 String? _etag(String? raw) {
   if (raw == null || raw.isEmpty || raw.length > _maxEtagBytes) return null;
@@ -91,22 +119,27 @@ int _search(Uint32List sorted, int key) {
 }
 
 /// Compact data shared by both lookup keys. One variable-length row:
-/// [mal, aniCount, tmdbCount, tvdbCount, aniIds..., tmdbPacked..., tvdbIds...].
+/// v2: [mal, aniCount, tmdbCount, tvdbCount, imdbCount, aniIds...,
+/// tmdbPacked..., tvdbIds..., imdbNumbers...]. v1 omits the IMDb count/IDs.
 /// A typed TMDB target is stored as id*2 + (movie ? 1 : 0).
 /// Rows and every alias array are sorted and unique. The persisted form has
 /// only these words. Reverse/ownership indexes are rebuilt off the UI isolate.
 final class _AniMapIndex {
   _AniMapIndex._(
     this.words,
+    this.schemaVersion,
     this.rowCount,
     this.mappedRows,
     this._malOffsets,
     this._aniKeys,
     this._aniRowOffsets,
     this._sharedTmdb,
+    this._imdbKeys,
+    this._imdbRowOffsets,
   );
 
   final Uint32List words;
+  final int schemaVersion;
   final int rowCount;
   final int mappedRows;
   final Uint32List _malOffsets;
@@ -114,32 +147,44 @@ final class _AniMapIndex {
   // offset+1 (zero is an ambiguous AniList -> multiple distinct MAL rows).
   final Uint32List _aniRowOffsets;
   final Uint32List _sharedTmdb;
+  final Uint32List _imdbKeys;
+  // offset+1, 0 if the IMDb title is shared by distinct MAL rows.
+  final Uint32List _imdbRowOffsets;
 
-  static _AniMapIndex validate(Uint32List words, int minimumRows) {
+  static _AniMapIndex validate(Uint32List words, int minimumRows, int version) {
+    if (version != _legacyVersion && version != _version)
+      _invalid('index version');
+    final headerWords = version == _legacyVersion ? 4 : 5;
     if (words.isEmpty || words.length > _maxWords) _invalid('word count');
     final rows = words[0];
-    if (rows < minimumRows || rows > _maxRows ||
-        rows > (words.length - 1) ~/ 4) {
+    if (rows < minimumRows ||
+        rows > _maxRows ||
+        rows > (words.length - 1) ~/ headerWords) {
       _invalid('row count');
     }
     final offsets = Uint32List(rows);
     final reverseAni = <int, int>{};
     final tmdbOwners = <int, int>{};
     final shared = <int>{};
+    final imdbOwners = <int, int>{};
     var at = 1;
     var previousMal = 0;
     var mappedRows = 0;
     for (var i = 0; i < rows; i++) {
-      if (at + 4 > words.length) _invalid('truncated row');
+      if (at + headerWords > words.length) _invalid('truncated row');
       final offset = at;
       final mal = words[at++];
       final aniCount = words[at++];
       final tmdbCount = words[at++];
       final tvdbCount = words[at++];
-      if (!_positiveId(mal) || mal <= previousMal ||
-          aniCount > _maxAliases || tmdbCount > _maxAliases ||
+      final imdbCount = version == _legacyVersion ? 0 : words[at++];
+      if (!_positiveId(mal) ||
+          mal <= previousMal ||
+          aniCount > _maxAliases ||
+          tmdbCount > _maxAliases ||
           tvdbCount > _maxAliases ||
-          at + aniCount + tmdbCount + tvdbCount > words.length) {
+          imdbCount > _maxAliases ||
+          at + aniCount + tmdbCount + tvdbCount + imdbCount > words.length) {
         _invalid('row ordering or length');
       }
       offsets[i] = offset;
@@ -171,6 +216,14 @@ final class _AniMapIndex {
         if (!_positiveId(id) || id <= previous) _invalid('TVDB aliases');
         previous = id;
       }
+      previous = 0;
+      for (var j = 0; j < imdbCount; j++) {
+        final id = words[at++];
+        if (id <= previous || id > _maxImdb) _invalid('IMDb aliases');
+        previous = id;
+        final owner = imdbOwners[id];
+        imdbOwners[id] = owner == null ? offset + 1 : 0;
+      }
     }
     if (at != words.length ||
         mappedRows < (minimumRows ~/ 2).clamp(1, _maxRows)) {
@@ -178,10 +231,18 @@ final class _AniMapIndex {
     }
     final keys = reverseAni.keys.toList()..sort();
     final sharedIds = shared.toList()..sort();
+    final imdbKeys = imdbOwners.keys.toList()..sort();
     return _AniMapIndex._(
-      words, rows, mappedRows, offsets, Uint32List.fromList(keys),
+      words,
+      version,
+      rows,
+      mappedRows,
+      offsets,
+      Uint32List.fromList(keys),
       Uint32List.fromList([for (final key in keys) reverseAni[key]!]),
       Uint32List.fromList(sharedIds),
+      Uint32List.fromList(imdbKeys),
+      Uint32List.fromList([for (final key in imdbKeys) imdbOwners[key]!]),
     );
   }
 
@@ -203,7 +264,8 @@ final class _AniMapIndex {
 
   AniMapMatch? lookup({int? malId, int? aniListId}) {
     if ((malId != null && !_positiveId(malId)) ||
-        (aniListId != null && !_positiveId(aniListId))) return null;
+        (aniListId != null && !_positiveId(aniListId)))
+      return null;
     final int? offset;
     if (malId != null) {
       offset = _byMal(malId);
@@ -220,21 +282,65 @@ final class _AniMapIndex {
     final aniCount = words[offset + 1];
     final tmdbCount = words[offset + 2];
     final tvdbCount = words[offset + 3];
-    var at = offset + 4;
+    final imdbCount = schemaVersion == _legacyVersion ? 0 : words[offset + 4];
+    var at = offset + (schemaVersion == _legacyVersion ? 4 : 5);
     final ani = <int>[for (var i = 0; i < aniCount; i++) words[at++]];
     // If both IDs are known, they must agree on the exact MAL entry.
     if (aniListId != null && !ani.contains(aniListId)) return null;
     final tmdb = <AniMapTmdbTarget>[];
     for (var i = 0; i < tmdbCount; i++) {
       final packed = words[at++];
-      tmdb.add(AniMapTmdbTarget(
-        id: packed ~/ 2,
-        type: packed.isOdd ? AniMapMediaType.movie : AniMapMediaType.tv,
-        sharedAcrossMal: _search(_sharedTmdb, packed) >= 0,
-      ));
+      tmdb.add(
+        AniMapTmdbTarget(
+          id: packed ~/ 2,
+          type: packed.isOdd ? AniMapMediaType.movie : AniMapMediaType.tv,
+          sharedAcrossMal: _search(_sharedTmdb, packed) >= 0,
+        ),
+      );
     }
     final tvdb = <int>[for (var i = 0; i < tvdbCount; i++) words[at++]];
-    return AniMapMatch._(mal, ani, tmdb, tvdb);
+    final imdbPosition = imdbCount == 1 ? _search(_imdbKeys, words[at]) : -1;
+    final imdb = imdbPosition >= 0 && _imdbRowOffsets[imdbPosition] != 0
+        ? _formattedImdb(words[at])
+        : null;
+    return AniMapMatch._(mal, ani, tmdb, tvdb, imdb, imdbCount != 0);
+  }
+
+  String? resolveImdbId({int? malId, int? aniListId, String? declared}) {
+    final direct = _parsedImdb(declared);
+    if (declared != null && direct == null) return null;
+    if ((malId != null && !_positiveId(malId)) ||
+        (aniListId != null && !_positiveId(aniListId)))
+      return null;
+
+    final match = lookup(malId: malId, aniListId: aniListId);
+    final aniPosition = aniListId == null ? -1 : _search(_aniKeys, aniListId);
+    if (match == null &&
+        ((malId != null && _byMal(malId) != null) || aniPosition >= 0)) {
+      // Also catches an ambiguous ANI-only ID and a contradictory pair.
+      return null;
+    }
+    if (match?.hasImdbAliases == true && match?.imdbId == null) return null;
+    final local = match?.imdbId;
+    if (local != null) {
+      return declared == null || declared == local ? local : null;
+    }
+    if (direct == null) return null;
+    final position = _search(_imdbKeys, direct);
+    if (position >= 0) {
+      final owner = _imdbRowOffsets[position] - 1;
+      if (owner < 0 || words[owner + 4] != 1) return null;
+      if (malId != null && words[owner] != malId) return null;
+      if (aniListId != null) {
+        final count = words[owner + 1];
+        var agrees = false;
+        for (var i = 0; i < count; i++) {
+          if (words[owner + 5 + i] == aniListId) agrees = true;
+        }
+        if (!agrees) return null;
+      }
+    }
+    return declared;
   }
 }
 
@@ -243,6 +349,7 @@ typedef _Row = ({
   List<int> ani,
   List<int> tmdb,
   List<int> tvdb,
+  List<int> imdb,
 });
 
 List<int> _aliases(Object? value, String name, {bool typed = false}) {
@@ -264,10 +371,24 @@ List<int> _aliases(Object? value, String name, {bool typed = false}) {
   return ids.toList()..sort();
 }
 
+List<int> _imdbAliases(Object? value) {
+  if (value == null) return const [];
+  if (value is! List || value.length > _maxAliases) _invalid('IMDb aliases');
+  final ids = <int>{};
+  for (final raw in value) {
+    final id = _parsedImdb(raw);
+    if (id == null) _invalid('IMDb id');
+    ids.add(id);
+  }
+  return ids.toList()..sort();
+}
+
 _AniMapIndex _parseExport(Uint8List bytes, int minimumRows) {
   final decoded = jsonDecode(utf8.decode(bytes));
-  if (decoded is! List || decoded.length < minimumRows ||
-      decoded.length > _maxRows) _invalid('export shape');
+  if (decoded is! List ||
+      decoded.length < minimumRows ||
+      decoded.length > _maxRows)
+    _invalid('export shape');
   final rows = <_Row>[];
   final seen = <int>{};
   var wordCount = 1;
@@ -278,9 +399,10 @@ _AniMapIndex _parseExport(Uint8List bytes, int minimumRows) {
     final ani = _aliases(raw['anilist_id'], 'AniList');
     final tmdb = _aliases(raw['tmdb_id'], 'TMDB', typed: true);
     final tvdb = _aliases(raw['tvdb_id'], 'TVDB');
-    wordCount += 4 + ani.length + tmdb.length + tvdb.length;
+    final imdb = _imdbAliases(raw['imdb_id']);
+    wordCount += 5 + ani.length + tmdb.length + tvdb.length + imdb.length;
     if (wordCount > _maxWords) _invalid('export too large');
-    rows.add((mal: mal, ani: ani, tmdb: tmdb, tvdb: tvdb));
+    rows.add((mal: mal, ani: ani, tmdb: tmdb, tvdb: tvdb, imdb: imdb));
   }
   rows.sort((a, b) => a.mal.compareTo(b.mal));
   final words = Uint32List(wordCount);
@@ -291,6 +413,7 @@ _AniMapIndex _parseExport(Uint8List bytes, int minimumRows) {
     words[at++] = row.ani.length;
     words[at++] = row.tmdb.length;
     words[at++] = row.tvdb.length;
+    words[at++] = row.imdb.length;
     for (final id in row.ani) {
       words[at++] = id;
     }
@@ -300,8 +423,11 @@ _AniMapIndex _parseExport(Uint8List bytes, int minimumRows) {
     for (final id in row.tvdb) {
       words[at++] = id;
     }
+    for (final id in row.imdb) {
+      words[at++] = id;
+    }
   }
-  return _AniMapIndex.validate(words, minimumRows);
+  return _AniMapIndex.validate(words, minimumRows, _version);
 }
 
 final class _Snapshot {
@@ -317,7 +443,7 @@ Uint8List _encodeSnapshot(_Snapshot snapshot) {
   final bytes = Uint8List(bodyLength + _checksumBytes);
   final data = ByteData.sublistView(bytes);
   data.setUint32(0, _magic, Endian.little);
-  data.setUint32(4, _version, Endian.little);
+  data.setUint32(4, snapshot.index.schemaVersion, Endian.little);
   data.setUint32(8, tag.length, Endian.little);
   data.setUint32(12, words.length, Endian.little);
   bytes.setRange(_headerBytes, _headerBytes + tag.length, tag);
@@ -326,7 +452,9 @@ Uint8List _encodeSnapshot(_Snapshot snapshot) {
     data.setUint32(at, word, Endian.little);
     at += 4;
   }
-  final digest = sha256.convert(Uint8List.sublistView(bytes, 0, bodyLength)).bytes;
+  final digest = sha256
+      .convert(Uint8List.sublistView(bytes, 0, bodyLength))
+      .bytes;
   bytes.setRange(bodyLength, bytes.length, digest);
   return bytes;
 }
@@ -337,16 +465,20 @@ void _cleanupAniMapTempsSync(String path, {required bool staleOnly}) {
   // process's freshly staged atomic replacement.
   final parent = File(path).parent;
   if (FileSystemEntity.typeSync(parent.path, followLinks: false) !=
-      FileSystemEntityType.directory) return;
+      FileSystemEntityType.directory)
+    return;
   final pattern = RegExp(RegExp.escape(p.basename(path)) + r'\.tmp\.\d+\.\d+$');
   final cutoff = DateTime.now().subtract(const Duration(days: 1));
   for (final entity in parent.listSync(followLinks: false)) {
     if (entity is! File) continue;
     final name = p.basename(entity.path);
     final match = pattern.firstMatch(name);
-    if (match == null || match.start != 0 || match.end != name.length ||
+    if (match == null ||
+        match.start != 0 ||
+        match.end != name.length ||
         FileSystemEntity.typeSync(entity.path, followLinks: false) !=
-            FileSystemEntityType.file) continue;
+            FileSystemEntityType.file)
+      continue;
     try {
       if (staleOnly && !entity.lastModifiedSync().isBefore(cutoff)) continue;
       entity.deleteSync();
@@ -363,7 +495,8 @@ _Snapshot? _readSnapshotSync(String path, int minimumRows) {
     // Optional orphan cleanup must not invalidate a good public snapshot.
   }
   if (FileSystemEntity.typeSync(path, followLinks: false) !=
-      FileSystemEntityType.file) return null;
+      FileSystemEntityType.file)
+    return null;
   final file = File(path);
   final opened = file.openSync();
   final Uint8List bytes;
@@ -380,22 +513,26 @@ _Snapshot? _readSnapshotSync(String path, int minimumRows) {
     opened.closeSync();
   }
   final data = ByteData.sublistView(bytes);
+  final version = data.getUint32(4, Endian.little);
   if (data.getUint32(0, Endian.little) != _magic ||
-      data.getUint32(4, Endian.little) != _version) _invalid('file version');
+      (version != _legacyVersion && version != _version))
+    _invalid('file version');
   final tagLength = data.getUint32(8, Endian.little);
   final wordCount = data.getUint32(12, Endian.little);
   final end = _headerBytes + tagLength + wordCount * 4;
-  if (tagLength > _maxEtagBytes || wordCount == 0 ||
-      wordCount > _maxWords || end + _checksumBytes != bytes.length) {
+  if (tagLength > _maxEtagBytes ||
+      wordCount == 0 ||
+      wordCount > _maxWords ||
+      end + _checksumBytes != bytes.length) {
     _invalid('file layout');
   }
   final digest = sha256.convert(Uint8List.sublistView(bytes, 0, end)).bytes;
   for (var i = 0; i < digest.length; i++) {
     if (digest[i] != bytes[end + i]) _invalid('file checksum');
   }
-  final rawTag = utf8.decode(Uint8List.sublistView(
-    bytes, _headerBytes, _headerBytes + tagLength,
-  ));
+  final rawTag = utf8.decode(
+    Uint8List.sublistView(bytes, _headerBytes, _headerBytes + tagLength),
+  );
   final tag = _etag(rawTag);
   if (rawTag.isNotEmpty && tag == null) _invalid('file ETag');
   final words = Uint32List(wordCount);
@@ -404,17 +541,20 @@ _Snapshot? _readSnapshotSync(String path, int minimumRows) {
     words[i] = data.getUint32(at, Endian.little);
     at += 4;
   }
-  return _Snapshot(_AniMapIndex.validate(words, minimumRows), tag);
+  return _Snapshot(_AniMapIndex.validate(words, minimumRows, version), tag);
 }
 
-_Snapshot _commitExportSync((
-  String path,
-  TransferableTypedData body,
-  String? etag,
-  int minimumRows,
-  int oldRows,
-  int oldMappedRows,
-) input) {
+_Snapshot _commitExportSync(
+  (
+    String path,
+    TransferableTypedData body,
+    String? etag,
+    int minimumRows,
+    int oldRows,
+    int oldMappedRows,
+  )
+  input,
+) {
   final (path, body, etag, minimumRows, oldRows, oldMappedRows) = input;
   final index = _parseExport(body.materialize().asUint8List(), minimumRows);
   // An unexpectedly partial export must not evict a good offline catalogue.
@@ -427,7 +567,8 @@ _Snapshot _commitExportSync((
   final target = File(path);
   final kind = FileSystemEntity.typeSync(path, followLinks: false);
   if (kind != FileSystemEntityType.notFound &&
-      kind != FileSystemEntityType.file) _invalid('unsafe snapshot path');
+      kind != FileSystemEntityType.file)
+    _invalid('unsafe snapshot path');
   final temp = File('$path.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}');
   var created = false;
   try {
@@ -438,8 +579,10 @@ _Snapshot _commitExportSync((
     // same-directory replacement, never a partial JSON or separate ETag.
     temp.renameSync(target.path);
   } finally {
-    if (created && FileSystemEntity.typeSync(temp.path, followLinks: false) ==
-        FileSystemEntityType.file) temp.deleteSync();
+    if (created &&
+        FileSystemEntity.typeSync(temp.path, followLinks: false) ==
+            FileSystemEntityType.file)
+      temp.deleteSync();
   }
   return snapshot;
 }
@@ -447,9 +590,9 @@ _Snapshot _commitExportSync((
 Future<_Snapshot?> _readSnapshot(String path, int minimumRows) =>
     Isolate.run(() => _readSnapshotSync(path, minimumRows));
 
-Future<_Snapshot> _commitExport((
-  String, TransferableTypedData, String?, int, int, int,
-) input) => Isolate.run(() => _commitExportSync(input));
+Future<_Snapshot> _commitExport(
+  (String, TransferableTypedData, String?, int, int, int) input,
+) => Isolate.run(() => _commitExportSync(input));
 
 /// One process's local public IDs. The refresh runs once on a cold launch,
 /// separately from local reads. A lookup never waits for the network.
@@ -459,16 +602,22 @@ final class AniMapService {
     Future<Directory> Function()? directory,
     int minimumRows = 10000,
     int maximumBodyBytes = _maximumBodyBytes,
-  }) : _dio = dio ?? Dio(BaseOptions(
-         connectTimeout: const Duration(seconds: 30),
-         receiveTimeout: const Duration(seconds: 30),
-       )),
+  }) : _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 30),
+               receiveTimeout: const Duration(seconds: 30),
+             ),
+           ),
        _ownsDio = dio == null,
        _directory = directory ?? localApplicationSupport,
        _minimumRows = minimumRows,
        _maximumBytes = maximumBodyBytes {
-    if (minimumRows < 1 || minimumRows > _maxRows ||
-        maximumBodyBytes < 1 || maximumBodyBytes > _maximumBodyBytes) {
+    if (minimumRows < 1 ||
+        minimumRows > _maxRows ||
+        maximumBodyBytes < 1 ||
+        maximumBodyBytes > _maximumBodyBytes) {
       throw ArgumentError('Invalid AniMap catalogue bounds');
     }
   }
@@ -485,6 +634,34 @@ final class AniMapService {
   CancelToken? _cancel;
   bool _reset = false;
   bool _dioClosed = false;
+  Set<void Function()>? _catalogueListeners;
+
+  /// Optional artwork consumers may re-resolve against a newly published
+  /// local snapshot without making startup await it. Subscribers own only
+  /// their visible provider lifetime; never start a refresh from this hook.
+  void Function() listenToCatalogueChanges(void Function() listener) {
+    final listeners = _catalogueListeners ??= {};
+    listeners.add(listener);
+    return () {
+      listeners.remove(listener);
+      if (listeners.isEmpty && identical(_catalogueListeners, listeners)) {
+        _catalogueListeners = null;
+      }
+    };
+  }
+
+  void _notifyCatalogueChanged() {
+    final listeners = _catalogueListeners;
+    if (listeners == null) return;
+    for (final listener in listeners.toList(growable: false)) {
+      if (!listeners.contains(listener)) continue;
+      try {
+        listener();
+      } catch (_) {
+        // A consumer callback cannot undo a complete cache publication.
+      }
+    }
+  }
 
   void _closeOwnedDio() {
     if (_ownsDio && !_dioClosed) {
@@ -513,6 +690,31 @@ final class AniMapService {
     await _restoreOnce();
     if (_reset) return null;
     return _snapshot?.index.lookup(malId: malId, aniListId: aniListId);
+  }
+
+  /// Resolves an exact work's unique IMDb title for optional logo artwork.
+  /// A directly declared ID can cover absent local mappings, never known
+  /// conflicting aliases or a title shared across multiple MAL works.
+  Future<String?> resolveImdbId({
+    int? malId,
+    int? aniListId,
+    String? declared,
+  }) async {
+    if (_reset) return null;
+    if ((malId != null && !_positiveId(malId)) ||
+        (aniListId != null && !_positiveId(aniListId)) ||
+        (declared != null && _parsedImdb(declared) == null))
+      return null;
+    if (!kIsWeb) await _restoreOnce();
+    if (_reset) return null;
+    final index = _snapshot?.index;
+    return index == null
+        ? declared
+        : index.resolveImdbId(
+            malId: malId,
+            aniListId: aniListId,
+            declared: declared,
+          );
   }
 
   /// Coalesced and attempted at most once per service/process, even on error.
@@ -548,7 +750,11 @@ final class AniMapService {
           headers: {
             'Accept': 'application/json',
             'Accept-Encoding': 'gzip',
-            if (previous?.etag != null) 'If-None-Match': previous!.etag!,
+            // The v1 snapshot still resolves skip IDs but does not contain
+            // IMDb. A 304 would silently prevent this schema migration.
+            if (previous?.index.schemaVersion == _version &&
+                previous?.etag != null)
+              'If-None-Match': previous!.etag!,
           },
         ),
       );
@@ -557,7 +763,9 @@ final class AniMapService {
         // A 304 never changes the local database. A valid prior validator
         // was sent only after the complete local snapshot passed checks.
         if (body != null) {
-          await for (final chunk in body.stream.timeout(const Duration(seconds: 30))) {
+          await for (final chunk in body.stream.timeout(
+            const Duration(seconds: 30),
+          )) {
             if (chunk.isNotEmpty) _invalid('nonempty 304 body');
           }
         }
@@ -567,14 +775,20 @@ final class AniMapService {
       final rawLength = response.headers.value('content-length');
       final contentLength = rawLength == null ? null : int.tryParse(rawLength);
       if (rawLength != null &&
-          (contentLength == null || contentLength < 0 ||
-           contentLength > _maximumBytes)) _invalid('response length');
-      final encoding = response.headers.value('content-encoding')?.toLowerCase();
+          (contentLength == null ||
+              contentLength < 0 ||
+              contentLength > _maximumBytes))
+        _invalid('response length');
+      final encoding = response.headers
+          .value('content-encoding')
+          ?.toLowerCase();
       final data = BytesBuilder(copy: false);
       var received = 0;
       // Dio's native HTTP adapter decompresses gzip. Bound bytes after that,
       // not just a possibly compressed/lying Content-Length.
-      await for (final chunk in body.stream.timeout(const Duration(seconds: 30))) {
+      await for (final chunk in body.stream.timeout(
+        const Duration(seconds: 30),
+      )) {
         if (_reset || cancel.isCancelled) return;
         if (chunk.length > _maximumBytes - received) {
           _invalid('decoded response size');
@@ -583,16 +797,25 @@ final class AniMapService {
         received += chunk.length;
       }
       if (received == 0 ||
-          (contentLength != null && (encoding == null || encoding == 'identity') &&
-              received != contentLength)) _invalid('incomplete response');
+          (contentLength != null &&
+              (encoding == null || encoding == 'identity') &&
+              received != contentLength))
+        _invalid('incomplete response');
       if (_reset || cancel.isCancelled) return;
       final tag = _etag(response.headers.value('etag'));
       final transferred = TransferableTypedData.fromList([data.takeBytes()]);
       final committed = await _commitExport((
-        path, transferred, tag, _minimumRows,
-        previous?.index.rowCount ?? 0, previous?.index.mappedRows ?? 0,
+        path,
+        transferred,
+        tag,
+        _minimumRows,
+        previous?.index.rowCount ?? 0,
+        previous?.index.mappedRows ?? 0,
       ));
-      if (!_reset) _snapshot = committed;
+      if (!_reset) {
+        _snapshot = committed;
+        _notifyCatalogueChanged();
+      }
     } catch (_) {
       // Offline, denied, invalid/partial/oversized, or failed atomic write:
       // retain the last complete validated snapshot and its exact ETag.
@@ -645,7 +868,8 @@ final class AniMapProcess {
   // Instantiate and latch the reset before the first await even if startup
   // has not used the service yet. A queued first-frame launch cannot recreate
   // the file behind a reset.
-  Future<void> clearForReset(Directory support) => service.clearForReset(support);
+  Future<void> clearForReset(Directory support) =>
+      service.clearForReset(support);
 }
 
 final _processAniMap = AniMapProcess(() => AniMapService());

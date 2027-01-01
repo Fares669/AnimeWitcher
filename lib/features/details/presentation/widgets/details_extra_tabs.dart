@@ -41,7 +41,9 @@ class DetailsExtraTabs extends StatefulWidget {
     this.onRetryRelated,
     this.onRetryCast,
     this.contentPadding = const EdgeInsets.symmetric(horizontal: 16),
-  });
+    this.initialIndex = detailsExtraSimilarTabIndex,
+    this.compactEmpty = false,
+  }) : assert(initialIndex >= 0 && initialIndex < 3);
 
   final AsyncValue<List<MultimediaItem>> similar;
   final AsyncValue<List<MultimediaItem>> related;
@@ -62,6 +64,11 @@ class DetailsExtraTabs extends StatefulWidget {
   final VoidCallback? onRetryRelated;
   final VoidCallback? onRetryCast;
   final EdgeInsetsGeometry contentPadding;
+  final int initialIndex;
+
+  /// A standalone overview can flow directly to its next section when an
+  /// active rail has no cards; the inline design keeps its original height.
+  final bool compactEmpty;
 
   @override
   State<DetailsExtraTabs> createState() => _DetailsExtraTabsState();
@@ -85,6 +92,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   ({bool main, bool supporting, double width, double height})? _characterHeight;
   bool _listeningForFontChanges = false;
   bool _layoutShowsCharacters = false;
+  bool _layoutCompactPane = false;
 
   @override
   void initState() {
@@ -92,7 +100,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     _tabController = TabController(
       length: 3,
       vsync: this,
-      initialIndex: detailsExtraSimilarTabIndex,
+      initialIndex: widget.initialIndex,
     )..addListener(_handleTabTick);
   }
 
@@ -101,6 +109,17 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     detailsExtraCharactersTabIndex => _needsSkeleton(widget.cast),
     _ => _needsSkeleton(widget.similar),
   };
+
+  bool _isEmptyOrError<T>(AsyncValue<List<T>> state) =>
+      state.hasError || (!_needsSkeleton(state) && state.value?.isEmpty != false);
+
+  bool get _compactActivePane =>
+      widget.compactEmpty &&
+      switch (_tabController.index) {
+        detailsExtraRelatedTabIndex => _isEmptyOrError(widget.related),
+        detailsExtraCharactersTabIndex => _isEmptyOrError(widget.cast),
+        _ => _isEmptyOrError(widget.similar),
+      };
 
   bool get _needsVisibilityObservation =>
       _visibleTab.value == null || _pending(_tabController.index);
@@ -169,8 +188,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     final index = _tabController.index;
     final visible = detailsSectionIsOnScreen(context);
     _visibleTab.value = visible ? index : null;
-    // Only the default Similar rail can be activated by vertical scrolling.
-    if (visible && index == detailsExtraSimilarTabIndex) {
+    // Only the initially selected rail can be activated by vertical scrolling.
+    // Inline still defaults to Similar; the overview starts on Related.
+    if (visible && index == widget.initialIndex) {
       _notifyTab(index);
     } else {
       _syncScrollObservation();
@@ -194,7 +214,9 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // or out of Characters requires the surrounding layout to rebuild.
     final showsCharacters =
         _tabController.index == detailsExtraCharactersTabIndex;
-    if (mounted && showsCharacters != _layoutShowsCharacters) {
+    if (mounted &&
+        (showsCharacters != _layoutShowsCharacters ||
+            _compactActivePane != _layoutCompactPane)) {
       setState(() {});
     }
   }
@@ -336,7 +358,13 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
         );
         _layoutShowsCharacters =
             _tabController.index == detailsExtraCharactersTabIndex;
-        final bodyHeight = _layoutShowsCharacters
+        _layoutCompactPane = _compactActivePane;
+        final bodyHeight = _layoutCompactPane
+            ? math.min(
+                gridHeight,
+                88 + MediaQuery.textScalerOf(context).scale(14) * 2,
+              )
+            : _layoutShowsCharacters
             ? math.max(
                 gridHeight,
                 _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),

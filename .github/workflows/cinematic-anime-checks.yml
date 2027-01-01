@@ -1,0 +1,52 @@
+name: Cinematic anime checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cinematic-anime-checks-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cinematic-gate]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Verify the restored design, artwork and settings
+        env:
+          ANIMEWITCHER_TEST_SHOTS: ${{ runner.temp }}/cinematic-shots
+        run: |
+          set -euo pipefail
+          mapfile -t tests < <(find test -type f \( -iname '*cinematic*_test.dart' -o -iname '*cinemeta*_test.dart' -o -name 'anime_hero_artwork_test.dart' -o -name 'anime_overview_sheet_test.dart' -o -name 'animap_service_test.dart' \) | sort)
+          test "${#tests[@]}" -gt 3
+          printf '%s\n' "${tests[@]}"
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${tests[@]}" --reporter expanded
+      - name: Verify existing Home, Details, and artwork entry points
+        if: ${{ !cancelled() }}
+        env:
+          ANIMEWITCHER_TEST_SHOTS: ${{ runner.temp }}/cinematic-shots
+        run: |
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/app_root_artwork_startup_test.dart test/features/details/presentation/details_movie_episode_section_test.dart test/features/details/presentation/details_hero_artwork_rebuild_test.dart --reporter expanded
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cinematic-anime-screens
+          path: ${{ runner.temp }}/cinematic-shots/*cinematic*.png
+          if-no-files-found: warn
+          retention-days: 7

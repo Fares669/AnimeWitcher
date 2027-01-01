@@ -78,10 +78,12 @@ class DetailsRatingsSummary extends StatelessWidget {
     super.key,
     required this.ratings,
     this.openLink,
+    this.centered = false,
   });
 
   final AnimeDetailsRatings ratings;
   final Future<bool> Function(Uri)? openLink;
+  final bool centered;
 
   Future<void> _openReference(
     BuildContext context,
@@ -232,9 +234,9 @@ class DetailsRatingsSummary extends StatelessWidget {
     // Align to the title in the page direction. Only the individual score
     // labels read left-to-right. Three manga scores can wrap between sources
     // on small phones instead of shrinking the whole row to unreadable text.
-    final alignment = AlignmentDirectional.centerStart.resolve(
-      Directionality.of(context),
-    );
+    final alignment = centered
+        ? Alignment.center
+        : AlignmentDirectional.centerStart.resolve(Directionality.of(context));
     return Align(
       alignment: alignment,
       child: Directionality(
@@ -246,7 +248,9 @@ class DetailsRatingsSummary extends StatelessWidget {
                 (scores.length > 1 && constraints.maxWidth < 150 * scale)) {
               return Wrap(
                 key: kDetailsRatingsCompactKey,
-                alignment: alignment.x > 0
+                alignment: centered
+                    ? WrapAlignment.center
+                    : alignment.x > 0
                     ? WrapAlignment.end
                     : WrapAlignment.start,
                 crossAxisAlignment: WrapCrossAlignment.center,
