@@ -33,6 +33,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../../support/debug_shots.dart';
@@ -50,6 +51,15 @@ final _logoFinder = find.byKey(const ValueKey('home-hero-clear-logo'));
 final _fallbackFinder = find.byKey(
   const ValueKey('home-hero-clear-logo-fallback'),
 );
+
+final class _Paths extends PathProviderPlatform {
+  _Paths(this.root);
+  final String root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+}
 
 final class _Storage extends MemoryStorageService {
   @override
@@ -221,9 +231,17 @@ int _pixel(ByteData frame, Offset point) =>
     frame.getUint32((point.dy.round() * 390 + point.dx.round()) * 4);
 
 void main() {
-  if (debugShotDirectory() != null) {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    setUpAll(() async {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory directory;
+  late PathProviderPlatform originalPaths;
+  setUpAll(() async {
+    directory = await Directory.systemTemp.createTemp('aw-home-cinematic-');
+    originalPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _Paths(directory.path);
+    // Initialize the actual cache repository outside the widget FakeAsync
+    // zone, even when the displayed frames are preseeded in memory.
+    await posterCacheManager.getFileFromCache(_cover);
+    if (debugShotDirectory() != null) {
       final loader = FontLoader(AppTheme.appFontFamily);
       for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
         loader.addFont(
@@ -231,8 +249,16 @@ void main() {
         );
       }
       await loader.load();
-    });
-  }
+    }
+  });
+  tearDownAll(() async {
+    try {
+      await posterCacheManager.dispose();
+      await directory.delete(recursive: true);
+    } finally {
+      PathProviderPlatform.instance = originalPaths;
+    }
+  });
 
   testWidgets(
     'native Home gets IDs with the banner in one request and paints the logo without waiting for details',
@@ -379,124 +405,141 @@ void main() {
       );
       addTearDown(container.dispose);
       final semantics = tester.ensureSemantics();
-      addTearDown(semantics.dispose);
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: _app(const HomeScreen()),
-        ),
-      );
-      for (var i = 0; i < 10 && batches.isEmpty; i++) {
-        await tester.pump(const Duration(milliseconds: 60));
+      try {
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: _app(const HomeScreen()),
+          ),
+        );
+        for (var i = 0; i < 10 && batches.isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 60));
+        }
+        final carousel = find.byType(HomeHeroCarousel);
+        final poster = find.descendant(
+          of: carousel,
+          matching: find.byType(FallbackPosterImage),
+        );
+        expect(
+          tester.widget<HomeHeroCarousel>(carousel).movies.single.imdbId,
+          isNull,
+        );
+        expect(
+          tester
+              .widget<HomeHeroCarousel>(carousel)
+              .movies
+              .single
+              .artworkLookupMalId,
+          62978,
+        );
+        expect(tester.widget<FallbackPosterImage>(poster).imageUrl, _cover);
+        final bannerState = tester.state<State<FallbackPosterImage>>(poster);
+        expect(find.text(_title), findsOneWidget);
+        expect(find.text(_genre), findsOneWidget);
+        expect(homeRequests, 1);
+        expect(
+          batches,
+          hasLength(1),
+        ); // Existing visible-card warmup, not the logo.
+        expect(requests, isEmpty);
+
+        final settings = container.read(generalSettingsProvider.notifier);
+        await settings.setCinematicAnimeDetails(true);
+        await tester.pump();
+        await tester.pump();
+        expect(find.text(_title), findsOneWidget);
+        expect(find.text(_genre), findsNothing);
+        expect(_fallbackFinder, findsOneWidget);
+        expect(requests.single.imdbId, isNull);
+        expect(requests.single.malId, 62978);
+        expect(requests.single.aniListId, 202503);
+        expect(requests.single.includeBanner, isFalse);
+        expect(batches, hasLength(1));
+        expect(
+          heldSeed.isCompleted,
+          isFalse,
+        ); // Actual logo can start even with a held normal details warmup.
+        final fallbackBottom = tester.getRect(_fallbackFinder).bottom;
+        expect(
+          fallbackBottom,
+          closeTo(tester.getRect(carousel).bottom - 30, .5),
+        );
+
+        expect(batches.single.single, endsWith('/anime_list/hero'));
+        expect(_logoFinder, findsNothing);
+
+        heldLogo.complete(const (logoUrl: _logo, bannerUrl: null));
+        await tester.pump();
+        await tester.pump();
+        expect(_fallbackFinder, findsOneWidget);
+        expect(_logoFinder, findsNothing); // A URL is not yet a painted image.
+        final pending = await _frame(
+          tester,
+          captureName: 'home-hero-cinematic-title-loading-ar',
+        );
+
+        heldImage.complete(_logoFrame());
+        await tester.pump();
+        await tester.pump();
+        expect(_logoFinder, findsOneWidget);
+        expect(find.text(_title), findsNothing);
+        expect(find.bySemanticsLabel(_title), findsOneWidget);
+        final raw = find.descendant(
+          of: _logoFinder,
+          matching: find.byType(RawImage),
+        );
+        final image = tester.widget<RawImage>(raw).image!;
+        final sourceSize = Size(
+          image.width.toDouble(),
+          image.height.toDouble(),
+        );
+        final slot = tester.getRect(raw);
+        final fitted = Alignment.bottomCenter.inscribe(
+          applyBoxFit(BoxFit.contain, sourceSize, slot.size).destination,
+          slot,
+        );
+        final point =
+            fitted.topLeft + Offset(fitted.width * .5, fitted.height * .52);
+        final ready = await _frame(
+          tester,
+          captureName: 'home-hero-cinematic-cinemeta-ar',
+        );
+        expect(
+          _pixel(ready, point),
+          0x9eeffcff,
+        ); // Real logo accent in the frame.
+        expect(_pixel(pending, point), isNot(_pixel(ready, point)));
+        expect(
+          tester.state<State<FallbackPosterImage>>(poster),
+          same(bannerState),
+        );
+
+        await settings.setCinematicAnimeDetails(false);
+        await tester.pump();
+        expect(_logoFinder, findsNothing);
+        expect(find.text(_title), findsOneWidget);
+        expect(find.text(_genre), findsOneWidget);
+        expect(homeRequests, 1);
+        expect(requests, hasLength(1));
+        expect(batches, hasLength(1));
+        heldSeed.complete();
+        await tester.pump();
+        await tester.pump();
+        expect(requests, hasLength(1));
+        expect(batches, hasLength(1));
+        expect(tester.takeException(), isNull);
+      } finally {
+        semantics.dispose();
+        // Release deliberately held work even if an assertion fails, then
+        // unmount before the fixture container and mock transports close.
+        if (!heldSeed.isCompleted) heldSeed.complete();
+        if (!heldLogo.isCompleted) {
+          heldLogo.complete(const (logoUrl: null, bannerUrl: null));
+        }
+        if (!heldImage.isCompleted) heldImage.complete(_logoFrame());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
       }
-      final carousel = find.byType(HomeHeroCarousel);
-      final poster = find.descendant(
-        of: carousel,
-        matching: find.byType(FallbackPosterImage),
-      );
-      expect(
-        tester.widget<HomeHeroCarousel>(carousel).movies.single.imdbId,
-        isNull,
-      );
-      expect(
-        tester
-            .widget<HomeHeroCarousel>(carousel)
-            .movies
-            .single
-            .artworkLookupMalId,
-        62978,
-      );
-      expect(tester.widget<FallbackPosterImage>(poster).imageUrl, _cover);
-      final bannerState = tester.state<State<FallbackPosterImage>>(poster);
-      expect(find.text(_title), findsOneWidget);
-      expect(find.text(_genre), findsOneWidget);
-      expect(homeRequests, 1);
-      expect(
-        batches,
-        hasLength(1),
-      ); // Existing visible-card warmup, not the logo.
-      expect(requests, isEmpty);
-
-      final settings = container.read(generalSettingsProvider.notifier);
-      await settings.setCinematicAnimeDetails(true);
-      await tester.pump();
-      await tester.pump();
-      expect(find.text(_title), findsOneWidget);
-      expect(find.text(_genre), findsNothing);
-      expect(_fallbackFinder, findsOneWidget);
-      expect(requests.single.imdbId, isNull);
-      expect(requests.single.malId, 62978);
-      expect(requests.single.aniListId, 202503);
-      expect(requests.single.includeBanner, isFalse);
-      expect(batches, hasLength(1));
-      expect(
-        heldSeed.isCompleted,
-        isFalse,
-      ); // Actual logo can start even with a held normal details warmup.
-      final fallbackBottom = tester.getRect(_fallbackFinder).bottom;
-      expect(fallbackBottom, closeTo(tester.getRect(carousel).bottom - 30, .5));
-
-      expect(batches.single.single, endsWith('/anime_list/hero'));
-      expect(_logoFinder, findsNothing);
-
-      heldLogo.complete(const (logoUrl: _logo, bannerUrl: null));
-      await tester.pump();
-      await tester.pump();
-      expect(_fallbackFinder, findsOneWidget);
-      expect(_logoFinder, findsNothing); // A URL is not yet a painted image.
-      final pending = await _frame(
-        tester,
-        captureName: 'home-hero-cinematic-title-loading-ar',
-      );
-
-      heldImage.complete(_logoFrame());
-      await tester.pump();
-      await tester.pump();
-      expect(_logoFinder, findsOneWidget);
-      expect(find.text(_title), findsNothing);
-      expect(find.bySemanticsLabel(_title), findsOneWidget);
-      final raw = find.descendant(
-        of: _logoFinder,
-        matching: find.byType(RawImage),
-      );
-      final image = tester.widget<RawImage>(raw).image!;
-      final sourceSize = Size(image.width.toDouble(), image.height.toDouble());
-      final slot = tester.getRect(raw);
-      final fitted = Alignment.bottomCenter.inscribe(
-        applyBoxFit(BoxFit.contain, sourceSize, slot.size).destination,
-        slot,
-      );
-      final point =
-          fitted.topLeft + Offset(fitted.width * .5, fitted.height * .52);
-      final ready = await _frame(
-        tester,
-        captureName: 'home-hero-cinematic-cinemeta-ar',
-      );
-      expect(
-        _pixel(ready, point),
-        0x9eeffcff,
-      ); // Real logo accent in the frame.
-      expect(_pixel(pending, point), isNot(_pixel(ready, point)));
-      expect(
-        tester.state<State<FallbackPosterImage>>(poster),
-        same(bannerState),
-      );
-
-      await settings.setCinematicAnimeDetails(false);
-      await tester.pump();
-      expect(_logoFinder, findsNothing);
-      expect(find.text(_title), findsOneWidget);
-      expect(find.text(_genre), findsOneWidget);
-      expect(homeRequests, 1);
-      expect(requests, hasLength(1));
-      expect(batches, hasLength(1));
-      heldSeed.complete();
-      await tester.pump();
-      await tester.pump();
-      expect(requests, hasLength(1));
-      expect(batches, hasLength(1));
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 

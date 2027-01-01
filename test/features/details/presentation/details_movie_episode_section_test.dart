@@ -850,6 +850,8 @@ class _EpisodeCopyPaths extends PathProviderPlatform {
 }
 
 void main() {
+  Directory? episodeDefaultCacheRoot;
+  tearDownAll(() => episodeDefaultCacheRoot?.deleteSync(recursive: true));
 
   testWidgets(
     'cinematic setting switches the live Details route without losing episode intent',
@@ -857,6 +859,34 @@ void main() {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      // The first test to touch either singleton artwork cache determines its
+      // disk directory. Initialize both under the same suite-lifetime path
+      // as the later disk tests, outside the fake timer zone.
+      final cacheRoot = episodeDefaultCacheRoot ??= Directory.systemTemp
+          .createTempSync('episode-default-cache-root-');
+      final oldPaths = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _EpisodeCopyPaths(cacheRoot.path);
+      const pathChannel = MethodChannel('plugins.flutter.io/path_provider');
+      const secureChannel = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        pathChannel,
+        (_) async => cacheRoot.path,
+      );
+      messenger.setMockMethodCallHandler(secureChannel, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(pathChannel, null);
+        messenger.setMockMethodCallHandler(secureChannel, null);
+        PathProviderPlatform.instance = oldPaths;
+      });
+      await tester.runAsync(() async {
+        await posterCacheManager.getFileFromCache('cinematic-route-init');
+        await CachedNetworkImageProvider.defaultCacheManager.getFileFromCache(
+          'cinematic-route-init',
+        );
+      });
       final oldQuality = highQualityArtwork.value;
       highQualityArtwork.value = false;
       addTearDown(() => highQualityArtwork.value = oldQuality);
@@ -1071,8 +1101,6 @@ void main() {
     },
   );
 
-  Directory? episodeDefaultCacheRoot;
-  tearDownAll(() => episodeDefaultCacheRoot?.deleteSync(recursive: true));
   for(final platform in [TargetPlatform.android,TargetPlatform.iOS,TargetPlatform.windows]) {
     testWidgets('episode disk buffer parity and actual encoded reads ($platform)',(tester) async {
       const stock=bool.fromEnvironment('STOCK_EPISODE_DISK_COPY');
