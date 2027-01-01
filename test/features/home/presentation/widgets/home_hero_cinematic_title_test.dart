@@ -12,6 +12,7 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
+import 'package:animewitcher/core/network/home_hero_logo_disk_cache.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/animap_service.dart';
@@ -19,6 +20,7 @@ import 'package:animewitcher/core/services/anime_clear_logo_candidates.dart';
 import 'package:animewitcher/core/services/anime_logo_settings.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/external_clear_logo_service.dart';
+import 'package:animewitcher/core/services/home_hero_logo_cache.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -36,7 +38,9 @@ import 'package:animewitcher/shared/widgets/cinematic_logo_sequence.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
+import 'package:file/local.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -281,6 +285,32 @@ Future<ByteData> _frame(WidgetTester tester, {String? captureName}) async {
 int _pixel(ByteData frame, Offset point) =>
     frame.getUint32((point.dy.round() * 390 + point.dx.round()) * 4);
 
+final class _LogoDiskDelegate extends Fake implements BaseCacheManager {
+  FileInfo? hit;
+  int rawReads = 0;
+  int refreshes = 0;
+
+  @override
+  Future<FileInfo?> getFileFromCache(
+    String key, {
+    bool ignoreMemCache = false,
+  }) async {
+    rawReads++;
+    return hit;
+  }
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) async* {
+    refreshes++;
+    if (hit != null) yield hit!;
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory directory;
@@ -308,6 +338,179 @@ void main() {
       await directory.delete(recursive: true);
     } finally {
       PathProviderPlatform.instance = originalPaths;
+    }
+  });
+
+  test('decoded Hero winners persist for 30 days, misses for only five minutes', () async {
+    var now = DateTime.utc(2027, 1, 1);
+    String? persisted;
+    HomeHeroLogoCache open() => HomeHeroLogoCache(
+      read: () => persisted,
+      write: (value) async {
+        persisted = value;
+      },
+      now: () => now,
+    );
+    final item = MultimediaItem(
+      title: _title,
+      url: 'https://hero-cinematic.fixture.invalid/cache',
+      posterUrl: '',
+      imdbId: _imdbId,
+      contentType: MultimediaContentType.anime,
+    );
+    final work = animeClearLogoWork(item);
+    final hitKey = homeHeroLogoCacheKey(work, [AnimeLogoSource.cinemeta]);
+    final missKey = homeHeroLogoCacheKey(work, [
+      AnimeLogoSource.tmdb,
+      AnimeLogoSource.cinemeta,
+    ]);
+    expect(hitKey, isNot(missKey));
+    const logo = 'https://images.metahub.space/logo/medium/tt48276204/img';
+    var cache = open();
+    cache.remember(hitKey, logo);
+    cache.remember(hitKey, null); // racing failure must not overwrite a hit.
+    cache.remember(missKey, null);
+    await Future<void>.delayed(Duration.zero);
+    cache = open(); // process restart, no live provider state.
+    expect(cache.lookup(hitKey)?.url, logo);
+    expect(cache.lookup(missKey), isNotNull);
+    expect(cache.lookup(missKey)?.url, isNull);
+    now = now.add(const Duration(minutes: 6));
+    expect(cache.lookup(missKey), isNull);
+    expect(cache.lookup(hitKey)?.url, logo);
+    now = now.add(const Duration(days: 29));
+    expect(cache.lookup(hitKey)?.url, logo);
+    cache.remember(hitKey, logo); // repaint cannot renew the 30-day TTL.
+    now = now.add(const Duration(days: 1));
+    expect(cache.lookup(hitKey), isNull);
+    cache.remember(missKey, 'https://image.tmdb.org/t/p/w500/x.png?api_key=no');
+    expect(cache.lookup(missKey), isNull);
+    cache.remember(hitKey, logo);
+    cache.forget(hitKey, logo);
+    expect(cache.lookup(hitKey), isNull);
+    cache.remember(hitKey, logo);
+    cache.clear();
+    await Future<void>.delayed(Duration.zero);
+    expect(open().lookup(hitKey), isNull);
+  });
+
+  test('Hero logo disk hits bypass short CDN expiry, but old files refresh', () async {
+    final now = DateTime.now();
+    const logo = 'https://images.metahub.space/logo/medium/tt48276204/img';
+    final file = const LocalFileSystem().file('${directory.path}/ttl-logo.png');
+    await file.writeAsBytes([1, 2, 3]);
+    await file.setLastModified(now.subtract(const Duration(days: 29)));
+    final delegate = _LogoDiskDelegate()
+      ..hit = FileInfo(
+        file,
+        FileSource.Cache,
+        now.subtract(const Duration(hours: 1)),
+        logo,
+      );
+    final cache = HomeHeroLogoDiskCache(delegate, now: () => now);
+    expect(await cache.getFileStream(logo).toList(), [delegate.hit]);
+    expect(delegate.rawReads, 1);
+    expect(delegate.refreshes, 0);
+    await file.setLastModified(now.subtract(const Duration(days: 31)));
+    await cache.getFileStream(logo).toList();
+    expect(delegate.refreshes, 1);
+    delegate.hit = null;
+    await cache.getFileStream(logo).toList();
+    expect(delegate.refreshes, 2);
+    // Ordinary posters and custom/authenticated keys keep original semantics.
+    await cache.getFileStream(_cover).toList();
+    await cache.getFileStream(logo, key: 'different').toList();
+    expect(delegate.rawReads, 3);
+    expect(delegate.refreshes, 4);
+  });
+
+  testWidgets('a decoded Home winner is reused after remount and a missing logo retries after its TTL', (tester) async {
+    _prepare(tester);
+    const logo = 'https://images.metahub.space/logo/medium/tt48276204/img';
+    await _seed(logo, 300, Future.value(_logoFrame()));
+    var now = DateTime.utc(2027, 1, 1);
+    var requests = 0;
+    var available = true;
+    final cache = HomeHeroLogoCache(
+      read: () => null,
+      write: (_) async {},
+      now: () => now,
+    );
+    MultimediaItem item(String id) => MultimediaItem(
+      title: _title,
+      url: 'https://hero-cinematic.fixture.invalid/$id',
+      imdbId: id,
+      posterUrl: '',
+      contentType: MultimediaContentType.anime,
+    );
+    final loaded = item(_imdbId);
+    final missing = item('tt48276205');
+    final container = ProviderContainer(
+      overrides: [
+        animeLogoSettingsProvider.overrideWith(
+          () => _FixtureLogoSettings(const AnimeLogoSettings()),
+        ),
+        homeHeroLogoCacheProvider.overrideWithValue(cache),
+        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+        animeHeroArtworkProvider.overrideWith((_, _) {
+          requests++;
+          return (logoUrl: available ? logo : null, bannerUrl: null);
+        }),
+      ],
+    );
+    Future<void> mount(MultimediaItem value) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: _app(
+            Scaffold(
+              body: HomeHeroCinematicTitle(
+                item: value,
+                title: _title,
+                height: 100,
+                logoHeight: 100,
+                maxLogoWidth: 300,
+                alignment: Alignment.center,
+                fallback: const Text(_title),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    Future<void> unmount() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    }
+    try {
+      await mount(loaded);
+      expect(requests, 1);
+      expect(_logoFinder, findsOneWidget);
+      await unmount();
+      await mount(loaded);
+      expect(requests, 1);
+      expect(_logoFinder, findsOneWidget);
+      await unmount();
+      available = false;
+      await mount(missing);
+      expect(requests, 2);
+      expect(_fallbackFinder, findsOneWidget);
+      await unmount();
+      await mount(missing);
+      expect(requests, 2);
+      expect(_fallbackFinder, findsOneWidget);
+      await unmount();
+      now = now.add(const Duration(minutes: 6));
+      available = true;
+      await mount(missing);
+      expect(requests, 3);
+      expect(_logoFinder, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await unmount();
+      container.dispose();
     }
   });
 
