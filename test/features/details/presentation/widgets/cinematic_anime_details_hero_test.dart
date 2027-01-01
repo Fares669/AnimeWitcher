@@ -410,7 +410,10 @@ void main() {
         expect(opacity(), 1);
       }
       if (result == 'absent then late logo') {
-        final container = ProviderScope.containerOf(tester.element(slot));
+        final container = ProviderScope.containerOf(
+          tester.element(slot),
+          listen: false,
+        );
         final provider = animeHeroArtworkProvider(animeHeroArtworkRequest(item));
         lookupResult = Future.value((logoUrl: logoUrl, bannerUrl: null));
         decoded.complete(_frame(portrait: false));
