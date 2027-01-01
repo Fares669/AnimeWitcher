@@ -44,8 +44,7 @@ final class AniZipEnglishEpisodeTitles {
         _nonLatinScript.hasMatch(value) ||
         _honorific.hasMatch(value) ||
         _placeholder.hasMatch(value) ||
-        isGenericEpisodeTitle(value) ||
-        isStandaloneEpisodeLabel(value)) {
+        isGenericOrStandaloneEpisodeLabel(value)) {
       return null;
     }
 

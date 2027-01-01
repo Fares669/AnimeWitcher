@@ -593,9 +593,14 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     // A group removed while the queue is visible must not reopen if it
     // later returns. Transient loading and errors are not removals.
     final missing = _expandedArchiveGroups.toSet();
+    final keys = _ArchivePruneKeyMemo();
     for (final item in _visibleRowsFor(downloads.value)) {
       if (item.status != TaskStatus.complete) continue;
-      missing.remove(_archiveGroupKey(item));
+      final key = _archiveGroupKey(item, pruneMemo: keys);
+      // Adjacent rows in the same archive group cannot remove anything
+      // else from this shrinking set. Still read each row's current fields.
+      if (keys.reused) continue;
+      missing.remove(key);
       if (missing.isEmpty) return;
     }
     _expandedArchiveGroups.removeAll(missing);
@@ -1320,7 +1325,33 @@ class _ArchiveDeleteGuard extends ValueNotifier<bool> {
   late final singleRemovalPending = ValueNotifier(false);
 }
 
-String _archiveGroupKey(DownloadItem item) {
+// Retain one scalar group only during an exact pruning pass. Neither the
+// model nor a possibly stale group key survives the next publication.
+final class _ArchivePruneKeyMemo {
+  DownloadMediaKind? _kind;
+  String? _source;
+  String? _mediaIdentity;
+  String? _key;
+  bool reused = false;
+
+  String keyFor(DownloadMediaKind kind, String source, String mediaIdentity) {
+    final previous = _key;
+    if (previous != null &&
+        _kind == kind &&
+        _source == source &&
+        _mediaIdentity == mediaIdentity) {
+      reused = true;
+      return previous;
+    }
+    reused = false;
+    _kind = kind;
+    _source = source;
+    _mediaIdentity = mediaIdentity;
+    return _key = '${kind.name}:$source:$mediaIdentity';
+  }
+}
+
+String _archiveGroupKey(DownloadItem item, {_ArchivePruneKeyMemo? pruneMemo}) {
   final mediaIdentity =
       downloadTmdbIdentity(item.item) ??
       (item.item.url.trim().isNotEmpty
@@ -1329,7 +1360,10 @@ String _archiveGroupKey(DownloadItem item) {
   final source = item.mediaKind == DownloadMediaKind.videoEpisode
       ? downloadProviderScopeV2(item.item.provider) ?? ''
       : '';
-  return '${item.mediaKind.name}:$source:$mediaIdentity';
+  final kind = item.mediaKind;
+  return pruneMemo == null
+      ? '${kind.name}:$source:$mediaIdentity'
+      : pruneMemo.keyFor(kind, source, mediaIdentity);
 }
 
 class _CompletedDownloadsList extends ConsumerStatefulWidget {
