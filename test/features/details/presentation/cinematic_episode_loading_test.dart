@@ -304,8 +304,14 @@ void main() {
           expect(placeholder(), isA<SliverToBoxAdapter>());
           expect(failure, findsOneWidget);
           expect(empty, findsNothing);
-          final retry = find.widgetWithText(FilledButton, 'إعادة المحاولة');
-          final downloads = find.widgetWithText(OutlinedButton, 'التنزيلات');
+          final retry = find.ancestor(
+            of: find.text('إعادة المحاولة'),
+            matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+          );
+          final downloads = find.ancestor(
+            of: find.text('التنزيلات'),
+            matching: find.byWidgetPredicate((widget) => widget is OutlinedButton),
+          );
           Future<void> verifyFailureActions() async {
             for (final action in [retry, downloads]) {
               expect(action, findsOneWidget);
