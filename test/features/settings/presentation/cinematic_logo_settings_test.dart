@@ -257,7 +257,27 @@ void main() {
         isNull,
       );
       await tester.enterText(find.byKey(inputKey), _tmdbInput);
-      await tester.tap(find.byKey(saveKey));
+      // enterText dispatches the change; the button's enabled state changes
+      // on the next frame, just as on a physical device.
+      await tester.pump();
+      final save = find.byKey(saveKey);
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(save.hitTestable(), findsOneWidget);
+      final write = Completer<void>();
+      secure.nextWrite = write;
+      await tester.tap(save);
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('anime-logo-credential-dialog')),
+        findsOneWidget,
+      );
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      expect(secure.values, isEmpty);
+      expect(
+        container.read(animeLogoSettingsProvider).requireValue.tmdbCredential,
+        isNull,
+      );
+      write.complete();
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('anime-logo-credential-dialog')),
@@ -280,8 +300,15 @@ void main() {
       expect(tester.widget<TextField>(find.byKey(pinKey)).obscureText, isTrue);
       await tester.enterText(find.byKey(inputKey), _tvdbInput);
       await tester.enterText(find.byKey(pinKey), _pinInput);
-      await tester.tap(find.byKey(saveKey));
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(save.hitTestable(), findsOneWidget);
+      await tester.tap(save);
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('anime-logo-credential-dialog')),
+        findsNothing,
+      );
       var saved = await _container(
         box,
         secure,

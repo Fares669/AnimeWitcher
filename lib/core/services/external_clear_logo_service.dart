@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -406,7 +408,7 @@ final class ExternalClearLogoService {
     final token = CancelToken();
     session.requests.add(token);
     try {
-      final Future<Response<dynamic>?> pending = _dio.request<dynamic>(
+      final pending = _dio.request<dynamic>(
         url,
         queryParameters: query,
         data: data,
@@ -424,14 +426,11 @@ final class ExternalClearLogoService {
           },
         ),
       );
-      final response = await pending.timeout(
-        remaining,
-        onTimeout: () {
-          token.cancel();
-          return null;
-        },
-      );
-      if (session.closed || response == null) return null;
+      // Keep Dio's non-nullable response type. Future.timeout's onTimeout
+      // callback is checked against the *runtime* Future type; a widened
+      // Future<Response?> variable does not make a null callback type-safe.
+      final response = await pending.timeout(remaining);
+      if (session.closed) return null;
       if (response.statusCode == 429) {
         final values = response.headers['retry-after'];
         final seconds = values == null || values.isEmpty
@@ -442,6 +441,9 @@ final class ExternalClearLogoService {
         );
       }
       return response;
+    } on TimeoutException {
+      token.cancel();
+      return null;
     } on DioException {
       // Neither URI, headers, request body nor provider errors are logged.
       return null;

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:animewitcher/core/services/external_clear_logo_service.dart';
 import 'package:dio/dio.dart';
@@ -68,6 +69,42 @@ String? _authorization(RequestOptions request) {
     }
   }
   return null;
+}
+
+/// Simulates an adapter that keeps a request pending even after Dio receives
+/// the cancellation signal. No real network or credential is involved.
+final class _HeldLogoAdapter implements HttpClientAdapter {
+  final reached = Completer<void>();
+  final cancelled = Completer<void>();
+  final held = Completer<ResponseBody>();
+  int calls = 0;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    _expectApiHost(options, 'tmdb');
+    calls++;
+    if (calls == 1) {
+      expect(cancelFuture, isNotNull);
+      unawaited(
+        cancelFuture!.then((_) {
+          cancelled.complete();
+        }),
+      );
+      reached.complete();
+      return held.future;
+    }
+    return _json({
+      'id': 42,
+      'logos': [_tmdbLogo('/fresh.png', 'en')],
+    });
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 void main() {
@@ -427,6 +464,54 @@ void main() {
         isEmpty,
       );
       expect(wire.requests, hasLength(2));
+    },
+  );
+
+  testWidgets(
+    'network deadline cancels Dio and does not cache a late response',
+    (tester) async {
+      final wire = _HeldLogoAdapter();
+      final service = ExternalClearLogoService(
+        dio: Dio()..httpClientAdapter = wire,
+      );
+      addTearDown(service.dispose);
+      List<String>? arrived;
+      final first = service.tmdbLogos(
+        id: 42,
+        isMovie: false,
+        credential: _tmdbKey,
+      );
+      unawaited(
+        first.then((value) {
+          arrived = value;
+        }),
+      );
+      await tester.pump();
+      expect(wire.reached.isCompleted, isTrue);
+      expect(arrived, isNull);
+      await tester.pump(const Duration(seconds: 5));
+      expect(arrived, isEmpty);
+      expect(wire.cancelled.isCompleted, isTrue);
+      wire.held.complete(
+        _json({
+          'id': 42,
+          'logos': [_tmdbLogo('/discarded.png', 'ar')],
+        }),
+      );
+      List<String>? retried;
+      final retry = service.tmdbLogos(
+        id: 42,
+        isMovie: false,
+        credential: _tmdbKey,
+      );
+      unawaited(
+        retry.then((value) {
+          retried = value;
+        }),
+      );
+      await tester.pump();
+      expect(retried, ['https://image.tmdb.org/t/p/w500/fresh.png']);
+      expect(wire.calls, 2);
     },
   );
 }
