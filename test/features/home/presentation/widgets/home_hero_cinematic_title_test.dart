@@ -1169,6 +1169,26 @@ void main() {
         final work = animeClearLogoWork(item).artwork;
         expect(work.malId, mal);
         expect(work.aniListId, ani);
+        expect(cinemetaReads, 0);
+        expect(_fallbackFinder, findsNothing);
+
+        // The real AniMap restore was started in tester.runAsync above.
+        // Its completed Future still schedules listener propagation in that
+        // real zone, even when a mounted FakeAsync widget awaits lookup.
+        // Queue a second lookup on the same restore Future as a real-zone
+        // barrier: the earlier visible caption's listener is dispatched
+        // before this one completes. This does not start the logo session
+        // or request artwork on behalf of the widget.
+        await tester.runAsync(() async {
+          final row = await maps.lookup(
+            malId: work.malId,
+            aniListId: work.aniListId,
+          );
+          expect(row?.malId, mal);
+          expect(row?.tmdb.single.id, 73223);
+          expect(row?.tvdbIds, [331753]);
+        });
+        await drainWire();
 
         expect(apiRequests, ['/3/tv/73223/images']);
         expect(cinemetaReads, 0);
