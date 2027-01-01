@@ -8,7 +8,9 @@ import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/services/anime_logo_settings.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/external_clear_logo_service.dart';
 import 'package:animewitcher/features/details/presentation/widgets/cinematic_anime_details_hero.dart';
 import 'package:animewitcher/features/details/presentation/widgets/details_hero_synopsis.dart';
 import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
@@ -79,6 +81,15 @@ Finder _decodedBackdrop(String url) => find.descendant(
     (widget) => widget is RawImage && widget.image != null,
   ),
 );
+
+class _LogoSettings extends AnimeLogoSettingsController {
+  _LogoSettings([this.settings = const AnimeLogoSettings()]);
+
+  final AnimeLogoSettings settings;
+
+  @override
+  Future<AnimeLogoSettings> build() async => settings;
+}
 
 class _CinematicArtworkPaths extends PathProviderPlatform {
   _CinematicArtworkPaths(this.root);
@@ -194,6 +205,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            animeLogoSettingsProvider.overrideWith(_LogoSettings.new),
             animeHeroArtworkProvider.overrideWith(
               (_, _) => (logoUrl: null, bannerUrl: null),
             ),
@@ -226,8 +238,9 @@ void main() {
         expect(_backdropImage(_localPoster), findsNothing);
         expect(_backdropImage(_nativeBanner), findsNothing);
       } else {
-        final portraitUrl =
-            posterMissing || posterFails ? _nativeBanner : _localPoster;
+        final portraitUrl = posterMissing || posterFails
+            ? _nativeBanner
+            : _localPoster;
         expect(_decodedBackdrop(portraitUrl), findsOneWidget);
         expect(
           tester.widget<Image>(_backdropImage(portraitUrl)).alignment,
@@ -250,8 +263,9 @@ void main() {
         expect(_backdropImage(_localPoster), findsNothing);
         expect(_backdropImage(_nativeBanner), findsNothing);
       } else {
-        final landscapeUrl =
-            bannerMissing || bannerFails ? _localPoster : _nativeBanner;
+        final landscapeUrl = bannerMissing || bannerFails
+            ? _localPoster
+            : _nativeBanner;
         expect(_decodedBackdrop(landscapeUrl), findsOneWidget);
         expect(
           tester.widget<Image>(_backdropImage(landscapeUrl)).alignment,
@@ -269,6 +283,7 @@ void main() {
 
   for (final result in [
     'decoded logo',
+    'configured Cinemeta first',
     'no logo',
     'absent then late logo',
     'decode failure',
@@ -290,11 +305,13 @@ void main() {
       const logoUrl = 'https://artwork.fixture.invalid/cinemeta-logo.png';
       final lookup = Completer<AnimeHeroArtwork>();
       var lookupResult = lookup.future;
+      final configured = result == 'configured Cinemeta first';
       final decoded = Completer<ImageInfo>();
       final item = MultimediaItem(
         title: 'The long title of this anime occupies multiple lines',
         url: 'https://example.test/works/title-reveal',
         posterUrl: '',
+        imdbId: configured ? 'tt48276204' : null,
         contentType: MultimediaContentType.anime,
       );
       // 350 logical px is the available title width; the logo itself uses
@@ -313,13 +330,29 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            animeLogoSettingsProvider.overrideWith(
+              () => _LogoSettings(
+                configured
+                    ? const AnimeLogoSettings(
+                        order: [
+                          AnimeLogoSource.cinemeta,
+                          AnimeLogoSource.tmdb,
+                          AnimeLogoSource.tvdb,
+                        ],
+                        tmdbCredential: 'fixture.read.token',
+                      )
+                    : const AnimeLogoSettings(),
+              ),
+            ),
+            externalClearLogoServiceProvider.overrideWith(
+              (_) => throw StateError('Cinemeta wins before external lookup'),
+            ),
             animeHeroArtworkProvider.overrideWith((_, _) => lookupResult),
           ],
           child: MaterialApp(
             builder: (context, child) => MediaQuery(
-              data: MediaQuery.of(context).copyWith(
-                disableAnimations: result == 'reduced motion',
-              ),
+              data: MediaQuery.of(context)
+                  .copyWith(disableAnimations: result == 'reduced motion'),
               child: child!,
             ),
             home: Scaffold(
@@ -351,10 +384,7 @@ void main() {
         await tester.pump(const Duration(seconds: 15));
         await tester.pump();
       } else {
-        lookup.complete((
-          logoUrl: absent ? null : logoUrl,
-          bannerUrl: null,
-        ));
+        lookup.complete((logoUrl: absent ? null : logoUrl, bannerUrl: null));
         await tester.pump();
         await tester.pump();
         if (!absent) {
@@ -377,7 +407,8 @@ void main() {
         }
       }
 
-      final showsLogo = result == 'decoded logo' || result == 'reduced motion';
+      final showsLogo =
+          configured || result == 'decoded logo' || result == 'reduced motion';
       expect(find.byKey(_logo), showsLogo ? findsOneWidget : findsNothing);
       expect(find.byKey(_title), showsLogo ? findsNothing : findsOneWidget);
       expect(tester.getRect(slot), initialSlot);
@@ -414,7 +445,9 @@ void main() {
           tester.element(slot),
           listen: false,
         );
-        final provider = animeHeroArtworkProvider(animeHeroArtworkRequest(item));
+        final provider = animeHeroArtworkProvider(
+          animeHeroArtworkRequest(item),
+        );
         lookupResult = Future.value((logoUrl: logoUrl, bannerUrl: null));
         decoded.complete(_frame(portrait: false));
         container.invalidate(provider);
@@ -455,6 +488,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            animeLogoSettingsProvider.overrideWith(_LogoSettings.new),
             animeHeroArtworkProvider.overrideWith(
               (_, _) => (logoUrl: null, bannerUrl: null),
             ),
@@ -691,6 +725,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              animeLogoSettingsProvider.overrideWith(_LogoSettings.new),
               animeHeroArtworkProvider.overrideWith(
                 (_, _) => (logoUrl: null, bannerUrl: null),
               ),
