@@ -70,7 +70,7 @@ jobs:
   android-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]') || contains(github.event.head_commit.message, '[cycle72-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -162,7 +162,7 @@ jobs:
   ios-v2-build:
     if: >-
       github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
-      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]'))
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]') || contains(github.event.head_commit.message, '[cycle72-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
@@ -854,3 +854,36 @@ jobs:
               assert c[kind][0] <= s[kind][0] and c[kind][1] <= s[kind][1], (kind, s, c)
           print("C45 native optimized task-result allocation gate passed:", s, c)
           PY_ALLOC
+
+  cycle72-gopeed-status-serializer-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle72-native]')
+    name: Compare original and current Gopeed status response serialization
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native dispatcher race and allocation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c72-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c72-candidate.log"
+          stocklog="$RUNNER_TEMP/c72-stock.log"
+          python3 test/tools/gopeed_status_serializer_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin eb4781c1fe1a9c354f46ee4ff86f488c023847ae
+          stock="$RUNNER_TEMP/c72-stock"
+          git worktree add --detach "$stock" eb4781c1fe1a9c354f46ee4ff86f488c023847ae
+          cp native/gopeed/slim/pkg/slim/status_serializer_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_status_serializer_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_status_serializer_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          python3 test/tools/gopeed_status_serializer_probe.py --compare "$stocklog" "$candidate"

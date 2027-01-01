@@ -485,10 +485,13 @@ String _archiveSlug(Uri uri) {
 /// current public site exposes each series through tag/category archives whose
 /// chapter posts live at the site root. Restricting links to the series slug
 /// keeps navigation, related posts and pagination out of the chapter list.
+/// By default, return this archive page in descending chapter order. The
+/// native multi-page loader can retain encounter order before its final sort.
 List<MangaChapter> parseMangaLekArchiveChapters({
   required String html,
   required String mangaId,
   required String documentUrl,
+  bool sortDescending = true,
 }) {
   final base = Uri.tryParse(documentUrl);
   if (base == null) return const <MangaChapter>[];
@@ -529,7 +532,9 @@ List<MangaChapter> parseMangaLekArchiveChapters({
     );
   }
 
-  chapters.sort((a, b) => (b.number ?? -1).compareTo(a.number ?? -1));
+  if (sortDescending) {
+    chapters.sort((a, b) => (b.number ?? -1).compareTo(a.number ?? -1));
+  }
   return chapters;
 }
 

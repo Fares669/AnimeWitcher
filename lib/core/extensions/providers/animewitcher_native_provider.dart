@@ -3918,6 +3918,7 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       html: html,
       mangaId: mangaId,
       documentUrl: documentUrl,
+      sortDescending: false,
     );
   }
 
@@ -3943,9 +3944,10 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       for (var page = 0; page < maxPages; page++) {
         if (!visited.add(currentUrl)) break;
         try {
-          // Acceptance already parses and sorts this entire archive page.
-          // Reuse only that successful local result, not a rejected mirror
-          // or previous page. The original document URL remains unchanged.
+          // Reuse the accepted page's unique chapters in encounter order,
+          // not a rejected mirror or previous page. The global first-wins
+          // merge uses the same number keys, then sorts the unique result
+          // once. The original document URL remains unchanged.
           List<MangaChapter>? accepted;
           final html = await _mangaHtml(
             currentUrl,

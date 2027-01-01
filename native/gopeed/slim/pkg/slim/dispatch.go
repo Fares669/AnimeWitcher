@@ -221,7 +221,18 @@ func Dispatch(method, rawPath, rawQuery, body string) string {
 						}
 						return marshalResult(NewErrorResult(err.Error()))
 					}
-					return marshalResult(NewOkResult(status))
+					// This successful, concrete status envelope needs no
+					// additional marshaled byte slice before returning a
+					// string. Encode has the same default JSON semantics as
+					// Marshal, with one trailing LF. Keep the original
+					// generic error fallback and never reuse the builder.
+					result := NewOkResult(status)
+					var payload strings.Builder
+					if encodeErr := json.NewEncoder(&payload).Encode(result); encodeErr != nil {
+						fallback, _ := json.Marshal(NewErrorResult(encodeErr.Error()))
+						return string(fallback)
+					}
+					return strings.TrimSuffix(payload.String(), "\n")
 				}
 			case "pause":
 				if method == "PUT" {
