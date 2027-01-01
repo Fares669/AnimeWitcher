@@ -27,6 +27,8 @@ class CinematicLogoSequence extends ConsumerWidget {
     required this.fallback,
     this.fallbackPending = false,
     this.showTvdbCredit = true,
+    this.onDecoded,
+    this.onUnavailable,
   });
 
   final AnimeClearLogoWork work;
@@ -38,6 +40,8 @@ class CinematicLogoSequence extends ConsumerWidget {
   // Details can omit the floating link without changing the source or
   // image decoding. The Home caption retains its existing credit.
   final bool showTvdbCredit;
+  final ValueChanged<String>? onDecoded;
+  final VoidCallback? onUnavailable;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -50,6 +54,8 @@ class CinematicLogoSequence extends ConsumerWidget {
       fallback: fallback,
       fallbackPending: fallbackPending,
       showTvdbCredit: showTvdbCredit,
+      onDecoded: onDecoded,
+      onUnavailable: onUnavailable,
     );
   }
 }
@@ -63,6 +69,8 @@ class _LogoAttempts extends StatefulWidget {
     required this.fallback,
     required this.fallbackPending,
     required this.showTvdbCredit,
+    required this.onDecoded,
+    required this.onUnavailable,
   });
 
   final AnimeClearLogoSession session;
@@ -71,6 +79,8 @@ class _LogoAttempts extends StatefulWidget {
   final WidgetBuilder fallback;
   final bool fallbackPending;
   final bool showTvdbCredit;
+  final ValueChanged<String>? onDecoded;
+  final VoidCallback? onUnavailable;
 
   @override
   State<_LogoAttempts> createState() => _LogoAttemptsState();
@@ -117,6 +127,7 @@ class _LogoAttemptsState extends State<_LogoAttempts> {
       _expired = expired;
       _settled = true;
     });
+    widget.onUnavailable?.call();
   }
 
   Future<void> _advance() async {
@@ -174,6 +185,7 @@ class _LogoAttemptsState extends State<_LogoAttempts> {
     _stopTimers();
     _settled = true;
     _decoded = true;
+    widget.onDecoded?.call(url);
     if (widget.showTvdbCredit && _activeSource == AnimeLogoSource.tvdb) {
       // frameBuilder may run during build. Keep the decoded image mounted,
       // and add the source credit on the next frame.
