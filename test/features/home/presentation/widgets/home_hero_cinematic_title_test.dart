@@ -445,7 +445,7 @@ void main() {
     );
     final loaded = item(_imdbId);
     final missing = item('tt48276205');
-    final container = ProviderContainer(
+    ProviderContainer newContainer() => ProviderContainer(
       overrides: [
         animeLogoSettingsProvider.overrideWith(
           () => _FixtureLogoSettings(const AnimeLogoSettings()),
@@ -458,10 +458,13 @@ void main() {
         }),
       ],
     );
+    ProviderContainer? container;
     Future<void> mount(MultimediaItem value) async {
+      final current = newContainer();
+      container = current;
       await tester.pumpWidget(
         UncontrolledProviderScope(
-          container: container,
+          container: current,
           child: _app(
             Scaffold(
               body: HomeHeroCinematicTitle(
@@ -483,6 +486,8 @@ void main() {
     Future<void> unmount() async {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+      container?.dispose();
+      container = null;
     }
     try {
       await mount(loaded);
@@ -503,6 +508,9 @@ void main() {
       expect(_fallbackFinder, findsOneWidget);
       await unmount();
       now = now.add(const Duration(minutes: 6));
+      expect(cache.lookup(homeHeroLogoCacheKey(
+        animeClearLogoWork(missing), [AnimeLogoSource.cinemeta],
+      )), isNull);
       available = true;
       await mount(missing);
       expect(requests, 3);
@@ -510,7 +518,6 @@ void main() {
       expect(tester.takeException(), isNull);
     } finally {
       await unmount();
-      container.dispose();
     }
   });
 
