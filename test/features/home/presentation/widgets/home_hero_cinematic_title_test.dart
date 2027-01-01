@@ -1217,11 +1217,30 @@ void main() {
         expect(_fallbackFinder, findsNothing);
         expect(_logoFinder, findsNothing);
 
+        Finder decodedLogoFrom(String url) => find.ancestor(
+          of: _logoFinder,
+          matching: find.byWidgetPredicate((widget) {
+            if (widget is! Image) return false;
+            final provider = widget.image;
+            final source = provider is ResizeImage
+                ? provider.imageProvider
+                : provider;
+            return source is CachedNetworkImageProvider && source.url == url;
+          }),
+        );
+
         tvdbImage.complete(_logoFrame());
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         expect(_logoFinder, findsOneWidget);
+        expect(decodedLogoFrom(tvdb), findsOneWidget);
+        expect(cinemetaReads, 0);
+        // The real frameBuilder notifies the sequence during image build.
+        // Its deferred setState inserts the credit on the following frame.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 240));
         expect(find.text('TheTVDB'), findsOneWidget);
+        expect(decodedLogoFrom(tvdb), findsOneWidget);
         expect(tester.element(nativeImage), same(nativeElement));
 
         settings.replace(
@@ -1241,6 +1260,8 @@ void main() {
         expect(apiRequests, hasLength(4));
         expect(find.text('TheTVDB'), findsNothing);
         expect(_logoFinder, findsOneWidget);
+        expect(decodedLogoFrom(_logo), findsOneWidget);
+        expect(decodedLogoFrom(tvdb), findsNothing);
         expect(_fallbackFinder, findsNothing);
         expect(tester.element(nativeImage), same(nativeElement));
         expect(cachedOutside.cachedReads, 0);
