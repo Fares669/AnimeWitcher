@@ -825,6 +825,10 @@ final class AniMapService {
   bool _dioClosed = false;
   Set<void Function()>? _catalogueListeners;
 
+  /// The optional season-logo resolver can use local graph identities only
+  /// if there is a usable catalogue. This does not start or await refresh.
+  bool get hasLocalCatalogue => !_reset && _snapshot != null;
+
   /// Optional artwork consumers may re-resolve against a newly published
   /// local snapshot without making startup await it. Subscribers own only
   /// their visible provider lifetime; never start a refresh from this hook.

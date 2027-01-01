@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../account/animewitcher_comment_models.dart';
 import '../domain/entity/multimedia_item.dart';
 import 'animap_service.dart';
+import 'anime_logo_season_fallback.dart';
 
 /// Keep the backdrop distinct from the title art. In particular, a poster
 /// isn't a banner, and neither is an acceptable substitute for a ClearLogo.
@@ -36,9 +37,13 @@ AnimeHeroArtworkRequest animeHeroArtworkRequest(
     // Old item.logoUrl may have come from AniZip; never treat it as Cinemeta.
     logoUrl: null,
     imdbId: direct,
-    verifiedNativeImdb: direct != null &&
-        item.syncData?[nativeAnimeImdbSyncKey] == direct,
-    allowSeriesFallback: item.contentType != MultimediaContentType.movie,
+    verifiedNativeImdb:
+        direct != null && item.syncData?[nativeAnimeImdbSyncKey] == direct,
+    allowSeriesFallback:
+        item.contentType != MultimediaContentType.movie &&
+        !const {'movie', 'film', 'فيلم', 'فلم'}.contains(
+          (item.catalogType ?? item.syncData?['awType'])?.trim().toLowerCase(),
+        ),
     bannerUrl: backs.isEmpty ? null : backs.first.url,
     includeBanner: includeBanner,
   );
@@ -198,13 +203,20 @@ final animeHeroArtworkProvider = FutureProvider.autoDispose
           if (ref.mounted) ref.invalidateSelf();
         }),
       );
-      return _resolveLogoArtwork(maps, request);
+      return _resolveLogoArtwork(maps, request, () {
+        if (!ref.mounted || !maps.hasLocalCatalogue) return Future.value(null);
+        return ref
+            .read(animeLogoSeasonFallbackProvider)
+            .resolve(animeLogoSeasonRequest(request));
+      });
     });
 
 // Cinematic backdrops use only artwork already supplied by the native
 // catalogue. A known missing marker must never fall back to external art.
 bool _nativeProvider(MultimediaItem item) => const {
-  animeWitcherNativeProviderId, 'animewitcher', 'anime witcher',
+  animeWitcherNativeProviderId,
+  'animewitcher',
+  'anime witcher',
 }.contains(item.provider?.trim().toLowerCase());
 
 final _storyblokStoredSize = RegExp(r'^([0-9]+)x([0-9]+)$');
@@ -215,8 +227,9 @@ String? _nativeCinematicBanner(MultimediaItem item) {
   final banner = nativeAnimeArtworkUrl(marker ?? item.bannerUrl);
   if (banner == null) return null;
   // Older DTOs used a portrait as the banner when no true cover existed.
-  if (marker == null && (banner == item.posterUrl.trim() ||
-      banner == item.fullPosterUrl?.trim())) return null;
+  if (marker == null &&
+      (banner == item.posterUrl.trim() || banner == item.fullPosterUrl?.trim()))
+    return null;
   final uri = Uri.tryParse(banner);
   if (uri?.host == 'a.storyblok.com') {
     final parts = uri!.pathSegments;
@@ -287,19 +300,28 @@ AnimeCinematicImageRequest animeCinematicImageRequest(
 }
 
 final animeCinematicImageProvider = FutureProvider.autoDispose
-    .family<String?, AnimeCinematicImageRequest>((ref, request) =>
-        request.portrait
-            ? request.nativePosterUrl ?? request.nativeBannerUrl
-            : request.nativeBannerUrl ?? request.nativePosterUrl,
+    .family<String?, AnimeCinematicImageRequest>(
+      (ref, request) => request.portrait
+          ? request.nativePosterUrl ?? request.nativeBannerUrl
+          : request.nativeBannerUrl ?? request.nativePosterUrl,
     );
+
+AnimeLogoSeasonRequest animeLogoSeasonRequest(
+  AnimeHeroArtworkRequest request,
+) => (
+  malId: request.malId,
+  aniListId: request.aniListId,
+  declaredImdb: request.imdbId,
+);
 
 typedef _HeroWorkIds = ({int? aniListId, int? malId});
 
 Future<AnimeHeroArtwork> _resolveLogoArtwork(
   AniMapService maps,
   AnimeHeroArtworkRequest request,
+  Future<AnimeLogoSeasonIds?> Function() seasonFallback,
 ) async {
-  final id = await maps.resolveLogoImdbId(
+  var id = await maps.resolveLogoImdbId(
     malId: request.malId,
     aniListId: request.aniListId,
     declared: request.imdbId,
@@ -307,6 +329,12 @@ Future<AnimeHeroArtwork> _resolveLogoArtwork(
     allowSeriesFallback: request.allowSeriesFallback,
     waitForPendingRefresh: true,
   );
+  if (id == null &&
+      request.imdbId == null &&
+      request.allowSeriesFallback &&
+      (request.malId != null || request.aniListId != null)) {
+    id = (await seasonFallback())?.imdbId;
+  }
   // Cinemeta exposes only one provider-chosen logo per IMDb title. The
   // widget decodes it and handles missing/failed assets; no metadata fetch.
   final logo = id == null

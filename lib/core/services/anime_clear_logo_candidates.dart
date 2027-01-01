@@ -5,6 +5,7 @@ import '../domain/entity/multimedia_item.dart';
 import 'animap_service.dart';
 import 'anime_hero_artwork.dart';
 import 'anime_logo_settings.dart';
+import 'anime_logo_season_fallback.dart';
 import 'external_clear_logo_service.dart';
 
 /// Public configuration projection contains source names, never secrets. The
@@ -182,24 +183,40 @@ final animeClearLogoSessionProvider = Provider.autoDispose
         if (request.malId == null && request.aniListId == null) {
           return const [];
         }
-        final row = await (pendingMapping ??= ref
-            .read(aniMapServiceProvider)
-            .lookup(
-              malId: request.malId,
-              aniListId: request.aniListId,
-              waitForPendingRefresh: true,
-            ));
-        if (row == null ||
-            !ref.mounted ||
+        final maps = ref.read(aniMapServiceProvider);
+        final row = await (pendingMapping ??= maps.lookup(
+          malId: request.malId,
+          aniListId: request.aniListId,
+          waitForPendingRefresh: true,
+        ));
+        if (!ref.mounted ||
             !identical(ref.read(animeLogoSettingsProvider).value, settings)) {
           // A work that was awaiting its map must not revive a credential
           // after the user cleared it or changed the source order.
           return const [];
         }
-        final target = source == AnimeLogoSource.tmdb
+        var target = row == null
+            ? null
+            : source == AnimeLogoSource.tmdb
             ? _tmdbTarget(row, work.nativeIsMovie)
             : _tvdbTarget(row, work.nativeIsMovie);
-        if (target == null) return const [];
+        if (target == null &&
+            maps.hasLocalCatalogue &&
+            request.allowSeriesFallback &&
+            work.nativeIsMovie != true) {
+          final related = await ref
+              .read(animeLogoSeasonFallbackProvider)
+              .resolve(animeLogoSeasonRequest(request));
+          final id = source == AnimeLogoSource.tmdb
+              ? related?.tmdbTvId
+              : related?.tvdbSeriesId;
+          if (id != null) target = (id: id, isMovie: false);
+        }
+        if (target == null ||
+            !ref.mounted ||
+            !identical(ref.read(animeLogoSettingsProvider).value, settings)) {
+          return const [];
+        }
         final service = ref.read(_configuredExternalClearLogoServiceProvider);
         return source == AnimeLogoSource.tmdb
             ? service.tmdbLogos(
