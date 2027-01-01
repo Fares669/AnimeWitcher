@@ -245,15 +245,9 @@ final class GopeedDownloadGateway
       return null;
     }
 
-    final tasks = await client.listTasks();
-    for (final task in tasks) {
-      final awId = task.awTaskId;
-      if (awId == null) continue;
-      if (awId == taskId) {
-        return _recoverHandleFromTask(task);
-      }
-    }
-    return null;
+    final task = await client.findTaskByAwId(taskId);
+    if (task == null) return null;
+    return _recoverHandleFromTask(task);
   }
 
   @override

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:animewitcher/core/platform/platform_capabilities.dart';
 import 'package:animewitcher/core/services/download_v2/download_transport_v2.dart';
 import 'package:animewitcher/core/services/download_v2/download_v2_models.dart';
 import 'package:animewitcher/core/services/download_v2/manga_chapter_transport_v2.dart';
+import 'package:animewitcher/core/services/download_v2/manga_chapter_manifest_v2.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_android_foreground_service.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_client.dart';
 import 'package:animewitcher/core/services/gopeed/gopeed_download_gateway.dart';
@@ -22,6 +24,8 @@ import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+import '../../../support/manga_image_fixtures.dart';
 
 final class _SupportPaths extends PathProviderPlatform {
   _SupportPaths(this.path);
@@ -141,6 +145,7 @@ final class _FakeGopeedTransport implements GopeedTransport {
   int statusPolls = 0;
   List<(String, String, String, String)>? requestTrace;
   String? nextRawStatusReply;
+  String? nextRawListReply;
   Completer<void>? nextStatusGate;
   final createReplyGates = <_CreateReplyGate>[];
 
@@ -220,6 +225,9 @@ final class _FakeGopeedTransport implements GopeedTransport {
       return jsonEncode(ok(id));
     }
     if (method == 'GET' && path == '/api/v1/tasks') {
+      final override = nextRawListReply;
+      nextRawListReply = null;
+      if (override != null) return override;
       return jsonEncode(
         ok(tasks.values.map((t) => t.toTaskJson()).toList(growable: false)),
       );
@@ -660,6 +668,132 @@ final class _C71ActiveSummaryFixture {
 void _c57StatusPhase(String name, int polls) {
   // ignore: avoid_print
   print('C57_GOPEED_STATUS_PHASE $name $polls');
+}
+
+
+Future<GopeedTask?> _c74Find(GopeedClient client, String taskId) =>
+    client.findTaskByAwId(taskId);
+
+GopeedTask? _c74SelectRow(
+  Map<String, dynamic> row,
+  String taskId, {
+  required bool keepMatch,
+}) => GopeedTask.fromJsonForAwId(row, taskId, keepMatch: keepMatch);
+
+Map<String, dynamic> _c74Row(String id, Object? label) => {
+  'id': id,
+  'name': id,
+  'protocol': 'http',
+  'status': 'done',
+  'meta': {
+    'req': {
+      'labels': {kGopeedAwTaskIdLabel: label},
+    },
+    'opts': {'size': 70},
+  },
+};
+
+String _c74Envelope(Object? data) =>
+    jsonEncode({'code': 0, 'msg': '', 'data': data});
+
+List<Object?> _c74TaskWire(GopeedTask task) => [
+  task.id, task.protocol, task.name, task.status.wireName,
+  task.error?.code, task.error?.detail,
+  task.progress.used, task.progress.speed, task.progress.downloaded,
+  task.progress.uploadSpeed, task.progress.uploaded,
+  task.url, task.headers.entries.map((e) => [e.key, e.value]).toList(),
+  task.labels.entries.map((e) => [e.key, e.value]).toList(),
+  task.awTaskId, task.savePath, task.fileName, task.totalSize, task.connections,
+];
+
+List<Object?> _c74SnapshotWire(DownloadTransportSnapshot s) => [
+  s.taskId, s.status.name, s.progress, s.completedPages, s.totalPages,
+  s.transferredBytes, s.totalBytes, s.configuredConnections,
+  s.activeConnections, s.networkSpeedMBps, s.timeRemaining.inMicroseconds,
+  s.failureCategory?.name, s.failureMessage,
+];
+
+void _c74Wire(String phase, Object? wire) =>
+    // ignore: avoid_print
+    print('C74_WIRE $phase ${sha256.convert(utf8.encode(jsonEncode(wire)))}');
+
+final class _C74ReadMap extends MapBase<String, dynamic> {
+  _C74ReadMap(this.name, this.backing, this.trace);
+  final String name;
+  final Map<String, dynamic> backing;
+  final List<String> trace;
+
+  @override
+  dynamic operator [](Object? key) {
+    trace.add('$name/$key');
+    return backing[key];
+  }
+
+  @override
+  Iterable<String> get keys => backing.keys;
+  @override
+  void operator []=(String key, dynamic value) => backing[key] = value;
+  @override
+  void clear() => backing.clear();
+  @override
+  dynamic remove(Object? key) => backing.remove(key);
+}
+
+final class _C74StringValue {
+  _C74StringValue(this.trace, this.value, {this.onString});
+  final List<String> trace;
+  final String value;
+  final void Function()? onString;
+
+  @override
+  String toString() {
+    trace.add('string/$value');
+    onString?.call();
+    return value;
+  }
+}
+
+Map<String, dynamic> _c74CustomRow(
+  List<String> trace, {
+  bool failProgress = false,
+  bool failPath = false,
+}) {
+  final raw = <String, dynamic>{'id': 'custom', 'status': 'done'};
+  _C74ReadMap observed(String name, Map<String, dynamic> fields) =>
+      _C74ReadMap(name, fields, trace);
+  final headers = observed('headers', {
+    'X-Trace': _C74StringValue(trace, 'header', onString: () {
+      raw['name'] = 'edited by header';
+    }),
+    'X-Null': null,
+  });
+  final labels = observed('labels', {
+    kGopeedAwTaskIdLabel: _C74StringValue(trace, ' custom-owner '),
+    'extra': 9,
+  });
+  raw['meta'] = observed('meta', {
+    'req': observed('req', {
+      'extra': observed('reqExtra', {'header': headers}),
+      'labels': labels,
+      'rawUrl': 'https://fixture.test/custom',
+    }),
+    'opts': observed('opts', {
+      'extra': observed('optsExtra', {'connections': 0}),
+      'path': failPath ? 3 : '/custom',
+      'name': 'custom.png',
+      'size': 77,
+    }),
+    'res': observed('res', {}),
+  });
+  raw['error'] = observed('error', {'code': 'x', 'detail': 'detail'});
+  raw['progress'] = observed('progress', {
+    'used': 3,
+    'speed': failProgress ? double.infinity : 4,
+    'downloaded': 5,
+    'uploadSpeed': 6,
+    'uploaded': 7,
+  });
+  return observed('row', raw);
 }
 
 void main() {
@@ -2661,6 +2795,407 @@ void main() {
       await gateway.attach('aw_v2_dl_00000000000000000000000000000005_g1'),
       same(recovered.single),
     );
+  });
+
+
+  test('C74 actual 16 page chapter starts decode complete archive without unused tasks', () async {
+    const deadline = Duration(seconds: 8);
+    const pageCount = 16;
+    const chapterId = 'aw_v2_manga_00000000000000000000000000000074_g1';
+    final chapterDir = p.join(tempDir.path, 'manga', 'c74-series', 'chapter');
+    final localGateway = GopeedDownloadGateway(
+      client: client,
+      autoStartEngine: false,
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false, operatingSystem: 'linux',
+      ),
+    );
+    for (var i = 0; i < 600; i++) {
+      final id = 'gp_archive_$i';
+      final task = _FakeTaskRecord(
+        id: id, url: 'https://fixture.test/archive/$i',
+        savePath: '/archive', fileName: '$i.png',
+        headers: {'Referer': 'https://fixture.test/', 'User-Agent': 'archive'},
+        labels: {
+          kGopeedAwTaskIdLabel: 'archive-$i',
+          kGopeedAwDisplayNameLabel: 'Archive $i',
+        },
+        connections: 1, total: tinyMangaPng.length,
+        downloaded: tinyMangaPng.length,
+        status: i % 10 == 0 ? GopeedTaskStatus.error : GopeedTaskStatus.done,
+      );
+      if (i % 10 == 0) {
+        task.errorCode = 'fixture';
+        task.errorDetail = 'archived error';
+      }
+      transport.tasks[id] = task;
+    }
+    final gates = List.generate(pageCount, (_) => _CreateReplyGate());
+    transport.createReplyGates.addAll(gates);
+    final requests = <(String, String, String, String)>[];
+    transport.requestTrace = requests;
+    final emitted = <DownloadTransportSnapshot>[];
+    StreamSubscription<DownloadTransportSnapshot>? subscription;
+    MangaChapterTransportHandleV2? chapterHandle;
+    final digest = sha256.convert(tinyMangaPng).toString();
+    try {
+      // C74_CHAPTER_BEGIN
+      final chapter = await localGateway.startMangaChapter(
+        MangaChapterTransportSpecV2(
+          taskId: chapterId, mangaId: 'fixture-manga', chapterId: 'chapter',
+          destinationDirectory: chapterDir,
+          pages: [
+            for (var i = 0; i < pageCount; i++)
+              MangaPage(index: i, imageUrl: 'https://fixture.test/page/$i.png',
+                headers: const {
+                  'Referer': 'https://fixture.test/',
+                  'User-Agent': 'chapter',
+                }),
+          ],
+          retries: 1, maxConcurrentPages: 1,
+        ),
+      ).timeout(deadline) as MangaChapterTransportHandleV2;
+      chapterHandle = chapter;
+      subscription = chapter.snapshots.listen(emitted.add);
+      expect(chapter.recoveryOnly, isFalse);
+      expect(chapter.current.status, DownloadTransportStatus.queued);
+      for (var i = 0; i < pageCount; i++) {
+        final gpId = await gates[i].entered.future.timeout(deadline);
+        expect(gpId, 'gp_${i + 1}');
+        expect(transport.tasks.length, 601 + i);
+        final fileName = '${(i + 1).toString().padLeft(4, '0')}.png';
+        final awId = '${chapterId}_p${(i + 1).toString().padLeft(4, '0')}';
+        final native = transport.tasks[gpId]!;
+        expect(native.url, 'https://fixture.test/page/$i.png');
+        expect(native.savePath, chapterDir);
+        expect(native.fileName, fileName);
+        expect(native.connections, 1);
+        expect(native.headers, {
+          'Referer': 'https://fixture.test/',
+          'User-Agent': 'chapter',
+        });
+        expect(native.labels, {
+          kGopeedAwTaskIdLabel: awId,
+          kGopeedAwDisplayNameLabel: fileName,
+          kGopeedAwGroupIdLabel: chapterId,
+          kGopeedAwGroupNameLabel: 'c74-series • chapter',
+          kGopeedAwGroupTotalLabel: '$pageCount',
+        });
+        // The held create response ensures the actual page subscription is
+        // established before sending its simulated native terminal callback.
+        final attached = chapter.snapshots.firstWhere((s) =>
+          s.status == DownloadTransportStatus.running && s.completedPages == i
+        ).timeout(deadline);
+        gates[i].release.complete();
+        final running = await attached;
+        expect(running.completedPages, i);
+        expect(running.progress, i / pageCount);
+        expect(running.transferredBytes, i * tinyMangaPng.length);
+        expect(running.configuredConnections, 1);
+        expect(running.activeConnections, 0);
+        final child = (await localGateway.attach(awId))!;
+        expect(child.current.status, DownloadTransportStatus.queued);
+        final path = File(p.join(native.savePath, native.fileName));
+        await path.writeAsBytes(tinyMangaPng, flush: true);
+        native.status = GopeedTaskStatus.done;
+        native.downloaded = native.total = tinyMangaPng.length;
+        final checkpointed = chapter.snapshots.firstWhere(
+          (s) => s.completedPages == i + 1,
+        ).timeout(deadline);
+        transport.emit(GopeedTaskEvent(type: GopeedTaskEventType.done, taskId: gpId));
+        final completed = await checkpointed;
+        expect(completed.status, i == pageCount - 1
+            ? DownloadTransportStatus.complete : DownloadTransportStatus.running);
+        expect(completed.progress, (i + 1) / pageCount);
+        expect(completed.transferredBytes, (i + 1) * tinyMangaPng.length);
+        expect(completed.configuredConnections, 1);
+        expect(completed.activeConnections, 0);
+        expect(child.current.status, DownloadTransportStatus.complete);
+        expect(child.current.transferredBytes, tinyMangaPng.length);
+        final manifest = (await MangaChapterManifestV2.readFrom(Directory(chapterDir)))!;
+        expect(manifest.completedIndexes, {for (var k = 0; k <= i; k++) k});
+        expect(manifest.pageDigests, {for (var k = 0; k <= i; k++) k: digest});
+        expect(manifest.isComplete, i == pageCount - 1);
+        expect(await path.readAsBytes(), tinyMangaPng);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(emitted, hasLength(pageCount * 2));
+      expect(transport.statusPolls, pageCount);
+      expect(transport.createPayloads, hasLength(pageCount));
+      expect(transport.createReplyGates, isEmpty);
+      expect(requests.map((r) => [r.$1, r.$2, r.$3]), [
+        for (var i = 1; i <= pageCount; i++) ...[
+          ['GET', '/api/v1/tasks', ''],
+          ['POST', '/api/v1/tasks', ''],
+          ['GET', '/api/v1/tasks/gp_$i/status', ''],
+        ],
+      ]);
+      for (var i = 0; i < 600; i++) {
+        expect(transport.tasks['gp_archive_$i']!.status,
+            i % 10 == 0 ? GopeedTaskStatus.error : GopeedTaskStatus.done);
+      }
+      final manifest = (await MangaChapterManifestV2.readFrom(Directory(chapterDir)))!;
+      expect(manifest.mangaId, 'fixture-manga');
+      expect(manifest.chapterId, 'chapter');
+      expect(manifest.pageCount, pageCount);
+      expect(manifest.isComplete, isTrue);
+      expect(chapter.current.status, DownloadTransportStatus.complete);
+      // C74_CHAPTER_END
+      _c74Wire('chapter', [
+        requests.map((r) => [r.$1, r.$2, r.$3,
+          r.$4.replaceAll(tempDir.path, '<tmp>')]).toList(),
+        emitted.map(_c74SnapshotWire).toList(),
+        manifest.toJson(), transport.tasks.length,
+      ]);
+    } finally {
+      for (final gate in gates) {
+        if (!gate.release.isCompleted) gate.release.complete();
+      }
+      await subscription?.cancel();
+      await chapterHandle?.dispose().timeout(deadline);
+      await localGateway.dispose().timeout(deadline);
+    }
+  }, timeout: const Timeout(Duration(seconds: 90)));
+
+  test('C74 targeted inventory preserves first owner, raw DTO and late errors', () async {
+    final trace = <(String, String, String, String)>[];
+    transport.requestTrace = trace;
+    final wire = <Object?>[];
+    final rich = <String, dynamic>{
+      'id': 'first', 'protocol': 'http', 'status': 'future-status',
+      'error': {'code': '429', 'detail': 'first detail'},
+      'progress': {
+        'used': 3.9, 'speed': 7, 'downloaded': 12.8,
+        'uploadSpeed': -3, 'uploaded': 4,
+      },
+      'meta': {
+        'req': {
+          'rawUrl': 'https://fixture.test/fallback',
+          'extra': {'header': {'a': 42, 'b': null, 'c': ['x', 3], 'd': {'nested': true}}},
+          'labels': {kGopeedAwTaskIdLabel: '  target  ', 'zero': 5, 'ignored': null},
+        },
+        'opts': {'path': '/virtual', 'name': 'fallback.png', 'size': 99.9,
+          'extra': {'connections': -4}},
+        'res': {'size': 'not numeric'},
+      },
+    };
+    final rows = <Object?>[
+      42,
+      {'id': 'none', 'meta': false, 'error': false, 'progress': []},
+      _c74Row('blank', ' \n '),
+      _c74Row('numeric', 41),
+      rich,
+      _c74Row('duplicate', 'target'),
+      {'id': 'after', 'meta': {'req': {'labels': [1], 'extra': {'header': false}}}},
+      null,
+    ];
+    Future<GopeedTask?> find(String? raw, String id) async {
+      transport.nextRawListReply = raw;
+      return _c74Find(client, id);
+    }
+    GopeedTask richTask;
+    // C74_TARGETED_BEGIN
+    richTask = (await find(_c74Envelope(rows), 'target'))!;
+    expect(_c74TaskWire(richTask), [
+      'first', 'http', 'fallback.png', 'ready', '429', 'first detail',
+      3, 7, 12, -3, 4, 'https://fixture.test/fallback',
+      [['a', '42'], ['c', '[x, 3]'], ['d', '{nested: true}']],
+      [[kGopeedAwTaskIdLabel, '  target  '], ['zero', '5']],
+      'target', '/virtual', 'fallback.png', 99, 1,
+    ]);
+    expect(() => richTask.headers['new'] = 'x', throwsUnsupportedError);
+    expect(() => richTask.labels.clear(), throwsUnsupportedError);
+    wire.add(_c74TaskWire(richTask));
+    final absent = await find(_c74Envelope(rows), 'absent');
+    expect(absent, isNull);
+    final empty = await find(_c74Envelope(rows), '');
+    expect(empty, isNull);
+    final numeric = (await find(_c74Envelope(rows), '41'))!;
+    expect(numeric.id, 'numeric');
+    expect(numeric.awTaskId, '41');
+    wire.add([absent, empty, _c74TaskWire(numeric)]);
+    // C74_TARGETED_END
+
+    // C74_PUBLIC_BEGIN
+    transport.nextRawListReply = _c74Envelope(rows);
+    final all = await client.listTasks();
+    expect(all.map((t) => t.id), ['none', 'blank', 'numeric', 'first', 'duplicate', 'after']);
+    expect(_c74TaskWire(all[3]), _c74TaskWire(richTask));
+    expect(all[0].progress.downloaded, 0);
+    expect(all[1].awTaskId, isNull);
+    expect(all[5].headers, isEmpty);
+    expect(all[5].labels, isEmpty);
+    wire.add(all.map(_c74TaskWire).toList());
+    // C74_PUBLIC_END
+
+    Future<void> rejected(Map<String, dynamic> late) async {
+      try {
+        await find(_c74Envelope([_c74Row('matched', 'target'), late]), 'target');
+        fail('Malformed late row must not return the earlier match');
+      } catch (error) {
+        expect(error, isA<TypeError>());
+        wire.add([error.runtimeType.toString(), error.toString()]);
+      }
+    }
+
+    // C74_LATE_BEFORE_BEGIN
+    await rejected(_c74Row('bad', 'unrelated')..['id'] = 3);
+    await rejected(_c74Row('bad', 'target')..['status'] = 3);
+    await rejected(_c74Row('bad', 'unrelated')..['error'] = {'code': 'x', 'detail': 3});
+    final badUrl = _c74Row('bad', 'target');
+    badUrl['meta']['req']['url'] = false;
+    await rejected(badUrl);
+    // C74_LATE_BEFORE_END
+
+    // C74_LATE_AFTER_BEGIN
+    final badPath = _c74Row('bad', 'target');
+    badPath['meta']['opts']['path'] = 3;
+    await rejected(badPath);
+    final badFile = _c74Row('bad', 'unrelated');
+    badFile['meta']['opts']['name'] = false;
+    await rejected(badFile);
+    // C74_LATE_AFTER_END
+
+    // C74_ENVELOPES_BEGIN
+    expect(await find('', 'target'), isNull);
+    expect(await find(_c74Envelope(null), 'target'), isNull);
+    expect(await find(_c74Envelope([]), 'target'), isNull);
+    expect(await find(_c74Envelope([false, 3, null, 'x']), 'target'), isNull);
+    for (final raw in [
+      _c74Envelope({'id': 'not a list'}),
+      'not json',
+      '[]',
+      jsonEncode({'code': GopeedRespCode.unauthorized, 'msg': 'fixture denied'}),
+    ]) {
+      try {
+        await find(raw, 'target');
+        fail('Unexpected accepted list envelope');
+      } catch (error) {
+        if (raw.contains('fixture denied')) {
+          expect(error, isA<GopeedApiException>());
+          final denied = error as GopeedApiException;
+          expect(denied.code, GopeedRespCode.unauthorized);
+          expect(denied.message, 'fixture denied');
+        } else {
+          expect(error, isA<FormatException>());
+        }
+        wire.add([error.runtimeType.toString(), error.toString()]);
+      }
+    }
+    // C74_ENVELOPES_END
+    expect(trace, hasLength(19));
+    expect(trace.every((r) => r == ('GET', '/api/v1/tasks', '', '')), isTrue);
+    _c74Wire('targeted', [wire, trace.length]);
+  });
+
+  test('C74 custom raw getter order is preserved, including discarded failures', () {
+    final wire = <Object?>[];
+    final fullReads = <String>[];
+    final selectedReads = <String>[];
+    final missedReads = <String>[];
+    final previousReads = <String>[];
+
+    // C74_CUSTOM_BEGIN
+    final full = GopeedTask.fromJson(_c74CustomRow(fullReads));
+    final selected = _c74SelectRow(
+        _c74CustomRow(selectedReads), 'custom-owner', keepMatch: true)!;
+    expect(_c74SelectRow(_c74CustomRow(missedReads), 'other', keepMatch: true), isNull);
+    expect(_c74SelectRow(
+        _c74CustomRow(previousReads), 'custom-owner', keepMatch: false), isNull);
+    expect(_c74TaskWire(full), _c74TaskWire(selected));
+    expect(full.name, 'edited by header');
+    expect(full.awTaskId, 'custom-owner');
+    expect(full.url, 'https://fixture.test/custom');
+    expect(full.headers, {'X-Trace': 'header'});
+    expect(full.labels, {kGopeedAwTaskIdLabel: ' custom-owner ', 'extra': '9'});
+    expect(full.totalSize, 77);
+    expect(full.connections, 1);
+    expect(fullReads, selectedReads);
+    expect(fullReads, missedReads);
+    expect(fullReads, previousReads);
+    expect(fullReads, containsAllInOrder([
+      'row/meta', 'meta/req', 'req/extra', 'meta/opts',
+      'opts/extra', 'meta/res', 'row/error', 'row/progress',
+      'reqExtra/header', 'string/header', 'req/labels',
+      'string/ custom-owner ', 'optsExtra/connections',
+      'row/id', 'row/protocol', 'row/name', 'row/status',
+      'error/code', 'error/detail', 'progress/used', 'progress/speed',
+      'progress/downloaded', 'progress/uploadSpeed', 'progress/uploaded',
+      'req/url', 'req/rawUrl', 'opts/path', 'opts/name', 'res/size', 'opts/size',
+    ]));
+    wire.add([_c74TaskWire(full), fullReads, selectedReads, missedReads, previousReads]);
+    // C74_CUSTOM_END
+
+    // C74_CUSTOM_ERRORS_BEGIN
+    for (final failProgress in [true, false]) {
+      final oldReads = <String>[];
+      final discardReads = <String>[];
+      Object? oldError;
+      Object? discardedError;
+      try {
+        GopeedTask.fromJson(_c74CustomRow(oldReads,
+          failProgress: failProgress, failPath: true));
+      } catch (error) {
+        oldError = error;
+      }
+      try {
+        _c74SelectRow(_c74CustomRow(discardReads,
+          failProgress: failProgress, failPath: true), 'prior',
+          keepMatch: false);
+      } catch (error) {
+        discardedError = error;
+      }
+      expect(oldError, isNotNull);
+      expect(discardedError, isNotNull);
+      expect(discardedError.runtimeType, oldError.runtimeType);
+      expect(discardedError.toString(), oldError.toString());
+      expect(oldReads, discardReads);
+      expect(oldReads.contains('opts/path'), !failProgress);
+      wire.add([oldError.toString(), discardedError.toString(), oldReads, discardReads]);
+    }
+    // C74_CUSTOM_ERRORS_END
+    _c74Wire('custom', wire);
+  });
+
+  test('C74 unmapped attach rejects malformed late rows before owner registration', () async {
+    final localGateway = GopeedDownloadGateway(
+      client: client, autoStartEngine: false,
+      capabilities: const PlatformCapabilities.forEnvironment(
+        isWeb: false, operatingSystem: 'linux',
+      ),
+    );
+    const owner = 'aw_v2_dl_00000000000000000000000000000074_g1';
+    final trace = <(String, String, String, String)>[];
+    transport.requestTrace = trace;
+    Map<String, dynamic> completed(String id, int size) {
+      final row = _c74Row(id, owner);
+      row['meta']['opts']['size'] = size;
+      row['progress'] = {'downloaded': size};
+      return row;
+    }
+    try {
+      // C74_OWNER_BEGIN
+      final malformed = _c74Row('bad', owner);
+      malformed['meta']['opts']['path'] = 3;
+      transport.nextRawListReply = _c74Envelope([completed('obsolete', 10), malformed]);
+      await expectLater(localGateway.attach(owner), throwsA(isA<TypeError>()));
+      transport.nextRawListReply = _c74Envelope([completed('current', 70), completed('duplicate', 90)]);
+      final handle = (await localGateway.attach(owner))!;
+      final state = handle.current;
+      expect(state.status, DownloadTransportStatus.complete);
+      expect(state.taskId, owner);
+      expect(state.transferredBytes, 70);
+      expect(state.totalBytes, 70);
+      expect(await localGateway.attach(owner), same(handle));
+      expect(trace, [
+        ('GET', '/api/v1/tasks', '', ''),
+        ('GET', '/api/v1/tasks', '', ''),
+      ]);
+      // C74_OWNER_END
+      _c74Wire('owner', [_c74SnapshotWire(state), trace.length]);
+    } finally {
+      await localGateway.dispose();
+    }
   });
 
   test('startMangaChapter creates single-connection page tasks with headers and attaches ownership', () async {

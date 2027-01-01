@@ -314,6 +314,28 @@ final class GopeedClient {
     ];
   }
 
+  /// Finds the first exact AnimeWitcher owner in the native inventory.
+  /// No native query or cached owner is assumed: every row is still decoded
+  /// and validated, just without producing unused GopeedTask instances.
+  Future<GopeedTask?> findTaskByAwId(String taskId) async {
+    final data = await _invokeData('GET', '/api/v1/tasks');
+    if (data == null) return null;
+    if (data is! List) {
+      throw FormatException('Unexpected listTasks response data: $data');
+    }
+    GopeedTask? selected;
+    for (final item in data) {
+      if (item is! Map) continue;
+      final match = GopeedTask.fromJsonForAwId(
+        item.cast<String, dynamic>(),
+        taskId,
+        keepMatch: selected == null,
+      );
+      selected ??= match;
+    }
+    return selected;
+  }
+
   Future<Map<String, dynamic>> getConfig() async {
     final data = await _invokeData('GET', '/api/v1/config');
     if (data == null) return const <String, dynamic>{};

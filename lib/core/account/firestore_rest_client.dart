@@ -1768,10 +1768,15 @@ class FirestoreRestClient {
     FirestoreDocument document,
     String idToken,
   ) async {
-    final segments = document.path.split('/');
-    if (segments.length < 4 ||
-        segments[0] != 'users' ||
-        segments[2] != 'continue_watching') {
+    final path = document.path;
+    const usersPrefix = 'users/';
+    if (!path.startsWith(usersPrefix)) return document;
+    final userEnd = path.indexOf('/', usersPrefix.length);
+    // Equivalent to the original first/third segment and length checks,
+    // including empty user/document segments. Most documents are not resume
+    // rows; don't split their entire path just to reject that projection.
+    if (userEnd < 0 ||
+        !path.startsWith('continue_watching/', userEnd + 1)) {
       return document;
     }
 
@@ -1779,7 +1784,7 @@ class FirestoreRestClient {
     var position = _intValue(fields['position']);
     var duration = _intValue(fields['duration']);
     final progress = _intValue(fields['progress']).clamp(0, 100);
-    final userId = segments[1];
+    final userId = path.substring(usersPrefix.length, userEnd);
     final animeId = _optionalString(fields['anime_id']) ?? document.id;
     final episodeId = _optionalString(fields['episode_id']);
 
@@ -1885,9 +1890,9 @@ class FirestoreRestClient {
     final path = markerIndex < 0
         ? name
         : name.substring(markerIndex + marker.length);
-    final segments = path.split('/');
+    final lastSlash = path.lastIndexOf('/');
     return FirestoreDocument(
-      id: segments.isEmpty ? path : segments.last,
+      id: lastSlash < 0 ? path : path.substring(lastSlash + 1),
       path: path,
       fields: FirestoreValueCodec.decodeFields(_map(source['fields'])),
     );

@@ -365,7 +365,22 @@ final class GopeedTask {
     return (value == null || value.isEmpty) ? null : value;
   }
 
-  factory GopeedTask.fromJson(Map<String, dynamic> json) {
+  factory GopeedTask.fromJson(Map<String, dynamic> json) => _decode(json)!;
+
+  /// Validate the complete row, but only materialize an exact matching
+  /// AnimeWitcher task. After the first match, remaining rows must still be
+  /// decoded in order so malformed inventory responses fail as before.
+  static GopeedTask? fromJsonForAwId(
+    Map<String, dynamic> json,
+    String awTaskId, {
+    required bool keepMatch,
+  }) => _decode(json, onlyAwTaskId: awTaskId, keepMatch: keepMatch);
+
+  static GopeedTask? _decode(
+    Map<String, dynamic> json, {
+    String? onlyAwTaskId,
+    bool keepMatch = true,
+  }) {
     final meta = _asMap(json['meta']);
     final req = _asMap(meta?['req']);
     final reqExtra = _asMap(req?['extra']);
@@ -391,24 +406,47 @@ final class GopeedTask {
 
     final connections = _asInt(optsExtra?['connections']) ?? 1;
 
+    // The matching fields come from our own typed string map, not another
+    // read of the raw payload. Discarded rows still perform every original
+    // field access/conversion, including fields after the immutable maps.
+    final matchId = onlyAwTaskId == null || !keepMatch
+        ? null
+        : labels[kGopeedAwTaskIdLabel]?.trim();
+    final materialize = onlyAwTaskId == null ||
+        (matchId != null && matchId.isNotEmpty && matchId == onlyAwTaskId);
+    final id = json['id'] as String? ?? '';
+    final protocol = json['protocol'] as String? ?? '';
+    final name = json['name'] as String? ?? opts?['name'] as String? ?? '';
+    final status = GopeedTaskStatus.tryFromWireName(json['status'] as String?) ??
+        GopeedTaskStatus.ready;
+    final error = rawError == null ? null : GopeedTaskError.fromJson(rawError);
+    final progress = rawProgress == null
+        ? const GopeedTaskProgress()
+        : GopeedTaskProgress.fromJson(rawProgress);
+    final url = req?['url'] as String? ?? req?['rawUrl'] as String? ?? '';
+    final frozenHeaders =
+        materialize ? Map<String, String>.unmodifiable(headers) : null;
+    final frozenLabels =
+        materialize ? Map<String, String>.unmodifiable(labels) : null;
+    final savePath = opts?['path'] as String? ?? '';
+    final fileName = opts?['name'] as String? ?? '';
+    final totalSize = _asInt(res?['size']) ?? _asInt(opts?['size']) ?? 0;
+    final configuredConnections = connections > 0 ? connections : 1;
+    if (!materialize) return null;
     return GopeedTask(
-      id: json['id'] as String? ?? '',
-      protocol: json['protocol'] as String? ?? '',
-      name: json['name'] as String? ?? opts?['name'] as String? ?? '',
-      status:
-          GopeedTaskStatus.tryFromWireName(json['status'] as String?) ??
-          GopeedTaskStatus.ready,
-      error: rawError == null ? null : GopeedTaskError.fromJson(rawError),
-      progress: rawProgress == null
-          ? const GopeedTaskProgress()
-          : GopeedTaskProgress.fromJson(rawProgress),
-      url: req?['url'] as String? ?? req?['rawUrl'] as String? ?? '',
-      headers: Map<String, String>.unmodifiable(headers),
-      labels: Map<String, String>.unmodifiable(labels),
-      savePath: opts?['path'] as String? ?? '',
-      fileName: opts?['name'] as String? ?? '',
-      totalSize: _asInt(res?['size']) ?? _asInt(opts?['size']) ?? 0,
-      connections: connections > 0 ? connections : 1,
+      id: id,
+      protocol: protocol,
+      name: name,
+      status: status,
+      error: error,
+      progress: progress,
+      url: url,
+      headers: frozenHeaders!,
+      labels: frozenLabels!,
+      savePath: savePath,
+      fileName: fileName,
+      totalSize: totalSize,
+      connections: configuredConnections,
     );
   }
 }

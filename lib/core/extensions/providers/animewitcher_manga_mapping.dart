@@ -33,6 +33,8 @@ List<Object?> _list(Object? value) =>
 
 String _stripHtml(Object? value) {
   final text = _htmlUnescape.convert(_text(value));
+  // Check only after decoding entities: they can introduce markup.
+  if (!text.contains('<')) return text.trim();
   return text.replaceAll(RegExp(r'<[^>]+>'), '').trim();
 }
 
