@@ -1,6 +1,6 @@
 import 'dart:io' show Platform;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -391,10 +391,23 @@ class AppTheme {
     );
   }
 
-  static ThemeData createDarkTheme(ColorScheme? _) {
+  // These schemes depend only on the fixed app colors. Keep the two
+  // immutable results, not a platform-dependent ThemeData or typography.
+  // Every palette and appearance change still builds its own theme.
+  static final ColorScheme _darkColorScheme = _buildDarkColorScheme();
+  static final ColorScheme _lightColorScheme = _buildLightColorScheme();
+
+  @visibleForTesting
+  static void Function(Brightness)? debugSeedGenerated;
+
+  static ColorScheme _buildDarkColorScheme() {
+    assert(() {
+      debugSeedGenerated?.call(Brightness.dark);
+      return true;
+    }());
     // Keep the official AnimeWitcher accent fixed instead of allowing Android
     // dynamic colors to replace it with a device-specific blue/purple palette.
-    var colorScheme = ColorScheme.fromSeed(
+    final colorScheme = ColorScheme.fromSeed(
       seedColor: animeWitcherAccent,
       brightness: Brightness.dark,
       surface: const Color(0xFF000000),
@@ -402,7 +415,7 @@ class AppTheme {
 
     // AnimeWitcher uses one gold accent for its interactive theme. Force the
     // key Material roles to that same accent while preserving semantic errors.
-    colorScheme = colorScheme.copyWith(
+    return colorScheme.copyWith(
       primary: animeWitcherAccent,
       onPrimary: Colors.black,
       secondary: animeWitcherAccent,
@@ -416,7 +429,10 @@ class AppTheme {
       // colouring each of them by hand.
       onSurfaceVariant: darkIconNeutral,
     );
+  }
 
+  static ThemeData createDarkTheme(ColorScheme? _) {
+    final colorScheme = _darkColorScheme;
     return ThemeData(
       useMaterial3: true,
       fontFamily: appFontFamily,
@@ -669,12 +685,16 @@ class AppTheme {
     );
   }
 
-  static ThemeData createLightTheme(ColorScheme? _) {
+  static ColorScheme _buildLightColorScheme() {
+    assert(() {
+      debugSeedGenerated?.call(Brightness.light);
+      return true;
+    }());
     final generatedScheme = ColorScheme.fromSeed(
       seedColor: animeWitcherAccent,
       brightness: Brightness.light,
     );
-    final colorScheme = generatedScheme.copyWith(
+    return generatedScheme.copyWith(
       primary: animeWitcherAccent,
       onPrimary: Colors.black,
       secondary: animeWitcherAccent,
@@ -694,7 +714,10 @@ class AppTheme {
       surfaceContainerHigh: lightSurfaceHighlight,
       surfaceContainerHighest: const Color(0xFFE4D9C8),
     );
+  }
 
+  static ThemeData createLightTheme(ColorScheme? _) {
+    final colorScheme = _lightColorScheme;
     return ThemeData(
       useMaterial3: true,
       fontFamily: appFontFamily,

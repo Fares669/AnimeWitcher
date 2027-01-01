@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 
+import 'manga_reader_settled_pages.dart';
+
 List<List<int>> mangaReaderOrderedPreloadBatches({
   required int pageCount,
   required int initialPage,
@@ -31,6 +33,7 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
     required int pageCount,
     required int initialPage,
     required int batchSize,
+    MangaReaderSettledPages? settledHistory,
   }) : _pageCount = pageCount,
        _width = batchSize.clamp(1, 20).toInt() {
     if (_pageCount <= 0) return;
@@ -41,6 +44,18 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
     _initialPage = start;
     _unlockedStart = _backwardRangeStart(start);
     _unlockedEnd = _forwardRangeEnd(start);
+    if (settledHistory != null) {
+      // Ascending history visits complete all earlier pages before any
+      // forward page. Loading the same bits into a fresh scheduler and
+      // advancing backward first preserves the exact admission journal.
+      settledHistory.copyInto(_settled);
+      final tailBits = _pageCount & 7;
+      if (tailBits != 0) {
+        _settled[_settled.length - 1] &= (1 << tailBits) - 1;
+      }
+      _advanceBackward();
+      _advanceForward();
+    }
   }
 
   final int _pageCount;
@@ -67,6 +82,10 @@ class MangaReaderLoadBatchController extends ChangeNotifier {
   int _backwardEnd = 0;
 
   int get admittedPageCount => _unlockedEnd - _unlockedStart;
+
+  int get initialAdmittedPageCount => _pageCount <= 0
+      ? 0
+      : _forwardRangeEnd(_initialPage) - _backwardRangeStart(_initialPage);
 
   bool canLoad(int pageIndex) =>
       pageIndex >= _unlockedStart && pageIndex < _unlockedEnd;

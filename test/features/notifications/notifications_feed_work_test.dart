@@ -11,7 +11,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/notifications/presentation/animewitcher_notifications_screen.dart';
-import 'package:animewitcher/features/settings/presentation/account_screen.dart';
+import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
@@ -96,6 +96,13 @@ class _Service extends AnimeWitcherAccountService {
   @override
   AnimeWitcherAccountSnapshot get snapshot =>
       AnimeWitcherAccountSnapshot(profile: owner);
+
+  @override
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async =>
+      AnimeWitcherPublicProfile(
+        documentId: documentId,
+        userName: owner.userName,
+      );
 
   @override
   Future<int> loadNotificationCount() async =>
@@ -345,7 +352,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(_signedIn.userName!));
     await tester.pumpAndSettle();
-    expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+    expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
     expect(find.byTooltip('الإشعارات، 7 غير مشاهدة'), findsOneWidget);
     await tester.tap(find.byKey(_bell));
     await tester.pumpAndSettle();
@@ -525,7 +532,7 @@ void main() {
 
     expect(await tester.binding.handlePopRoute(), isTrue);
     await tester.pumpAndSettle();
-    expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+    expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
     expect(find.byTooltip('الإشعارات'), findsOneWidget);
     expect(tester.takeException(), isNull);
     debugPrint('C27_NOTIFY_REBUILDS $inboxRebuilds $cardReplacements');

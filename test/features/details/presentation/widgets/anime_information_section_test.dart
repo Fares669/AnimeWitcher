@@ -57,6 +57,99 @@ Widget _app(
 }
 
 void main() {
+  testWidgets('pending info reserves native cells and fills only missing values', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final seed = _item(
+      source: 'Manga',
+      duration: 29,
+      syncData: const {'awEnglishTitle': 'A real English title'},
+    );
+    Finder loading(String field) =>
+        find.byKey(ValueKey('anime-info-loading-$field'));
+
+    await tester.pumpWidget(
+      _app(AnimeInformationSection(item: seed, isLoading: true)),
+    );
+
+    for (final label in [
+      'المصدر',
+      'مدة الحلقة',
+      'بداية العرض',
+      'نهاية العرض',
+      'الاستديو',
+      'العنوان الإنجليزي',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.text('Manga'), findsOneWidget);
+    expect(find.text('29 دقيقة'), findsOneWidget);
+    expect(find.text('A real English title'), findsOneWidget);
+    for (final field in ['source', 'duration', 'english-title']) {
+      expect(loading(field), findsNothing);
+    }
+    for (final field in ['start', 'end', 'studio']) {
+      expect(loading(field), findsOneWidget);
+    }
+    expect(find.text('?'), findsNothing);
+    // RTL two-column ordering remains the same as the resolved reference.
+    expect(
+      tester.getCenter(find.text('المصدر')).dx,
+      greaterThan(tester.getCenter(find.text('مدة الحلقة')).dx),
+    );
+
+    await tester.pumpWidget(
+      _app(
+        AnimeInformationSection(
+          item: seed.copyWith(
+            syncData: const {
+              'awEnglishTitle': 'A real English title',
+              'awStartDate': '2024-05-12',
+              'awEndDate': '2024-06-30',
+              'awStudio': 'ufotable',
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('2024-05-12'), findsOneWidget);
+    expect(find.text('2024-06-30'), findsOneWidget);
+    expect(find.text('ufotable'), findsOneWidget);
+    for (final field in ['start', 'end', 'studio']) {
+      expect(loading(field), findsNothing);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('cold metadata ends its six placeholders after a settled read', (
+    tester,
+  ) async {
+    final item = _item();
+    Finder loading(String field) =>
+        find.byKey(ValueKey('anime-info-loading-$field'));
+    await tester.pumpWidget(
+      _app(AnimeInformationSection(item: item, isLoading: true)),
+    );
+    for (final field in [
+      'source', 'duration', 'start', 'end', 'studio', 'english-title',
+    ]) {
+      expect(loading(field), findsOneWidget);
+    }
+    await tester.pumpWidget(_app(AnimeInformationSection(item: item)));
+    await tester.pumpAndSettle();
+    for (final field in [
+      'source', 'duration', 'start', 'end', 'studio', 'english-title',
+    ]) {
+      expect(loading(field), findsNothing);
+    }
+    expect(find.text('المصدر'), findsNothing);
+    expect(find.text('الاستديو'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('information grid resize reuses existing metadata cells', (
     tester,
   ) async {

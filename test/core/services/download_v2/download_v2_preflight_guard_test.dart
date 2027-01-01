@@ -28,6 +28,18 @@ void main() {
       isNot(contains('android.permission.MANAGE_EXTERNAL_STORAGE')),
     );
     expect(helper, contains('Permission.storage.request()'));
+    expect(helper, contains('final sdkInt = await readAndroidSdkInt();'));
+    expect(helper, contains('if (sdkInt <= 28)'));
+    expect(helper, isNot(contains('DeviceInfoPlugin')));
+    expect(helper, contains('await Permission.ignoreBatteryOptimizations.status'));
+    expect(helper, contains('await Permission.storage.status'));
+    final deviceProfile = File('lib/core/providers/device_info_provider.dart').readAsStringSync();
+    expect(deviceProfile, contains('rememberAndroidSdkInt(androidInfo.version.sdkInt)'));
+    final foreground = File('lib/core/services/gopeed/gopeed_android_foreground_service.dart').readAsStringSync();
+    expect(foreground, contains('return await readAndroidSdkInt();'));
+    expect(foreground, contains('return 35;'));
+    expect(foreground, contains('autoRunOnBoot: sdkInt < 35'));
+
     expect(helper, contains('Permission.notification.status'));
     expect(helper, contains('Permission.notification.request()'));
     expect(helper, isNot(contains('background_downloader')));

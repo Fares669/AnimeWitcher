@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../services/download_concurrency.dart';
@@ -19,6 +20,9 @@ class SettingsRepository {
   Future<int>? _cacheSizeScan;
   Completer<void>? _cacheClearBarrier;
   int _pendingCacheClears = 0;
+
+  @visibleForTesting
+  void Function(int entries, bool reusedDecodedMap)? debugJsonMapProjection;
 
   SettingsRepository(this._storageService);
 
@@ -232,10 +236,19 @@ class SettingsRepository {
       }
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return const <String, dynamic>{};
-      return decoded.map<String, dynamic>(
-        (dynamic nestedKey, dynamic nestedValue) =>
-            MapEntry<String, dynamic>(nestedKey.toString(), nestedValue),
-      );
+      // The standard JSON decoder creates a fresh mutable string-key map.
+      // It is already owned by this read. Never retain a parsed settings map.
+      final result = decoded is Map<String, dynamic>
+          ? decoded
+          : decoded.map<String, dynamic>(
+              (dynamic nestedKey, dynamic nestedValue) =>
+                  MapEntry<String, dynamic>(nestedKey.toString(), nestedValue),
+            );
+      assert(() {
+        debugJsonMapProjection?.call(result.length, identical(decoded, result));
+        return true;
+      }());
+      return result;
     } catch (_) {
       return const <String, dynamic>{};
     }

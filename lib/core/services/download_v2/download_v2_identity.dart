@@ -47,8 +47,19 @@ String? downloadProviderScopeV2(String? providerId) {
       id == 'Local' ||
       id == 'Remote')
     return null;
-  return sha256.convert(utf8.encode(id)).toString();
+  // These two fixed built-in provider IDs repeat across episode rows.
+  // Lazily compute their public scopes once per isolate. Every other raw
+  // identifier keeps the original trim-and-hash path without a cache.
+  if (providerId == 'witanime') return _witanimeProviderScopeV2;
+  if (providerId == 'anime3rb') return _anime3rbProviderScopeV2;
+  return _hashProviderScopeV2(id);
 }
+
+String _hashProviderScopeV2(String id) =>
+    sha256.convert(utf8.encode(id)).toString();
+
+final _witanimeProviderScopeV2 = _hashProviderScopeV2('witanime');
+final _anime3rbProviderScopeV2 = _hashProviderScopeV2('anime3rb');
 
 /// Builds a compact deterministic ID from stable application identity only.
 DownloadLogicalId logicalDownloadIdFor({

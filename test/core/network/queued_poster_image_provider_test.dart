@@ -505,6 +505,73 @@ void main() {
     },
   );
 
+  for (final failInitialFrame in [false, true]) {
+    test(
+      'a 304 still resolves an unfinished or failed cached frame '
+      '(failed: $failInitialFrame)',
+      () async {
+        final cache = _Cache();
+        final file = MemoryFileSystem().file('/unchanged')
+          ..writeAsBytesSync([1]);
+        final stale = _Codec();
+        final refresh = _Codec();
+        final provider = QueuedPosterImageProvider.withCache(
+          'https://fixture.invalid/revalidate-unfinished-$failInitialFrame',
+          cacheManager: cache,
+        );
+        var decodes = 0;
+        final completer = provider.loadImage(
+          provider,
+          (buffer, {getTargetSize}) async {
+            buffer.dispose();
+            return decodes++ == 0 ? stale : refresh;
+          },
+        );
+        final widths = <int>[];
+        final errors = <Object>[];
+        final listener = ImageStreamListener((info, _) {
+          widths.add(info.image.width);
+          info.dispose();
+        }, onError: (error, _) => errors.add(error));
+        completer.addListener(listener);
+        addTearDown(() => completer.removeListener(listener));
+        cache.events.add(
+          FileInfo(file, FileSource.Cache, DateTime(2000), provider.url),
+        );
+        await _flush();
+        expect(stale.requests, hasLength(1));
+        if (failInitialFrame) {
+          stale.requests.single.completeError(
+            StateError('cached frame failure'),
+          );
+          await _flush();
+          expect(errors, hasLength(1));
+        }
+        expect(widths, isEmpty);
+        cache.events.add(
+          FileInfo(
+            file,
+            FileSource.Online,
+            DateTime(2099),
+            provider.url,
+            statusCode: 304,
+          ),
+        );
+        await _flush();
+        expect(decodes, 2);
+        expect(refresh.requests, hasLength(1));
+        final image = _image(3);
+        addTearDown(image.dispose);
+        refresh.finish(image);
+        if (!failInitialFrame) stale.finish(image);
+        await _flush();
+        expect(widths, [3]);
+        expect(errors, hasLength(failInitialFrame ? 1 : 0));
+        await cache.events.close();
+      },
+    );
+  }
+
   for (final legacy in [false, true]) {
     test(
       'a direct stale decoder error reaches the listener (legacy: $legacy)',

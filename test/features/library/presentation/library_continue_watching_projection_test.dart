@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -24,9 +25,11 @@ import 'package:animewitcher/features/library/presentation/history_provider.dart
 import 'package:animewitcher/features/search/data/mal_rankings.dart';
 import 'package:animewitcher/features/settings/presentation/general_settings_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/shared/widgets/card_flight.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 // This exercises the existing Material build of the real Home route.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -198,6 +201,47 @@ Future<void> _paint(WidgetTester tester) async {
   }
 }
 
+/// Drain the real cache/Hive/worker operation while the widget test can
+/// still pump work queued in its fake-async zone.
+Future<void> _finishIoWithPumps(
+  WidgetTester tester,
+  String label,
+  Future<void> Function() operation,
+) async {
+  var done = false;
+  Object? failure;
+  StackTrace? failureStack;
+  late Stopwatch elapsed;
+  final started = await tester.runAsync(() async {
+    elapsed = Stopwatch()..start();
+    unawaited(Future<void>.sync(operation).then<void>((_) {
+      done = true;
+    }, onError: (Object error, StackTrace stack) {
+      failure = error;
+      failureStack = stack;
+      done = true;
+    }));
+    return true;
+  });
+  expect(started, isTrue, reason: 'Could not start cleanup: $label');
+  const budget = Duration(seconds: 10);
+  while (!done && elapsed.elapsed < budget) {
+    await tester.pump(const Duration(milliseconds: 10));
+    if (!done) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
+  }
+  elapsed.stop();
+  if (!done) {
+    throw TimeoutException('Resume fixture cleanup timed out: $label', budget);
+  }
+  if (failure != null) {
+    Error.throwWithStackTrace(failure!, failureStack!);
+  }
+}
+
 Finder _card(int index) {
   final url = _url(index);
   return find.byWidgetPredicate(
@@ -254,6 +298,7 @@ void main() {
     VisibilityDetectorController.instance.updateInterval = Duration.zero;
     highQualityArtwork.value = true;
     addTearDown(() {
+      PathProviderPlatform.instance = paths;
       tester.view.reset();
       VisibilityDetectorController.instance.notifyNow();
       VisibilityDetectorController.instance.updateInterval = visibility;
@@ -301,192 +346,302 @@ void main() {
       return (temp: temp, worker: worker, storage: storage, cache: cache);
     });
     final storage = fixture!.storage;
-    addTearDown(() async {
+    ProviderContainer? cleanupContainer;
+    GoRouter? cleanupRouter;
+    var bodyFailed = false;
+    try {
+      final unexpected = <String>[];
+      final homeLayoutRequests = <String>[];
+      final source = _Source(storage, unexpected, homeLayoutRequests);
+      final account = AnimeWitcherAccountService(
+        storage: storage,
+        secureStorage: _Secure(storage),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          animeWitcherAccountServiceProvider.overrideWithValue(account),
+          animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
+          extensionManagerProvider.overrideWithValue([source]),
+          activeProviderProvider.overrideWithValue(source),
+          mangaHasOwnTabProvider.overrideWithValue(false),
+          deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
+          homeMalRankingPageProvider.overrideWith(
+            (_, _) async =>
+                const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
+          ),
+        ],
+      );
+      cleanupContainer = container;
+      final details = <String>[];
+      final router = GoRouter(
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
+          GoRoute(
+            path: '/details',
+            pageBuilder: (_, state) {
+              final extra = state.extra! as DetailsRouteExtra;
+              final item = extra.item;
+              details.add(item.url);
+              final child = Scaffold(body: Text('تفاصيل ${item.title}'));
+              final flight = extra.flight;
+              return flight == null
+                  ? MaterialPage<void>(key: state.pageKey, child: child)
+                  : CardFlightPage<void>(
+                      flight: flight,
+                      detailPage: true,
+                      key: state.pageKey,
+                      child: child,
+                    );
+            },
+          ),
+        ],
+      );
+      cleanupRouter = router;
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            routerConfig: router,
+            locale: const Locale('ar'),
+            theme: ThemeData(fontFamily: 'Readex Pro'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (_, child) =>
+                RepaintBoundary(key: _boundaryKey, child: child),
+          ),
+        ),
+      );
+      await _paint(tester);
+      const firstIndex = _rowCount - 1;
+      expect(find.byType(ContinueWatchingSection), findsOneWidget);
+      expect(_card(firstIndex), findsOneWidget);
+      final highWidth = await _readyWidth(tester, firstIndex);
+      final frame = await _hash(tester);
+      final initial = container.read(continueWatchingProvider);
+      var previous = initial;
+      final raw = storage.getContinueWatching();
+      expect(initial.map((entry) => entry.item.url), [
+        for (var i = firstIndex; i >= 0; i--) _url(i),
+      ]);
+
+      var projected = 0;
+      var replacements = 0;
+      var lastSection = tester.widget<ContinueWatchingSection>(
+        find.byType(ContinueWatchingSection),
+      );
+      final revision = container.read(accountDataRevisionProvider.notifier);
+      for (var i = 0; i < _updates; i++) {
+        revision.bump();
+        await tester.pump();
+        final next = container.read(continueWatchingProvider);
+        expect(next, hasLength(_rowCount));
+        expect(storage.getContinueWatching(), same(raw));
+        for (var row = 0; row < _rowCount; row++) {
+          if (!identical(next[row], previous[row])) projected++;
+        }
+        final section = tester.widget<ContinueWatchingSection>(
+          find.byType(ContinueWatchingSection),
+        );
+        if (!identical(section, lastSection)) replacements++;
+        lastSection = section;
+        previous = next;
+      }
+      expect(projected, _expectedProjectionReuse ? 0 : _rowCount * _updates);
+      expect(replacements, _expectedProjectionReuse ? 0 : _updates);
+      final postSync = await _hash(tester);
+      expect(postSync, frame);
+      if (_expectedProjectionReuse) {
+        expect(() => raw.clear(), throwsUnsupportedError);
+        expect(() => raw.first['position'] = -1, throwsUnsupportedError);
+        expect(() => previous[0] = previous[1], throwsUnsupportedError);
+      }
+
+      // The visual quality setting is independent of the retained history list.
+      highQualityArtwork.value = false;
+      await _paint(tester);
+      final standardImage = find.descendant(
+        of: _card(firstIndex),
+        matching: find.byType(OctoImage),
+      );
+      final standardLeaf = tester.widget<OctoImage>(standardImage);
+      expect(standardLeaf.image, isA<ResizeImage>());
+      final standardWidth = (standardLeaf.image as ResizeImage).width!;
+      expect(standardWidth, lessThan(highWidth));
+      await _paint(tester);
+      final standard = await _hash(tester);
+
+      // Persist through the production notifier, then ensure the edited entry
+      // moves to the front, including its episode-specific keys and fields.
+      final actions = container.read(continueWatchingProvider.notifier);
+      await tester.runAsync(
+        () => actions.saveProgress(
+          _item(0),
+          23000,
+          40000,
+          lastEpisodeUrl: _episodeUrl(0),
+          season: 1,
+          episode: 3,
+          episodeTitle: 'بداية جديدة',
+          episodePosterUrl: _art,
+        ),
+      );
+      await _paint(tester);
+      final edited = container.read(continueWatchingProvider);
+      expect(edited, isNot(same(previous)));
+      expect(edited.first.item.url, _url(0));
+      expect(edited.first.position, 23000);
+      expect(initial.last.position, 10000);
+      final persisted = Hive.box<dynamic>(StorageService.kContinueWatchingBox);
+      expect(persisted.get(_url(0))['position'], 23000);
+      expect(persisted.get('EP_${_episodeUrl(0)}')['position'], 23000);
+      expect(_card(0), findsOneWidget);
+      await _readyWidth(tester, 0);
+      final afterEdit = await _hash(tester);
+      expect(afterEdit, isNot(standard));
+
+      final context = tester.element(_card(0));
+      final l10n = AppLocalizations.of(context)!;
+      expect(_card(0).hitTestable(), findsOneWidget);
+      await tester.longPress(_card(0));
+      await _paint(tester);
+      const previewKey = ValueKey('continue-watching-preview');
+      final preview = find.byKey(previewKey, skipOffstage: false);
+      expect(preview, findsOneWidget);
+      final previewRoute = ModalRoute.of(tester.element(preview))!;
+      // CardFlight deliberately suppresses input until its spring concludes.
+      // The paint helper covers 420ms, not the route's full open transition.
+      for (var i = 0;
+          i < 100 && previewRoute.animation?.isCompleted != true;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(previewRoute.isCurrent, isTrue);
+      expect(previewRoute.animation?.isCompleted, isTrue);
+      final detailAction = find.descendant(
+        of: preview,
+        matching: find.text(l10n.viewDetails),
+      );
+      expect(detailAction.hitTestable(), findsOneWidget);
+      await tester.tap(detailAction);
+      await _paint(tester);
+      expect(details, [_url(0)]);
+      final detailsTitle = find.text('تفاصيل ${_item(0).title}');
+      expect(detailsTitle, findsOneWidget);
+      final detailRoute = ModalRoute.of(tester.element(detailsTitle))!;
+      for (var i = 0;
+          i < 100 && detailRoute.animation?.isCompleted != true;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(detailRoute.isCurrent, isTrue);
+      expect(detailRoute.animation?.isCompleted, isTrue);
+      // The landing adopts and removes the outgoing popup post-frame.
+      await tester.pump();
+      expect(preview, findsNothing);
+      expect(detailsTitle.hitTestable(), findsOneWidget);
+      router.pop();
+      await _paint(tester);
+      final exitingTitle = find.text(
+        'تفاصيل ${_item(0).title}',
+        skipOffstage: false,
+      );
+      for (var i = 0; i < 100 && exitingTitle.evaluate().isNotEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(exitingTitle, findsNothing);
+      expect(preview, findsNothing);
+      expect(_card(0), findsOneWidget);
+      expect(_card(0).hitTestable(), findsOneWidget);
+      await _readyWidth(tester, 0);
+      final afterBack = await _hash(tester);
+
+      await tester.runAsync(() => actions.completeForItem(_item(0)));
+      await _paint(tester);
+      expect(_card(0), findsNothing);
+      expect(_card(firstIndex), findsOneWidget);
+      expect(persisted.get(_url(0)), isNull);
+      expect(persisted.get('EP_${_episodeUrl(0)}'), isNull);
+      expect(container.read(watchHistoryProvider).single.item.url, _url(0));
+      expect(account.isSignedIn, isFalse);
+      expect(homeLayoutRequests, ['home_sections2']);
+      expect(unexpected, isEmpty);
+      final afterComplete = await _hash(tester);
+      if (_witness) {
+        // Matched A/B prints only deterministic scoped work and pixel digests.
+        // ignore: avoid_print
+        print(
+          'C26_RESUME projected=$projected section=$replacements '
+          'decode=$highWidth/$standardWidth frames='
+          '${[frame, postSync, standard, afterEdit, afterBack, afterComplete]}',
+        );
+      }
+    } catch (_) {
+      bodyFailed = true;
+      rethrow;
+    } finally {
+      Object? cleanupError;
+      StackTrace? cleanupStack;
+      Future<bool> attempt(
+        String label,
+        Future<void> Function() step, {
+        bool real = false,
+      }) async {
+        debugPrintSynchronously('RESUME_CLEANUP begin $label');
+        try {
+          if (real) {
+            await _finishIoWithPumps(tester, label, step);
+          } else {
+            await step();
+          }
+          debugPrintSynchronously('RESUME_CLEANUP done $label');
+          return true;
+        } catch (error, stack) {
+          debugPrintSynchronously('RESUME_CLEANUP failed $label: $error\n$stack');
+          cleanupError ??= error;
+          cleanupStack ??= stack;
+          return false;
+        }
+      }
       try {
-        await fixture.cache.dispose();
-        await fixture.worker.close();
-        await Hive.close();
-        await fixture.temp.delete(recursive: true);
+        await attempt(
+          'unmount',
+          () => tester.pumpWidget(const SizedBox.shrink()),
+        );
+        await attempt('router', () async { cleanupRouter?.dispose(); });
+        await attempt('container', () async { cleanupContainer?.dispose(); });
+        await attempt('image owners', () async {
+          VisibilityDetectorController.instance.notifyNow();
+          imageCache..clear()..clearLiveImages();
+          await tester.pump();
+        });
+        // Home's real layout fetch queues a settings write. Drain its lock
+        // while the widget clock can still service all pending callbacks.
+        final settingsDrained = await attempt(
+          'settings flush',
+          () => Hive.box<dynamic>(StorageService.kSettingsBox).flush(),
+          real: true,
+        );
+        final cacheClosed = await attempt('cache close', fixture.cache.dispose, real: true);
+        final workerClosed = await attempt('worker close', fixture.worker.close, real: true);
+        final hiveClosed = await attempt('Hive close', Hive.close, real: true);
+        if (settingsDrained && cacheClosed && workerClosed && hiveClosed) {
+          await attempt('temp delete', () async {
+            await fixture.temp.delete(recursive: true);
+          }, real: true);
+        } else {
+          // Do not delete the disposable fixture while outstanding I/O owns
+          // it. Fail explicitly after attempting all independent closures.
+          debugPrintSynchronously('RESUME_CLEANUP retained temp after unsuccessful close');
+        }
       } finally {
         PathProviderPlatform.instance = paths;
       }
-    });
-
-    final unexpected = <String>[];
-    final homeLayoutRequests = <String>[];
-    final source = _Source(storage, unexpected, homeLayoutRequests);
-    final account = AnimeWitcherAccountService(
-      storage: storage,
-      secureStorage: _Secure(storage),
-    );
-    final container = ProviderContainer(
-      overrides: [
-        storageServiceProvider.overrideWithValue(storage),
-        animeWitcherAccountServiceProvider.overrideWithValue(account),
-        animeWitcherAccountControllerProvider.overrideWith(_SignedOut.new),
-        extensionManagerProvider.overrideWithValue([source]),
-        activeProviderProvider.overrideWithValue(source),
-        mangaHasOwnTabProvider.overrideWithValue(false),
-        deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        homeMalRankingPageProvider.overrideWith(
-          (_, _) async =>
-              const ProviderMediaPage(items: [], nextOffset: 0, hasMore: false),
-        ),
-      ],
-    );
-    addTearDown(container.dispose);
-    final details = <String>[];
-    final router = GoRouter(
-      routes: [
-        GoRoute(path: '/', builder: (_, _) => const HomeScreen()),
-        GoRoute(
-          path: '/details',
-          builder: (_, state) {
-            final item = (state.extra! as DetailsRouteExtra).item;
-            details.add(item.url);
-            return Scaffold(body: Text('تفاصيل ${item.title}'));
-          },
-        ),
-      ],
-    );
-    addTearDown(router.dispose);
-
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: MaterialApp.router(
-          routerConfig: router,
-          locale: const Locale('ar'),
-          theme: ThemeData(fontFamily: 'Readex Pro'),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          builder: (_, child) =>
-              RepaintBoundary(key: _boundaryKey, child: child),
-        ),
-      ),
-    );
-    await _paint(tester);
-    const firstIndex = _rowCount - 1;
-    expect(find.byType(ContinueWatchingSection), findsOneWidget);
-    expect(_card(firstIndex), findsOneWidget);
-    final highWidth = await _readyWidth(tester, firstIndex);
-    final frame = await _hash(tester);
-    final initial = container.read(continueWatchingProvider);
-    var previous = initial;
-    final raw = storage.getContinueWatching();
-    expect(initial.map((entry) => entry.item.url), [
-      for (var i = firstIndex; i >= 0; i--) _url(i),
-    ]);
-
-    var projected = 0;
-    var replacements = 0;
-    var lastSection = tester.widget<ContinueWatchingSection>(
-      find.byType(ContinueWatchingSection),
-    );
-    final revision = container.read(accountDataRevisionProvider.notifier);
-    for (var i = 0; i < _updates; i++) {
-      revision.bump();
-      await tester.pump();
-      final next = container.read(continueWatchingProvider);
-      expect(next, hasLength(_rowCount));
-      expect(storage.getContinueWatching(), same(raw));
-      for (var row = 0; row < _rowCount; row++) {
-        if (!identical(next[row], previous[row])) projected++;
+      if (cleanupError != null && !bodyFailed) {
+        Error.throwWithStackTrace(cleanupError!, cleanupStack!);
       }
-      final section = tester.widget<ContinueWatchingSection>(
-        find.byType(ContinueWatchingSection),
-      );
-      if (!identical(section, lastSection)) replacements++;
-      lastSection = section;
-      previous = next;
     }
-    expect(projected, _expectedProjectionReuse ? 0 : _rowCount * _updates);
-    expect(replacements, _expectedProjectionReuse ? 0 : _updates);
-    final postSync = await _hash(tester);
-    expect(postSync, frame);
-    if (_expectedProjectionReuse) {
-      expect(() => raw.clear(), throwsUnsupportedError);
-      expect(() => raw.first['position'] = -1, throwsUnsupportedError);
-      expect(() => previous[0] = previous[1], throwsUnsupportedError);
-    }
-
-    // The visual quality setting is independent of the retained history list.
-    highQualityArtwork.value = false;
-    await _paint(tester);
-    final standardImage = find.descendant(
-      of: _card(firstIndex),
-      matching: find.byType(CachedNetworkImage),
-    );
-    final standardWidth = tester
-        .widget<CachedNetworkImage>(standardImage)
-        .memCacheWidth!;
-    expect(standardWidth, lessThan(highWidth));
-    await _paint(tester);
-    final standard = await _hash(tester);
-
-    // Persist through the production notifier, then ensure the edited entry
-    // moves to the front, including its episode-specific keys and fields.
-    final actions = container.read(continueWatchingProvider.notifier);
-    await tester.runAsync(
-      () => actions.saveProgress(
-        _item(0),
-        23000,
-        40000,
-        lastEpisodeUrl: _episodeUrl(0),
-        season: 1,
-        episode: 3,
-        episodeTitle: 'بداية جديدة',
-        episodePosterUrl: _art,
-      ),
-    );
-    await _paint(tester);
-    final edited = container.read(continueWatchingProvider);
-    expect(edited, isNot(same(previous)));
-    expect(edited.first.item.url, _url(0));
-    expect(edited.first.position, 23000);
-    expect(initial.last.position, 10000);
-    final persisted = Hive.box<dynamic>(StorageService.kContinueWatchingBox);
-    expect(persisted.get(_url(0))['position'], 23000);
-    expect(persisted.get('EP_${_episodeUrl(0)}')['position'], 23000);
-    expect(_card(0), findsOneWidget);
-    await _readyWidth(tester, 0);
-    final afterEdit = await _hash(tester);
-    expect(afterEdit, isNot(standard));
-
-    final context = tester.element(_card(0));
-    final l10n = AppLocalizations.of(context)!;
-    await tester.longPress(_card(0));
-    await _paint(tester);
-    await tester.tap(find.text(l10n.viewDetails));
-    await _paint(tester);
-    expect(details, [_url(0)]);
-    expect(find.text('تفاصيل ${_item(0).title}'), findsOneWidget);
-    router.pop();
-    await _paint(tester);
-    expect(_card(0), findsOneWidget);
-    await _readyWidth(tester, 0);
-    final afterBack = await _hash(tester);
-
-    await tester.runAsync(() => actions.completeForItem(_item(0)));
-    await _paint(tester);
-    expect(_card(0), findsNothing);
-    expect(_card(firstIndex), findsOneWidget);
-    expect(persisted.get(_url(0)), isNull);
-    expect(persisted.get('EP_${_episodeUrl(0)}'), isNull);
-    expect(container.read(watchHistoryProvider).single.item.url, _url(0));
-    expect(account.isSignedIn, isFalse);
-    expect(homeLayoutRequests, ['home_sections2']);
-    expect(unexpected, isEmpty);
-    final afterComplete = await _hash(tester);
-    if (_witness) {
-      // Matched A/B prints only deterministic scoped work and pixel digests.
-      // ignore: avoid_print
-      print(
-        'C26_RESUME projected=$projected section=$replacements '
-        'decode=$highWidth/$standardWidth frames='
-        '${[frame, postSync, standard, afterEdit, afterBack, afterComplete]}',
-      );
-    }
-    await tester.pumpWidget(const SizedBox.shrink());
-  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}),
+      timeout: const Timeout(Duration(minutes: 2)));
 }

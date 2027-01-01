@@ -83,7 +83,7 @@ class _SourceWatch {
 
   final WeakReference<CardFlightSourceRegistry> _registry;
   final Object identity;
-  final CardFlight flight;
+  CardFlight flight;
   final bool canRecover;
   WeakReference<_OriginOpacity>? _candidate;
 
@@ -795,7 +795,8 @@ class CardFlight {
   static ValueListenable<bool> get isAnimating => _animating;
 
   /// Whether [route] is driven by a [CardFlight] transition.
-  static bool isFlightRoute(Route<dynamic>? route) => route is _CardRoute;
+  static bool isFlightRoute(Route<dynamic>? route) =>
+      route is _CardRoute || route is _CardPreviewRoute;
 
   static void _setFlightActive(bool active) {
     if (active) {
@@ -812,6 +813,10 @@ class CardFlight {
   final int _binding;
   final Object? identity;
   final bool _reduced;
+
+  // A preview-to-details flight borrows the summary for entry and adopts
+  // its original catalogue card as the Back destination after arrival.
+  _SourceWatch? Function(CardFlight flight)? _previewArrival;
 
   /// Keep the origin through asynchronous source selection. A cancelled action
   /// can't leave a pending global origin for a later (unrelated) navigation.
@@ -874,6 +879,62 @@ class CardFlight {
         ? MaterialPageRoute<T>(builder: builder)
         : _CardRoute<T>(flight: flight, builder: builder, detailPage: true);
   }
+
+  /// Freezes the visible source's vertical position for quick-preview layout.
+  /// The placement remains useful even when CardFlight motion is disabled.
+  static double? previewSourceY(BuildContext context) {
+    if (!context.mounted) return null;
+    final overlay = Navigator.maybeOf(
+      context,
+      rootNavigator: true,
+    )?.overlay?.context.findRenderObject();
+    final box = context.findRenderObject();
+    if (overlay is! RenderBox ||
+        !overlay.attached ||
+        !overlay.hasSize ||
+        overlay.size.height <= 0 ||
+        box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize) {
+      return null;
+    }
+    final origin = _bounds(overlay, _originOf(box), tracking: false);
+    if (origin == null || origin.visible.isEmpty) return null;
+    return (origin.visible.center.dy / overlay.size.height).clamp(0.0, 1.0);
+  }
+
+  /// Transparent, card-sized counterpart of the full Details flight.
+  /// It borrows the same registered source; only its landing surface differs.
+  static DialogRoute<T> previewRoute<T>({
+    required BuildContext context,
+    required WidgetBuilder builder,
+    required Color barrierColor,
+    CapturedThemes? themes,
+  }) {
+    final flight = take();
+    if (flight == null || flight._source is! _OriginOpacity) {
+      return DialogRoute<T>(
+        context: context,
+        builder: builder,
+        themes: themes,
+        barrierColor: barrierColor,
+      );
+    }
+    return _CardPreviewRoute<T>(
+      flight: flight,
+      context: context,
+      builder: builder,
+      themes: themes,
+      barrierColor: barrierColor,
+    );
+  }
+
+  /// Opens a full page from the currently presented preview's actual summary.
+  /// Returns false when the host has no flight to hand off.
+  static bool openFromPreview(
+    BuildContext context,
+    Future<void> Function() action,
+  ) => _PreviewFlightScope.maybeOf(context)?._openDetails(action) ?? false;
 
   // Resolve on entry, return or a layout change, not on every tick.
   // Clip against scroll viewports too: an offscreen keep-alive rail can still
@@ -1322,6 +1383,155 @@ class _PageSpring extends SpringSimulation {
   bool isDone(double time) => time >= _seconds;
 }
 
+// The iOS presentation is a floating viewport, while Cupertino's animation
+// value continues to represent the horizontal gesture's navigation progress.
+// The proportions come from the reference iPhone screenshots, not private
+// Apple constants. At the edge, the panel is ~52.5% of the viewport, with its
+// centre just past the right edge and a consistent rounded outline.
+class _IOSPose {
+  const _IOSPose(this.clip, this.face, this.radius);
+
+  final Rect clip;
+  final Rect face;
+  final double radius;
+
+  static const minScale = .525;
+  static const edgeCenter = 1.02;
+  static const cornerFraction = .056;
+
+  // Upward travel is deliberately heavy. Two smooth rubber bands give a
+  // quick initial resistance, then approach a limit of 14% of the viewport
+  // height. Their combined tangent is 1 at zero, matching free downward
+  // travel without a discontinuity in position or release velocity.
+  static (double, double) _verticalMotion(double height, double dy) {
+    if (dy >= 0) return (dy, 1);
+    final up = -dy / height;
+    final fast = .012 / (.012 + up);
+    final slow = .268 / (.268 + up);
+    return (dy * (fast + slow) / 2, (fast * fast + slow * slow) / 2);
+  }
+
+  static _IOSPose held(Size size, double travel, double dy) {
+    final scale = 1 - (1 - minScale) * travel;
+    final (vertical, _) = _verticalMotion(size.height, dy);
+    final rect = Rect.fromCenter(
+      center: Offset(
+        size.width * (.5 + (edgeCenter - .5) * travel),
+        (size.height * .5 + vertical).clamp(0.0, size.height),
+      ),
+      width: size.width * scale,
+      height: size.height * scale,
+    );
+    return _IOSPose(rect, rect, size.width * cornerFraction * travel);
+  }
+
+  static const still = _IOSPose(Rect.zero, Rect.zero, 0);
+
+  // Rects in the velocity pose are four signed edge derivatives, not bounds.
+  static _IOSPose velocity(Size size, double travel, double dy, Offset speed) {
+    var dx = (speed.dx / size.width).clamp(-4.0, 4.0);
+    final (vertical, tangent) = _verticalMotion(size.height, dy);
+    var vy = speed.dy.clamp(-4 * size.height, 4 * size.height) * tangent;
+    if (travel >= 1 && dx > 0 || travel <= 0 && dx < 0) dx = 0;
+    final cy = size.height * .5 + vertical;
+    if (cy >= size.height && vy > 0 || cy <= 0 && vy < 0) vy = 0;
+    final vx = size.width * (edgeCenter - .5) * dx;
+    final dw = -size.width * (1 - minScale) * dx / 2;
+    final dh = -size.height * (1 - minScale) * dx / 2;
+    final edges = Rect.fromLTRB(vx - dw, vy - dh, vx + dw, vy + dh);
+    return _IOSPose(edges, edges, size.width * cornerFraction * dx);
+  }
+}
+
+// One route-owned clock for the entire 2D settle. The actual geometry is
+// spring-driven independently of the recognizer's remaining scalar distance.
+// In particular, swiping all the way right must not reduce the return to a
+// tiny (or zero-duration) scalar animation.
+class _IOSClock extends Simulation {
+  _IOSClock(this.from, this.to, this.duration);
+
+  final double from;
+  final double to;
+  final Duration duration;
+
+  double get seconds => duration.inMicroseconds / 1e6;
+
+  @override
+  double x(double time) => from + (to - from) * (time / seconds).clamp(0.0, 1.0);
+
+  @override
+  double dx(double time) => isDone(time) ? 0 : (to - from) / seconds;
+
+  @override
+  bool isDone(double time) => time >= seconds;
+}
+
+class _IOSSettle {
+  _IOSSettle(this.committed, this._from, this._velocity, this._target);
+
+  // A conservative critical spring close to the existing CardFlight response;
+  // the exact duration/curve Apple uses internally is not publicly specified.
+  static const duration = Duration(milliseconds: 420);
+  static const _rate = _PageSpring.closeRate;
+  final bool committed;
+  _IOSPose _from;
+  _IOSPose _velocity;
+  _IOSPose _target;
+  int _at = 0;
+  double _omega = _rate;
+
+  double envelope(int micros) {
+    final t = micros.clamp(0, duration.inMicroseconds) / 1e6;
+    final u = _rate * t;
+    return (1 + u) * math.exp(-u);
+  }
+
+  // If the shelf reflows after finger-up, retain the exact presented pose and
+  // tangent, then retarget the remaining clock. Apply the same motion to the
+  // full face and visible clip so clipped artwork keeps its alignment.
+  void retarget(_IOSPose target, int at) {
+    if (target.clip == _target.clip &&
+        target.face == _target.face && target.radius == _target.radius) {
+      return;
+    }
+    final sample = _sample(at);
+    _from = sample.$1;
+    _velocity = sample.$2;
+    _target = target;
+    _at = at;
+    final secondsLeft = (duration.inMicroseconds - at) / 1e6;
+    _omega = math.max(_rate, 11 / math.max(.004, secondsLeft));
+  }
+
+  _IOSPose pose(int at) => _sample(at).$1;
+  _IOSPose velocity(int at) => _sample(at).$2;
+
+  (_IOSPose, _IOSPose) _sample(int micros) {
+    if (micros >= duration.inMicroseconds) return (_target, _IOSPose.still);
+    if (micros <= _at) return (_from, _velocity);
+    final t = math.max(0.0, (micros - _at) / 1e6);
+    final exp = math.exp(-_omega * t);
+    double position(double a, double b, double v) =>
+        b + (a - b + (v + _omega * (a - b)) * t) * exp;
+    double speed(double a, double b, double v) =>
+        (v - _omega * (v + _omega * (a - b)) * t) * exp;
+    _IOSPose project(double Function(double, double, double) f) {
+      Rect edges(Rect a, Rect b, Rect v) => Rect.fromLTRB(
+        f(a.left, b.left, v.left),
+        f(a.top, b.top, v.top),
+        f(a.right, b.right, v.right),
+        f(a.bottom, b.bottom, v.bottom),
+      );
+      return _IOSPose(
+        edges(_from.clip, _target.clip, _velocity.clip),
+        edges(_from.face, _target.face, _velocity.face),
+        f(_from.radius, _target.radius, _velocity.radius),
+      );
+    }
+    return (project(position), project(speed));
+  }
+}
+
 class _FlightController extends AnimationController {
   _FlightController({
     required super.vsync,
@@ -1329,9 +1539,25 @@ class _FlightController extends AnimationController {
     required super.reverseDuration,
     required super.debugLabel,
     required this.gestureSpring,
+    required this.iosMotion,
+    required this.holdingIOS,
   });
 
-  final _PageSpring? Function({required bool cancel}) gestureSpring;
+  final Simulation? Function({required bool cancel}) gestureSpring;
+  final _IOSSettle? Function() iosMotion;
+  final bool Function() holdingIOS;
+
+  // Flutter's recognizer updates the controller horizontally. A vertical-only
+  // pointer move must still paint a new panel pose at the next frame.
+  void refreshGesturePose() => notifyListeners();
+
+  @override
+  set value(double newValue) {
+    // Cupertino still owns the decision to dismiss. Keep a live clock even
+    // if the finger reaches the extreme right before it commits Back.
+    super.value = holdingIOS() ? math.max(.0001, newValue) : newValue;
+  }
+
   _Landing? landing;
   Duration? landingDuration;
   Duration? springDuration;
@@ -1342,18 +1568,22 @@ class _FlightController extends AnimationController {
   @override
   TickerFuture animateWith(Simulation simulation) {
     landingDuration = null;
-    springDuration = simulation is _PageSpring
-        ? simulation.settleDuration
-        : null;
+    springDuration = switch (simulation) {
+      _PageSpring() => simulation.settleDuration,
+      _IOSClock() => simulation.duration,
+      _ => null,
+    };
     return super.animateWith(simulation);
   }
 
   @override
   TickerFuture animateBackWith(Simulation simulation) {
     landingDuration = null;
-    springDuration = simulation is _PageSpring
-        ? simulation.settleDuration
-        : null;
+    springDuration = switch (simulation) {
+      _PageSpring() => simulation.settleDuration,
+      _IOSClock() => simulation.duration,
+      _ => null,
+    };
     return super.animateBackWith(simulation);
   }
 
@@ -1406,6 +1636,12 @@ class _FlightController extends AnimationController {
     final release = landing;
     landing = null;
     springDuration = null;
+    if (iosMotion()?.committed == true && target == lowerBound) {
+      // The native recognizer starts its own settle immediately after pop.
+      // Keep the same clock length as the 2D motion installed by didPop.
+      landingDuration = _IOSSettle.duration;
+      return super.animateBack(target, duration: landingDuration);
+    }
     if (release != null &&
         target == lowerBound &&
         duration != null &&
@@ -1458,8 +1694,18 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
   _PageSpring? _pressPose;
   int _lastReturnUs = 0;
   double? _releasedAt;
+  double? _gestureDissolveStart;
   int? _pointer;
   VelocityTracker? _samples;
+  Offset? _iosDown;
+  Offset _iosDelta = Offset.zero;
+  Offset _iosFingerVelocity = Offset.zero;
+  Duration? _iosLastMove;
+  double _iosTravel = 0;
+  double _iosDy = 0;
+  _IOSPose? _iosPresented;
+  _IOSSettle? _iosMotion;
+  int _iosPresentedUs = 0;
   _CardBounds? _origin;
   bool _checked = false;
   bool _flightActive = false;
@@ -1667,6 +1913,9 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     reverseDuration: reverseTransitionDuration,
     debugLabel: debugLabel,
     gestureSpring: _gestureSpring,
+    iosMotion: () => _iosMotion,
+    holdingIOS: () =>
+        _iosDown != null && _iosMotion == null && popGestureInProgress,
   )..addStatusListener(_onFlightStatus);
 
   bool get _useSpring =>
@@ -1713,6 +1962,13 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   Simulation? createSimulation({required bool forward}) {
+    if (_iosMotion != null) {
+      return _IOSClock(
+        controller!.value,
+        forward ? 1 : 0,
+        _IOSSettle.duration,
+      );
+    }
     // Native swipes set controller.value directly while held. On commit
     // Cupertino starts reverse and immediately replaces it with animateBack.
     if (!_useSpring || (popGestureInProgress && !_reversingCancel)) {
@@ -1753,8 +2009,14 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     );
   }
 
-  _PageSpring? _gestureSpring({required bool cancel}) {
+  Simulation? _gestureSpring({required bool cancel}) {
     if (!popGestureInProgress || !_useSpring) return null;
+    if (cancel && isCurrent && _iosDown != null) {
+      _startIOSSettle(committed: false);
+      if (_iosMotion != null) {
+        return _IOSClock(controller!.value, 1, _IOSSettle.duration);
+      }
+    }
     if (!cancel) {
       // Android supplies progress, not Cupertino pointer velocity.
       // Navigator still owns the pop, direction and stop callback.
@@ -1800,6 +2062,15 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     if (status == AnimationStatus.completed) {
       _owner.returning = true;
       if (_pointer == null) _samples = null;
+      final arrival = flight._previewArrival;
+      if (arrival != null) {
+        // Entry has finished at full screen. Return to the original shelf,
+        // not the transient summary that just provided the entry artwork.
+        flight._previewArrival = null;
+        _restoreCard();
+        _sourceWatch?.close();
+        _sourceWatch = arrival(flight);
+      }
     }
     if (status == AnimationStatus.reverse && !_owner.returning) {
       // A presented push already checked its origin. Resolve only at this
@@ -1832,6 +2103,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
 
   @override
   void dispose() {
+    flight._previewArrival = null;
     _syncFlightActive(false);
     _sourceWatch?.close();
     controller?.removeStatusListener(_onFlightStatus);
@@ -1854,16 +2126,75 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       }
       _pointer = event.pointer;
       _samples = VelocityTracker.withKind(event.kind);
+      _iosDown = event.position;
+      _iosDelta = Offset.zero;
+      _iosFingerVelocity = Offset.zero;
+      _iosLastMove = null;
     }
     if (event.pointer != _pointer) return;
     if (event is PointerUpEvent || event is PointerCancelEvent) {
+      final lastMove = _iosLastMove;
+      _iosFingerVelocity = event is PointerUpEvent &&
+              lastMove != null &&
+              event.timeStamp - lastMove <= const Duration(milliseconds: 100)
+          ? _samples?.getVelocity().pixelsPerSecond ?? Offset.zero
+          : Offset.zero;
       _pointer = null;
+      if (!popGestureInProgress && _iosMotion == null) _iosDown = null;
       if (event is PointerCancelEvent || !isCurrent || !popGestureInProgress) {
         _samples = null;
       }
     } else if (!event.synthesized) {
       _samples?.addPosition(event.timeStamp, event.localPosition);
+      if (event is PointerMoveEvent && _iosDown != null) {
+        final delta = event.position - _iosDown!;
+        final updateY = delta.dy != _iosDelta.dy;
+        _iosDelta = delta;
+        _iosLastMove = event.timeStamp;
+        if (updateY && popGestureInProgress && _iosMotion == null) {
+          (controller! as _FlightController).refreshGesturePose();
+        }
+      }
     }
+  }
+
+  _IOSPose _iosTarget(Size size, {required bool committed}) {
+    final screen = Offset.zero & size;
+    if (!committed) return _IOSPose(screen, screen, 0);
+    final center = _centerReturnTarget(size);
+    return _IOSPose(_origin?.visible ?? center, _origin?.card ?? center, 12);
+  }
+
+  void _startIOSSettle({required bool committed}) {
+    final overlay = navigator?.overlay?.context.findRenderObject();
+    if (overlay is! RenderBox || !overlay.hasSize || overlay.size.isEmpty) return;
+    final size = overlay.size;
+    final previous = _iosMotion;
+    final start = _iosPresented ?? _IOSPose.held(size, 0, 0);
+    final finger = _pointer != null
+        ? _samples?.getVelocity().pixelsPerSecond ?? Offset.zero
+        : _iosFingerVelocity;
+    final velocity = previous != null
+        ? previous.velocity(_iosPresentedUs)
+        : _IOSPose.velocity(
+            size,
+            _iosTravel,
+            _iosDy,
+            finger.isFinite ? finger : Offset.zero,
+          );
+    if (committed) {
+      _sourceWatch?.resolve();
+      _origin = CardFlight._bounds(overlay, flight._source, presented: _origin);
+      _checked = true;
+    }
+    _iosMotion = _IOSSettle(
+      committed,
+      start,
+      velocity,
+      _iosTarget(size, committed: committed),
+    );
+    _iosPresentedUs = 0;
+    _samples = null;
   }
 
   @override
@@ -1872,15 +2203,23 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // animation. A committed pop is no longer a finger moving outwards.
     // Use the controller for time, but start at the last presented frame
     // even when the last pointer update and the release share one frame.
-    final release = popGestureInProgress && !_reversingCancel
-        ? controller?.value
-        : null;
+    final gestureValue = popGestureInProgress ? controller?.value : null;
+    final release = _reversingCancel ? null : gestureValue;
+    final floating = gestureValue != null && _iosDown != null && _useSpring;
+    if (floating) _startIOSSettle(committed: true);
     final popped = super.didPop(result);
+    if (!popped && floating) _iosMotion = null;
+    // A pointer-up may cancel Back, and a system pointer cancellation may
+    // commit it. Only the committed route can start the visual handoff.
+    if (popped && gestureValue != null && gestureValue > 0) {
+      _gestureDissolveStart = gestureValue;
+    }
     if (popped && release != null && release > 0) {
       _releasedAt = release;
       final samples = _samples;
       _samples = null;
-      if (_pointer == null && samples != null && _lastDrag > 0) {
+      if (_iosMotion == null &&
+          _pointer == null && samples != null && _lastDrag > 0) {
         _land(samples);
       }
     }
@@ -1998,6 +2337,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
+    final theme = Theme.of(context);
+    final isIOS = theme.platform == TargetPlatform.iOS;
+    final floatingIOS = isIOS &&
+        (_iosMotion != null || _iosDown != null && popGestureInProgress);
     final overlay = navigator?.overlay?.context.findRenderObject();
     final moving =
         !animation.isCompleted &&
@@ -2018,6 +2361,10 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       _missingReturn = null;
       _redirect = null;
       _slide = null;
+      _iosMotion = null;
+      _iosPresented = null;
+      _iosPresentedUs = 0;
+      if (_pointer == null) _iosDown = null;
     } else if (!_checked) {
       _checked = true;
       if (_owner.returning && _sourceWatch != null) {
@@ -2048,7 +2395,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         }
         source._stopPress();
       }
-    } else if (animation.status == AnimationStatus.reverse &&
+    } else if (!floatingIOS && animation.status == AnimationStatus.reverse &&
         (_releasedAt != null || !popGestureInProgress)) {
       _checkReturnTarget(overlay, source);
     }
@@ -2068,7 +2415,68 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     final origin = _origin;
     final redirect = _redirect;
     final slide = _slide;
-    if (moving && (origin != null || _owner.returning)) {
+    if (moving && floatingIOS) {
+      final size = overlay.size;
+      final motion = _iosMotion;
+      final elapsed = controller!.lastElapsedDuration?.inMicroseconds ?? 0;
+      final _IOSPose pose;
+      if (motion == null) {
+        // Use the finger's physical displacement, not the source card's
+        // position or aspect ratio, for the whole held viewport.
+        _iosTravel = (_iosDelta.dx / size.width).clamp(0.0, 1.0);
+        _iosDy = _iosDelta.dy;
+        pose = _IOSPose.held(size, _iosTravel, _iosDy);
+        _iosPresentedUs = 0;
+      } else {
+        if (motion.committed) {
+          final anchor = _origin;
+          if (anchor != null &&
+              (source == null || !source.attached ||
+                  !_unchanged(anchor, source, overlay))) {
+            _origin = CardFlight._bounds(overlay, source, presented: anchor);
+          }
+        }
+        motion.retarget(
+          _iosTarget(size, committed: motion.committed),
+          _iosPresentedUs,
+        );
+        pose = motion.pose(elapsed);
+        _iosPresentedUs = elapsed;
+        if (motion.committed) {
+          final mix = ((motion.envelope(elapsed) - .02) / .18).clamp(0.0, 1.0);
+          incoming = (mix * (2 - mix) * 255).round() / 255;
+        }
+      }
+      _iosPresented = pose;
+      _lastClip = pose.clip;
+      _owner.projectedFace = pose.face;
+      final rect = pose.clip;
+      final anchor = _origin;
+      if (anchor != null && source is _OriginOpacity && source.attached &&
+          source.hasSize && !source.size.isEmpty) {
+        if (source.activeFlight != _owner) {
+          source
+            ..activeFlight = _owner
+            ..opacity = 0;
+        }
+        if (incoming < 1) {
+          final card = source.size;
+          final scale = math.max(pose.face.width / card.width, pose.face.height / card.height);
+          lift = card;
+          _signal
+            ..liftX = pose.face.center.dx - card.width * scale / 2
+            ..liftY = pose.face.center.dy - card.height * scale / 2
+            ..liftScale = scale;
+        }
+      }
+      pageScale = math.max(rect.width / size.width, rect.height / size.height);
+      pageX = rect.center.dx - size.width * pageScale / 2;
+      pageY = rect.top;
+      clip = RRect.fromRectAndRadius(
+        rect,
+        Radius.circular(pose.radius.clamp(0.0, rect.shortestSide / 2)),
+      );
+    } else if (moving && (origin != null || _owner.returning)) {
       final size = overlay.size;
       final vanished = _missingReturn;
       final centerTarget = origin == null ? _centerReturnTarget(size) : null;
@@ -2200,15 +2608,24 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
       );
       // Dissolve just once, close to the card. The page covers the real
       // face instead of fading both against the list, so posters behind
-      // them don't ghost through. Use expansion (not time) to keep swipes,
-      // reversals and releases on the very same frame.
+      // them don't ghost through. Back can move and resize the iOS detail
+      // surface while held, but it only hands off to the card on commit.
       const cardOnly = .02;
       const pageOnly = .20;
-      final dissolve = vanished == null
+      var dissolve = vanished == null
           ? shown
           : missingProgress * math.max(pageOnly, vanished.shown);
-      incoming = vanished?.opacity ?? 1;
-      if (dissolve < pageOnly) {
+      final commit = isIOS ? _gestureDissolveStart : null;
+      final holdingDetail = isIOS && popGestureInProgress && commit == null;
+      if (commit != null) {
+        // On a deep swipe the held rect is already in the dissolve zone.
+        // Rebase the dissolve independently so its first settle frame still
+        // shows exactly the held face. The geometry/spring is unchanged.
+        final remaining = (animation.value / commit).clamp(0.0, 1.0);
+        dissolve = math.max(dissolve, pageOnly * remaining);
+      }
+      incoming = holdingDetail ? 1 : vanished?.opacity ?? 1;
+      if (!holdingDetail && dissolve < pageOnly) {
         final mix = math.max(
           0.0,
           (dissolve - cardOnly) / (pageOnly - cardOnly),
@@ -2230,6 +2647,19 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
           source
             ..activeFlight = _owner
             ..opacity = 0;
+        }
+        if (incoming == 1 &&
+            (holdingDetail || commit != null) &&
+            shown < pageOnly) {
+          // Retain the full, unclipped face geometry even while only the
+          // detail page paints. Release can redirect to a moved shelf slot;
+          // rebasing the artwork from the visible clip instead would lose
+          // the portion hidden by a rail or the viewport edge.
+          _owner.projectedFace = expand(
+            origin.card,
+            redirect?.face,
+            slide?.face,
+          );
         }
         if (incoming < 1) {
           // Keep the face in its natural aspect, even for wide episodes or
@@ -2297,7 +2727,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
     // above this page must still reach the platform builder.
     final key = moving && secondaryAnimation.isDismissed
         ? (
-            Theme.of(context).pageTransitionsTheme,
+            theme.pageTransitionsTheme,
             secondaryAnimation,
             popGestureInProgress,
             animation.status,
@@ -2311,8 +2741,7 @@ class _CardRoute<T> extends MaterialPageRoute<T> {
         secondaryAnimation,
         const Builder(builder: _FlightFrame.read),
       );
-      if (!flight._reduced &&
-          Theme.of(context).platform == TargetPlatform.iOS) {
+      if (!flight._reduced && isIOS) {
         _shell = Listener(
           onPointerDown: _sample,
           onPointerMove: _sample,
@@ -2397,4 +2826,617 @@ class _PageClipper extends CustomClipper<RRect> {
 
   @override
   bool shouldReclip(_PageClipper oldClipper) => signal != oldClipper.signal;
+}
+
+/// Marks the actual summary layout as the destination of a quick preview.
+/// A regular dialog (no source, disabled motion) simply keeps its child.
+class CardFlightPreviewTarget extends StatelessWidget {
+  const CardFlightPreviewTarget({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = _PreviewFlightScope.maybeOf(context);
+    if (route == null) return child;
+    return _PreviewDestination(
+      key: route._targetKey,
+      hideInitially: route._hideInitialTarget,
+      child: child,
+    );
+  }
+}
+
+/// Companion controls stay in their final layout while the summary travels.
+class CardFlightPreviewReveal extends StatelessWidget {
+  const CardFlightPreviewReveal({
+    super.key,
+    required this.child,
+    this.start = .52,
+    this.verticalShift = 12,
+  }) : assert(start >= 0 && start < 1);
+
+  final Widget child;
+
+  /// Summary typography should wait until the rectangle is almost at its
+  /// final aspect ratio; the independent action row can emerge earlier.
+  final double start;
+  final double verticalShift;
+
+  @override
+  Widget build(BuildContext context) {
+    final route = _PreviewFlightScope.maybeOf(context);
+    final animation = route?.animation;
+    if (animation == null) return child;
+    return AnimatedBuilder(
+      animation: animation,
+      child: child,
+      builder: (context, child) {
+        final p = ((animation.value - start) / (1 - start))
+            .clamp(0.0, 1.0);
+        return ExcludeFocus(
+          excluding: !animation.isCompleted,
+          child: ExcludeSemantics(
+            excluding: !animation.isCompleted,
+            child: IgnorePointer(
+              ignoring: !animation.isCompleted,
+              child: Opacity(
+                opacity: p,
+                child: Transform.translate(
+                  offset: Offset(0, verticalShift * (1 - p)),
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PreviewFlightScope extends InheritedWidget {
+  const _PreviewFlightScope({
+    required this.route,
+    required super.child,
+  });
+
+  final _CardPreviewRoute<dynamic> route;
+
+  static _CardPreviewRoute<dynamic>? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PreviewFlightScope>()?.route;
+
+  @override
+  bool updateShouldNotify(_PreviewFlightScope oldWidget) =>
+      route != oldWidget.route;
+}
+
+// Use the same lendable live paint boundary as every catalogue card, but do
+// not apply the poster's touch-down shrink to the entire summary on a tap.
+class _PreviewDestination extends SingleChildRenderObjectWidget {
+  const _PreviewDestination({
+    super.key,
+    required this.hideInitially,
+    required super.child,
+  });
+
+  final bool hideInitially;
+
+  @override
+  RenderOpacity createRenderObject(BuildContext context) => _OriginOpacity()
+    ..pressEnabled = false
+    ..opacity = hideInitially ? 0.0 : 1.0;
+}
+
+/// A transparent CardFlight uses the real source/target paint subtrees. The
+/// destination's normal widget/layout never moves and is not duplicated. Only
+/// its borrowed visual face is projected into the spring's changing rect.
+class _CardPreviewRoute<T> extends DialogRoute<T> {
+  _CardPreviewRoute({
+    required this.flight,
+    required super.context,
+    required super.builder,
+    super.themes,
+    required super.barrierColor,
+  });
+
+  final CardFlight flight;
+  final _targetKey = GlobalKey();
+  final _sourceOwner = _FlightOwner();
+  final _targetOwner = _FlightOwner()..returning = true;
+  _SourceWatch? _sourceWatch;
+  CardFlight? _targetFlight;
+  _CardBounds? _openingOrigin;
+  bool _capturedOrigin = false;
+  bool _hideInitialTarget = false;
+  bool _flightActive = false;
+  bool _openingPage = false;
+  bool _handedOff = false;
+  Rect? _lastRect;
+  Rect? _lastFace;
+  ({Rect rect, Rect face, double progress})? _orphan;
+  ({
+    Rect sourceClip,
+    Rect sourceFace,
+    Rect targetClip,
+    Rect targetFace,
+    bool returning,
+  })? _geometry;
+  ({Rect clipDelta, Rect faceDelta, double at, bool returning})? _correction;
+
+  Rect _plus(Rect a, Rect delta, double weight) => Rect.fromLTRB(
+    a.left + delta.left * weight,
+    a.top + delta.top * weight,
+    a.right + delta.right * weight,
+    a.bottom + delta.bottom * weight,
+  );
+
+  Rect _delta(Rect a, Rect b) => Rect.fromLTRB(
+    a.left - b.left,
+    a.top - b.top,
+    a.right - b.right,
+    a.bottom - b.bottom,
+  );
+
+  Rect _correct(Rect rect, double progress, {required bool face}) {
+    final correction = _correction;
+    if (correction == null) return rect;
+    final weight = correction.returning
+        ? progress / math.max(.0001, correction.at)
+        : (1 - progress) / math.max(.0001, 1 - correction.at);
+    return _plus(
+      rect,
+      face ? correction.faceDelta : correction.clipDelta,
+      weight.clamp(0.0, 1.0),
+    );
+  }
+
+  _OriginOpacity? get _target {
+    final context = _targetKey.currentContext;
+    if (context == null || !context.mounted) return null;
+    final object = context.findRenderObject();
+    return object is _OriginOpacity && object.attached ? object : null;
+  }
+
+  bool get _motionAllowed =>
+      !flight._reduced &&
+      !SemanticsBinding.instance.disableAnimations &&
+      !(navigator?.context
+              .getInheritedWidgetOfExactType<MediaQuery>()
+              ?.data
+              .disableAnimations ??
+          false);
+
+  @override
+  Duration get transitionDuration =>
+      flight._reduced ? Duration.zero : _PageSpring.openDuration;
+
+  @override
+  Duration get reverseTransitionDuration =>
+      flight._reduced ? Duration.zero : _PageSpring.closeDuration;
+
+  @override
+  Simulation? createSimulation({required bool forward}) {
+    if (!_motionAllowed) return null;
+    final current = controller!;
+    final end = forward ? 1.0 : 0.0;
+    if (current.value == end) return null;
+    return _PageSpring(
+      current.value,
+      end,
+      current.velocity,
+      omega: forward ? _PageSpring.openRate : _PageSpring.closeRate,
+    );
+  }
+
+  @override
+  void install() {
+    super.install();
+    final source = flight._source;
+    if (!flight._reduced && source is _OriginOpacity) {
+      _sourceWatch = source.watch(flight);
+    }
+    animation!.addStatusListener(_status);
+  }
+
+  void _setActive(bool active) {
+    if (_flightActive == active) return;
+    _flightActive = active;
+    CardFlight._setFlightActive(active);
+  }
+
+  void _status(AnimationStatus status) {
+    _setActive(
+      _motionAllowed &&
+          (status == AnimationStatus.forward || status == AnimationStatus.reverse),
+    );
+    if (status == AnimationStatus.reverse) {
+      _sourceOwner
+        ..returning = true
+        ..refresh();
+      _sourceWatch?.resolve();
+      _orphan = null;
+    }
+    if (status == AnimationStatus.completed) {
+      _hideInitialTarget = false;
+      _restoreTarget();
+      _lastRect = null;
+      _lastFace = null;
+      _geometry = null;
+      _correction = null;
+    }
+    if (status == AnimationStatus.dismissed) {
+      _hideInitialTarget = false;
+      _restoreTarget();
+      _restoreSource();
+    }
+  }
+
+  void _restoreTarget() {
+    final target = _target;
+    if (target != null &&
+        (target.activeFlight == null || target.activeFlight == _targetOwner)) {
+      target
+        ..activeFlight = null
+        ..opacity = 1;
+    }
+  }
+
+  void _restoreSource() {
+    final source = flight._source;
+    if (source is _OriginOpacity && source.activeFlight == _sourceOwner) {
+      source
+        ..activeFlight = null
+        ..opacity = 1;
+    }
+  }
+
+  _CardBounds? _pressedOrigin(RenderBox overlay, _OriginOpacity source) {
+    final raw = CardFlight._bounds(overlay, source, tracking: false);
+    if (raw == null) return null;
+    final scale = source._press?.scale ?? 1;
+    if (scale == 1) return raw;
+    final card = Rect.fromCenter(
+      center: raw.card.center,
+      width: raw.card.width * scale,
+      height: raw.card.height * scale,
+    );
+    return (
+      visible: raw.visible.intersect(card),
+      card: card,
+      placement: raw.placement,
+      width: raw.width,
+      height: raw.height,
+      viewportWidth: raw.viewportWidth,
+      viewportHeight: raw.viewportHeight,
+      tracking: false,
+    );
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    if (!_motionAllowed) {
+      _restoreTarget();
+      _restoreSource();
+      return child;
+    }
+
+    final overlay = navigator?.overlay?.context.findRenderObject();
+    final source = flight._source;
+    final moving = !animation.isCompleted && !animation.isDismissed;
+    if (!_capturedOrigin &&
+        overlay is RenderBox &&
+        overlay.hasSize &&
+        source is _OriginOpacity) {
+      _capturedOrigin = true;
+      _openingOrigin = _pressedOrigin(overlay, source);
+      _hideInitialTarget = _openingOrigin != null && !animation.isCompleted;
+    }
+
+    Widget scene({Widget? morph, double fade = 1}) => Stack(
+      fit: StackFit.expand,
+      children: [
+        _PreviewFlightScope(
+          route: this,
+          child: Opacity(
+            opacity: fade,
+            child: HeroMode(enabled: false, child: child),
+          ),
+        ),
+        if (morph != null) morph,
+      ],
+    );
+
+    if (!moving) {
+      _restoreTarget();
+      if (animation.isDismissed && _capturedOrigin) {
+        _restoreSource();
+      }
+      return scene();
+    }
+
+    final target = _target;
+    if (overlay is! RenderBox || !overlay.hasSize || target == null) {
+      // Its first route layout establishes the summary geometry. Leave the
+      // pressed source visible until that layout can supply the face.
+      return scene();
+    }
+    final destination = CardFlight._bounds(overlay, target, tracking: false);
+    if (destination == null || target.size.isEmpty) {
+      _restoreSource();
+      _restoreTarget();
+      return scene(fade: animation.value.clamp(0.0, 1.0));
+    }
+
+    final showing = animation.value.clamp(0.0, 1.0);
+    final returning = animation.status == AnimationStatus.reverse;
+    final opening = _openingOrigin;
+    if (!returning &&
+        opening != null &&
+        (opening.viewportWidth != overlay.size.width ||
+            opening.viewportHeight != overlay.size.height) &&
+        source is _OriginOpacity &&
+        source.attached) {
+      _openingOrigin = _pressedOrigin(overlay, source);
+    }
+    final anchor = source is _OriginOpacity && source.attached
+        ? (returning
+              ? CardFlight._bounds(overlay, source, tracking: false)
+              : _openingOrigin)
+        : null;
+    final haveSource = anchor != null && source is _OriginOpacity;
+    if (!haveSource && _lastRect == null) {
+      _restoreSource();
+      _restoreTarget();
+      return scene(fade: showing);
+    }
+
+    // A row can disappear on a refresh, selection or rotation. Keep the
+    // last presented pose and fade it rather than jumping to another card.
+    if (!haveSource) {
+      _orphan ??= (
+        rect: _lastRect!,
+        face: _lastFace ?? _lastRect!,
+        progress: showing,
+      );
+    }
+    final orphan = _orphan;
+    final Rect rect;
+    final Rect face;
+    final double incoming;
+    final double overlayOpacity;
+    if (orphan != null) {
+      if (returning) {
+        final left = orphan.progress <= 0
+            ? 0.0
+            : (showing / orphan.progress).clamp(0.0, 1.0);
+        rect = orphan.rect;
+        face = orphan.face;
+        incoming = 1;
+        overlayOpacity = left;
+      } else {
+        final travel = ((showing - orphan.progress) /
+                math.max(.001, 1 - orphan.progress))
+            .clamp(0.0, 1.0);
+        rect = Rect.lerp(orphan.rect, destination.visible, travel)!;
+        face = Rect.lerp(orphan.face, destination.card, travel)!;
+        incoming = 1;
+        overlayOpacity = 1;
+      }
+    } else {
+      final geometry = (
+        sourceClip: anchor!.visible,
+        sourceFace: anchor.card,
+        targetClip: destination.visible,
+        targetFace: destination.card,
+        returning: returning,
+      );
+      final desiredRect = Rect.lerp(
+        geometry.sourceClip, geometry.targetClip, showing,
+      )!;
+      final desiredFace = Rect.lerp(
+        geometry.sourceFace, geometry.targetFace, showing,
+      )!;
+      final old = _geometry;
+      if (old != null && old != geometry) {
+        // Keep the same presented position as layout changes. Corrections
+        // decay on the remaining spring progress, so a reflow or rotation
+        // cannot snap the panel and its final endpoint stays exact.
+        final previousRect = _correct(
+          Rect.lerp(old.sourceClip, old.targetClip, showing)!,
+          showing,
+          face: false,
+        );
+        final previousFace = _correct(
+          Rect.lerp(old.sourceFace, old.targetFace, showing)!,
+          showing,
+          face: true,
+        );
+        _correction = (
+          clipDelta: _delta(previousRect, desiredRect),
+          faceDelta: _delta(previousFace, desiredFace),
+          at: showing,
+          returning: returning,
+        );
+      }
+      _geometry = geometry;
+      rect = _correct(desiredRect, showing, face: false);
+      face = _correct(desiredFace, showing, face: true);
+      final mix = ((showing - .08) / .36).clamp(0.0, 1.0);
+      incoming = mix * mix * (3 - 2 * mix);
+      overlayOpacity = 1;
+    }
+    _lastRect = rect;
+    _lastFace = face;
+
+    if (haveSource &&
+        source is _OriginOpacity &&
+        source.activeFlight != _sourceOwner) {
+      source
+        .._stopPress()
+        ..activeFlight = _sourceOwner
+        ..opacity = 0;
+    }
+    if (target.activeFlight != _targetOwner) {
+      target
+        ..activeFlight = _targetOwner
+        ..opacity = 0;
+      _targetFlight = CardFlight._(target, null, flight._reduced);
+    }
+    final targetFlight = _targetFlight;
+    _sourceOwner.projectedFace = face;
+    _targetOwner.projectedFace = face;
+    final radius = 12 + 12 * showing;
+    return scene(
+      morph: Positioned.fromRect(
+        rect: rect,
+        child: IgnorePointer(
+          child: Opacity(
+            opacity: overlayOpacity,
+            child: ClipRRect(
+              key: const ValueKey('card-flight-preview-morph'),
+              borderRadius: BorderRadius.circular(
+                math.min(radius, rect.shortestSide / 2),
+              ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (haveSource && source is _OriginOpacity && incoming < 1)
+                    _PreviewFace(
+                      flight: flight,
+                      owner: _sourceOwner,
+                      natural: source.size,
+                      projected: face,
+                      clip: rect,
+                    ),
+                  if (targetFlight != null && incoming > 0)
+                    Opacity(
+                      opacity: incoming,
+                      child: _PreviewFace(
+                        flight: targetFlight,
+                        owner: _targetOwner,
+                        natural: target.size,
+                        projected: face,
+                        clip: rect,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  bool _openDetails(Future<void> Function() action) {
+    if (_openingPage || !isCurrent || animation?.isCompleted != true) {
+      // A repeat or a tap during entry is consumed, not a fallback close.
+      return true;
+    }
+    final target = _target;
+    if (target == null || !target.hasSize || !_motionAllowed) return false;
+    _openingPage = true;
+    final pageFlight = CardFlight._(target, flight.identity, flight._reduced)
+      .._previewArrival = _adoptLanding;
+    final launch = _Launch(pageFlight);
+    void failed(Object error, StackTrace stack) {
+      _openingPage = false;
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          context: ErrorDescription('opening details from CardFlight preview'),
+        ),
+      );
+    }
+
+    final Future<void> result;
+    try {
+      result = runZoned(action, zoneValues: {CardFlight: launch});
+    } catch (error, stack) {
+      failed(error, stack);
+      return true;
+    }
+    // If the route was not accepted, do not replay an asynchronous action.
+    unawaited(result.then<void>(
+      (_) {
+        _openingPage = false;
+      },
+      onError: failed,
+    ));
+    return true;
+  }
+
+  _SourceWatch? _adoptLanding(CardFlight pageFlight) {
+    _handedOff = true;
+    _sourceWatch?.resolve();
+    final source = flight._source;
+    pageFlight._box = source?.attached == true ? WeakReference(source!) : null;
+    _restoreSource();
+    final watch = _sourceWatch;
+    _sourceWatch = null;
+    if (watch != null) watch.flight = pageFlight;
+    final host = navigator;
+    // The arriving page is now opaque; removing this underlying PopupRoute
+    // is invisible, and leaves Back with the original catalogue slot.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (host?.mounted == true && isActive && _handedOff) {
+        host!.removeRoute(this);
+      }
+    });
+    return watch;
+  }
+
+  @override
+  void dispose() {
+    _setActive(false);
+    animation?.removeStatusListener(_status);
+    _sourceWatch?.close();
+    _restoreSource();
+    _restoreTarget();
+    super.dispose();
+  }
+}
+
+class _PreviewFace extends StatelessWidget {
+  const _PreviewFace({
+    required this.flight,
+    required this.owner,
+    required this.natural,
+    required this.projected,
+    required this.clip,
+  });
+
+  final CardFlight flight;
+  final _FlightOwner owner;
+  final Size natural;
+  final Rect projected;
+  final Rect clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = math.max(
+      projected.width / natural.width,
+      projected.height / natural.height,
+    );
+    return Transform.translate(
+      offset: projected.center - clip.center,
+      child: Transform.scale(
+        scale: scale,
+        child: OverflowBox(
+          minWidth: natural.width,
+          maxWidth: natural.width,
+          minHeight: natural.height,
+          maxHeight: natural.height,
+          child: _LiftedCard(flight, owner),
+        ),
+      ),
+    );
+  }
 }

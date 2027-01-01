@@ -103,6 +103,27 @@ void main() {
     ]);
   });
 
+  test('fresh direct files skip speculative duplicates but not active work', () async {
+    final fetches = _Fetches();
+    final queue = PosterWarmQueue(fetch: fetches.fetch, isBlocked: (_) => false);
+    queue.noteRawFileAvailable(_url(0));
+    queue.enqueue(List.generate(5, _url));
+    expect(fetches.started, [_url(1), _url(2), _url(3)]);
+    // A direct read can finish before a previously queued warm request.
+    queue.noteRawFileAvailable(_url(4));
+    // An already-running warm transfer retains its slot and finishes normally.
+    queue.noteRawFileAvailable(_url(1));
+    expect(fetches.active, hasLength(3));
+    queue.enqueue([_url(0), _url(1), _url(4), _url(5)]);
+    await fetches.finish(_url(1));
+    expect(fetches.started, [_url(1), _url(2), _url(3), _url(5)]);
+    await fetches.drain();
+    queue.enqueue([_url(0), _url(1), _url(4), _url(5), _url(6)]);
+    await fetches.drain();
+    expect(fetches.started, [_url(1), _url(2), _url(3), _url(5), _url(6)]);
+    expect(fetches.peak, 3);
+  });
+
   test(
     'a long session keeps recent history but never evicts active work',
     () async {

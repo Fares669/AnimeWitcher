@@ -28,6 +28,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../support/memory_storage_service.dart';
+import '../../../support/native_details_seed_transport.dart';
 import '../../../support/widget_completion.dart';
 
 const _oldQuery = 'عنوان قديم';
@@ -117,6 +118,7 @@ class _OfflineCatalogApi implements HttpClientAdapter {
   final held = <_HeldBody>[];
   final later = <(String, String, CancelToken?)>[];
   final unexpected = <Uri>[];
+  final seedDocuments = <String>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -125,6 +127,15 @@ class _OfflineCatalogApi implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final uri = options.uri;
+    final seeds = nativeDetailsSeedDocuments(options);
+    if (seeds != null) {
+      seedDocuments.addAll(seeds);
+      return ResponseBody.fromString(
+        jsonEncode(foundNativeDetailsSeeds(seeds)),
+        200,
+        headers: _jsonHeaders,
+      );
+    }
     if (uri.path.endsWith('/Settings/constants')) {
       constantsTokens.add(options.cancelToken);
       if (!constantsStarted.isCompleted) constantsStarted.complete();
@@ -238,6 +249,7 @@ class _CommittedOfflineApi implements HttpClientAdapter {
   final held = <_HeldBody>[];
   final calls = <(String, int, CancelToken?)>[];
   final unexpected = <Uri>[];
+  final seedDocuments = <String>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -246,6 +258,15 @@ class _CommittedOfflineApi implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final uri = options.uri;
+    final seeds = nativeDetailsSeedDocuments(options);
+    if (seeds != null) {
+      seedDocuments.addAll(seeds);
+      return ResponseBody.fromString(
+        jsonEncode(foundNativeDetailsSeeds(seeds)),
+        200,
+        headers: _jsonHeaders,
+      );
+    }
     if (uri.path.endsWith('/Settings/constants')) {
       return ResponseBody.fromString(
         '{"fields":{"load_servers_type":{"stringValue":"fixture"}}}',
@@ -584,6 +605,12 @@ void main() {
         (_newCommittedQuery, 1),
       ]);
       expect(adapter.unexpected, isEmpty);
+      expect(
+        adapter.seedDocuments.every(
+          (document) => !document.contains('/anime_list/Expired-'),
+        ),
+        isTrue,
+      );
       final tokens = adapter.calls.map((call) => call.$3).toList();
       if (_expectCommittedCancellation) {
         expect(tokens.toSet(), hasLength(4));
@@ -827,6 +854,12 @@ void main() {
           );
         }
         expect(adapter.unexpected, isEmpty);
+        expect(
+          adapter.seedDocuments.every(
+            (document) => document.contains('/anime_list/Current-'),
+          ),
+          isTrue,
+        );
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

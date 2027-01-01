@@ -6,6 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/storage/storage_service.dart';
 
+const upcomingEpisodesHomeSectionId = 'upcoming_episodes';
+
 /// Stable [id] keys preferences and rendered sections; translations are only
 /// labels. A section remains customizable even when it has no items today.
 @immutable
@@ -49,8 +51,21 @@ class HomeSectionPreferences {
         byId.putIfAbsent(id, () => section);
       }
     }
+    // Existing installs may have saved every old rail in an explicit order.
+    // Place the newly enabled personalized shelf beside Continue Watching,
+    // not at the far bottom, while preserving any explicit new order/visibility.
+    final arrangedOrder = [...order];
+    if (byId.containsKey(upcomingEpisodesHomeSectionId) &&
+        !arrangedOrder.contains(upcomingEpisodesHomeSectionId)) {
+      final anchor = arrangedOrder.lastIndexWhere(
+        (id) => id == 'continue_watching' || id == 'featured',
+      );
+      if (anchor >= 0) {
+        arrangedOrder.insert(anchor + 1, upcomingEpisodesHomeSectionId);
+      }
+    }
     return [
-      for (final id in order)
+      for (final id in arrangedOrder)
         if (byId.containsKey(id)) byId.remove(id) as T,
       ...byId.values,
     ];

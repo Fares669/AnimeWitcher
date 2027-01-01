@@ -3,11 +3,16 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
 import 'card_flight.dart';
+import 'touch_long_press_feedback.dart';
 
 class CardsWrapper extends StatefulWidget {
   final Widget child;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  /// Optional override for physical touch only. Other pointer types, remote
+  /// repeats and keyboard actions still use [onLongPress].
+  final VoidCallback? onTouchLongPress;
+  final VoidCallback? onSecondaryTap;
 
   /// An optional focused-card action on Context Menu or Shift+F10.
   final VoidCallback? onKeyboardContextAction;
@@ -29,6 +34,8 @@ class CardsWrapper extends StatefulWidget {
     required this.child,
     required this.onTap,
     this.onLongPress,
+    this.onTouchLongPress,
+    this.onSecondaryTap,
     this.onKeyboardContextAction,
     this.scaleFactor = 1.03,
     this.openWithCardFlight = true,
@@ -53,6 +60,7 @@ class _CardsWrapperState extends State<CardsWrapper>
   Animation<double>? _scaleAnimation;
   bool _isFocused = false;
   bool _isHovered = false;
+  bool _focusRevealScheduled = false;
   late FocusNode _node;
 
   /// Whether the select/enter key is currently held down.
@@ -60,6 +68,18 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   /// Set to true once the first KeyRepeatEvent fires (OS-level long press).
   bool _longPressTriggered = false;
+  TouchLongPressContact? _holdContact;
+
+  void _onPointerDown(PointerDownEvent event) =>
+      (_holdContact ??= TouchLongPressContact()).down(context, event);
+
+  void _pointerLongPress() {
+    if (_holdContact?.consumeTouch() == true && widget.onTouchLongPress != null) {
+      widget.onTouchLongPress!();
+    } else {
+      widget.onLongPress?.call();
+    }
+  }
 
   @override
   void initState() {
@@ -76,6 +96,7 @@ class _CardsWrapperState extends State<CardsWrapper>
   @override
   void didUpdateWidget(covariant CardsWrapper oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.onTouchLongPress == null) _holdContact?.reset();
     if (widget.focusNode != oldWidget.focusNode) {
       if (oldWidget.focusNode == null) _node.dispose();
       _node = widget.focusNode ?? FocusNode();
@@ -84,6 +105,7 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   @override
   void dispose() {
+    _holdContact?.reset();
     _controller?.dispose();
     if (widget.focusNode == null) {
       _node.dispose();
@@ -132,9 +154,14 @@ class _CardsWrapperState extends State<CardsWrapper>
       _isFocused = hasFocus;
     });
     _updateAnimation();
-    if (hasFocus) {
+    if (hasFocus && !_focusRevealScheduled) {
+      _focusRevealScheduled = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        _focusRevealScheduled = false;
+        // Multiple D-pad/focus changes can arrive before the next frame.
+        // Reveal only the card that still owns focus (including a descendant)
+        // and coalesce a loss/regain by this same card into one scroll.
+        if (!mounted || !_node.hasFocus) return;
         final ro = context.findRenderObject();
         if (ro is! RenderBox || !ro.hasSize) return;
         const duration = Duration(milliseconds: 380);
@@ -229,6 +256,20 @@ class _CardsWrapperState extends State<CardsWrapper>
 
   @override
   Widget build(BuildContext context) {
+    final gesture = GestureDetector(
+      onTap: _activate,
+      onLongPress: widget.onLongPress == null && widget.onTouchLongPress == null
+          ? null
+          : _pointerLongPress,
+      onSecondaryTap: widget.onSecondaryTap,
+      child: widget.retainChildOnScale
+          ? _CardFace(
+              animation: _scaleAnimation,
+              decoration: _decoration(context),
+              child: widget.child,
+            )
+          : Builder(builder: _buildCard),
+    );
     final controls = Focus(
       focusNode: _node,
       onFocusChange: _onFocusChange,
@@ -290,17 +331,15 @@ class _CardsWrapperState extends State<CardsWrapper>
       child: MouseRegion(
         onEnter: (_) => _onHover(true),
         onExit: (_) => _onHover(false),
-        child: GestureDetector(
-          onTap: _activate,
-          onLongPress: widget.onLongPress,
-          child: widget.retainChildOnScale
-              ? _CardFace(
-                  animation: _scaleAnimation,
-                  decoration: _decoration(context),
-                  child: widget.child,
-                )
-              : Builder(builder: _buildCard),
-        ),
+        child: widget.onTouchLongPress == null
+            ? gesture
+            : Listener(
+                onPointerDown: _onPointerDown,
+                onPointerMove: (event) => _holdContact?.move(event),
+                onPointerUp: (event) => _holdContact?.end(event),
+                onPointerCancel: (event) => _holdContact?.end(event),
+                child: gesture,
+              ),
       ),
     );
     return CardFlightSource(
@@ -343,6 +382,16 @@ class _CardFace extends DecoratedBox {
   }
 }
 
+// Retain only the currently active finite pose. The holder survives changes
+// within the scale animation, but each new matrix is a fresh value.
+class _CardFacePose {
+  _CardFacePose(this.size, this.scale, this.matrix);
+
+  Size size;
+  double scale;
+  Matrix4 matrix;
+}
+
 class _RenderCardFace extends RenderDecoratedBox {
   _RenderCardFace({
     required super.decoration,
@@ -352,6 +401,7 @@ class _RenderCardFace extends RenderDecoratedBox {
 
   Animation<double>? _animation;
   double _scale = 1;
+  _CardFacePose? _pose;
 
   set animation(Animation<double>? value) {
     if (identical(_animation, value)) return;
@@ -374,6 +424,7 @@ class _RenderCardFace extends RenderDecoratedBox {
   @override
   void detach() {
     _animation?.removeListener(_tick);
+    _pose = null;
     super.detach();
   }
 
@@ -381,21 +432,44 @@ class _RenderCardFace extends RenderDecoratedBox {
     final next = _animation?.value ?? 1.0;
     if (next == _scale) return;
     _scale = next;
+    if (next == 1 || next == 0 || !next.isFinite) _pose = null;
     markNeedsPaint();
     markNeedsSemanticsUpdate();
   }
 
-  Matrix4? get _transform {
+  Matrix4? _transform({required bool reusable}) {
     if (_scale == 1) return null;
-    final center = size.center(Offset.zero);
-    return Matrix4.translationValues(center.dx, center.dy, 0)
-      ..scaleByDouble(_scale, _scale, 1, 1)
+    final extent = size;
+    final scale = _scale;
+    if (!extent.isFinite) _pose = null;
+    final cacheable = reusable && attached &&
+        extent.isFinite && scale.isFinite && scale != 0;
+    final pose = cacheable ? _pose : null;
+    if (pose != null && pose.size == extent && pose.scale == scale) {
+      return pose.matrix;
+    }
+    final center = extent.center(Offset.zero);
+    final matrix = Matrix4.translationValues(center.dx, center.dy, 0)
+      ..scaleByDouble(scale, scale, 1, 1)
       ..translateByDouble(-center.dx, -center.dy, 0, 1);
+    if (cacheable) {
+      if (pose == null) {
+        _pose = _CardFacePose(extent, scale, matrix);
+      } else {
+        pose
+          ..size = extent
+          ..scale = scale
+          ..matrix = matrix;
+      }
+    }
+    return matrix;
   }
 
   @override
   void paint(PaintingContext context, Offset offset) {
-    final matrix = _transform;
+    // PaintingContext builds a separate effective matrix for its layer.
+    // A custom context still receives a fresh matrix, as before.
+    final matrix = _transform(reusable: context.runtimeType == PaintingContext);
     if (matrix == null) {
       layer = null;
       super.paint(context, offset);
@@ -414,7 +488,8 @@ class _RenderCardFace extends RenderDecoratedBox {
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) {
-    final matrix = _transform;
+    // Matrix4.multiply changes the receiver, not its right operand.
+    final matrix = _transform(reusable: transform.runtimeType == Matrix4);
     if (matrix != null) transform.multiply(matrix);
   }
 
@@ -422,7 +497,9 @@ class _RenderCardFace extends RenderDecoratedBox {
   bool hitTest(BoxHitTestResult result, {required Offset position}) {
     if (_scale == 1) return super.hitTest(result, position: position);
     return result.addWithPaintTransform(
-      transform: _transform,
+      // The stock hit-test helper clones the forward transform before
+      // removing perspective and inverting it. Keep custom results isolated.
+      transform: _transform(reusable: result.runtimeType == BoxHitTestResult),
       position: position,
       hitTest: (result, local) => super.hitTest(result, position: local),
     );

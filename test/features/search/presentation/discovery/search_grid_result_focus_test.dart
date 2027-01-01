@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/features/search/presentation/widgets/search_result_section.dart';
@@ -23,17 +26,51 @@ final _third = _item('c', 'مدينة السحاب');
 final _fourth = _item('d', 'قصة البحر');
 final _append = _item('e', 'مغامرة ليلية');
 
+const _observeOnlyPinned = bool.fromEnvironment(
+  'AW_SEARCH_ENTRY_OBSERVE_ONLY_PINNED',
+  defaultValue: true,
+);
+
+// The section's entry reset reads results.first. Count that exact operation
+// in the actual widget rather than counting an artificial focus helper.
+class _CountingResults extends ListBase<MultimediaItem> {
+  _CountingResults(List<MultimediaItem> items)
+    : _items = List.unmodifiable(items);
+
+  final List<MultimediaItem> _items;
+  int firstReads = 0;
+
+  @override
+  MultimediaItem get first {
+    firstReads++;
+    return _items.first;
+  }
+
+  @override
+  int get length => _items.length;
+
+  @override
+  set length(int value) => throw UnsupportedError('Immutable fixture');
+
+  @override
+  MultimediaItem operator [](int index) => _items[index];
+
+  @override
+  void operator []=(int index, MultimediaItem value) =>
+      throw UnsupportedError('Immutable fixture');
+}
+
 class _OfflineGrid {
-  final items = ValueNotifier<List<MultimediaItem>>([
-    _first,
-    _second,
-    _third,
-    _fourth,
-  ]);
+  _OfflineGrid({List<MultimediaItem>? initialResults})
+    : items = ValueNotifier(initialResults ?? [_first, _second, _third, _fourth]);
+
+  final ValueNotifier<List<MultimediaItem>> items;
   final firstCard = FocusNode(debugLabel: 'synthetic Search first card');
+  late final entryNode = ValueNotifier<FocusNode?>(firstCard);
 
   void dispose() {
     items.dispose();
+    entryNode.dispose();
     firstCard.dispose();
   }
 }
@@ -44,6 +81,7 @@ Future<_OfflineGrid> _showGrid(
   Size size = const Size(390, 740),
   bool reduceMotion = false,
   FocusNode? queryControl,
+  List<MultimediaItem>? initialResults,
 }) async {
   final priorFallback = artworkFallbackEnabled.value;
   final priorPlatform = debugDefaultTargetPlatformOverride;
@@ -57,7 +95,7 @@ Future<_OfflineGrid> _showGrid(
     t.view.reset();
   });
 
-  final grid = _OfflineGrid();
+  final grid = _OfflineGrid(initialResults: initialResults);
   addTearDown(grid.dispose);
   await t.pumpWidget(
     ProviderScope(
@@ -77,15 +115,19 @@ Future<_OfflineGrid> _showGrid(
               slivers: [
                 if (queryControl != null)
                   SliverToBoxAdapter(child: TextField(focusNode: queryControl)),
-                ValueListenableBuilder<List<MultimediaItem>>(
-                  valueListenable: grid.items,
-                  builder: (context, results, _) => SearchResultSection(
-                    providerName: 'اختبار محلي',
-                    providerId: 'offline-grid',
-                    results: results,
-                    isLoadingMore: false,
-                    firstCardFocusNode: grid.firstCard,
-                  ),
+                ValueListenableBuilder<FocusNode?>(
+                  valueListenable: grid.entryNode,
+                  builder: (context, entryNode, _) =>
+                      ValueListenableBuilder<List<MultimediaItem>>(
+                        valueListenable: grid.items,
+                        builder: (context, results, _) => SearchResultSection(
+                          providerName: 'اختبار محلي',
+                          providerId: 'offline-grid',
+                          results: results,
+                          isLoadingMore: false,
+                          firstCardFocusNode: entryNode,
+                        ),
+                      ),
                 ),
               ],
             ),
@@ -115,7 +157,138 @@ Future<FocusNode> _focusSecond(WidgetTester t, _OfflineGrid grid) async {
   return focused;
 }
 
+Future<int> _unrelatedMoves(
+  WidgetTester t,
+  _CountingResults results,
+  MultimediaItem a,
+  MultimediaItem b,
+) async {
+  _cardNode(t, a).requestFocus();
+  await t.pumpAndSettle();
+  final before = results.firstReads;
+  for (var i = 0; i < 12; i++) {
+    final target = _cardNode(t, i.isEven ? b : a);
+    target.requestFocus();
+    await t.pumpAndSettle();
+    expect(target.hasPrimaryFocus, isTrue);
+  }
+  return results.firstReads - before;
+}
+
 void main() {
+  testWidgets('Search entry only checks unrelated focus changes while pinned', (
+    t,
+  ) async {
+    final initial = _CountingResults([_first, _second, _third, _fourth]);
+    final grid = await _showGrid(
+      t,
+      platform: TargetPlatform.linux,
+      size: const Size(1280, 820),
+      reduceMotion: true,
+      initialResults: initial,
+    );
+    final replacement = FocusNode(debugLabel: 'replacement Search entry');
+    final outside = FocusNode(debugLabel: 'outside Search route');
+    addTearDown(replacement.dispose);
+    addTearDown(outside.dispose);
+
+    final steady = await _unrelatedMoves(t, initial, _second, _third);
+    expect(steady, _observeOnlyPinned ? 0 : 12);
+
+    // Reorder while focused: the active title keeps the entry node, then the
+    // first real loss of focus hands the entry back to the new first result.
+    grid.firstCard.requestFocus();
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _first).hasPrimaryFocus, isTrue);
+    final moved = _CountingResults([_second, _first, _third, _fourth]);
+    grid.items.value = moved;
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _first), same(grid.firstCard));
+    expect(grid.firstCard.hasPrimaryFocus, isTrue);
+    _cardNode(t, _third).requestFocus();
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _second), same(grid.firstCard));
+    final afterBlur = await _unrelatedMoves(t, moved, _first, _third);
+    expect(afterBlur, _observeOnlyPinned ? 0 : 12);
+    grid.firstCard.requestFocus();
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _second).hasPrimaryFocus, isTrue);
+
+    // Pin again, then replace the host's entry node while it is pinned.
+    final movedAgain = _CountingResults([_third, _second, _first, _fourth]);
+    grid.items.value = movedAgain;
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _second), same(grid.firstCard));
+    grid.entryNode.value = replacement;
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _third), same(replacement));
+    final afterReplace = await _unrelatedMoves(t, movedAgain, _first, _second);
+    expect(afterReplace, _observeOnlyPinned ? 0 : 12);
+    replacement.requestFocus();
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _third).hasPrimaryFocus, isTrue);
+
+    // Disposal must remove even an actively pinned listener.
+    final finalOrder = _CountingResults([_first, _third, _second, _fourth]);
+    grid.items.value = finalOrder;
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _third), same(replacement));
+    await t.pumpWidget(
+      MaterialApp(home: Focus(focusNode: outside, child: const SizedBox())),
+    );
+    await t.pumpAndSettle();
+    final afterDispose = finalOrder.firstReads;
+    outside.requestFocus();
+    await t.pumpAndSettle();
+    expect(outside.hasPrimaryFocus, isTrue);
+    expect(finalOrder.firstReads, afterDispose);
+    expect(t.takeException(), isNull);
+    debugPrint(
+      'SEARCH_ENTRY_FIRST_READS steady=$steady after_blur=$afterBlur '
+      'after_replace=$afterReplace',
+    );
+  });
+
+  testWidgets('A pinned entry resets when an opaque route takes focus', (t) async {
+    final grid = await _showGrid(
+      t,
+      platform: TargetPlatform.linux,
+      size: const Size(1280, 820),
+      reduceMotion: true,
+    );
+    final routeFocus = FocusNode(debugLabel: 'covering route control');
+    addTearDown(routeFocus.dispose);
+    grid.firstCard.requestFocus();
+    await t.pumpAndSettle();
+    grid.items.value = [_second, _first, _third, _fourth];
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _first), same(grid.firstCard));
+    final navigator = Navigator.of(t.element(find.byType(SearchResultSection)));
+    unawaited(navigator.push<void>(
+      PageRouteBuilder<void>(
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+        pageBuilder: (_, _, _) => Focus(
+          focusNode: routeFocus,
+          autofocus: true,
+          child: const ColoredBox(color: Colors.black),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    routeFocus.requestFocus();
+    await t.pumpAndSettle();
+    expect(routeFocus.hasPrimaryFocus, isTrue);
+    expect(grid.firstCard.hasFocus, isFalse);
+    navigator.pop();
+    await t.pumpAndSettle();
+    grid.firstCard.requestFocus();
+    await t.pumpAndSettle();
+    expect(_cardNode(t, _second).hasPrimaryFocus, isTrue);
+    expect(_cardNode(t, _first).hasPrimaryFocus, isFalse);
+    expect(t.takeException(), isNull);
+  });
+
   for (final (layout, size) in [
     ('desktop grid', const Size(1280, 820)),
     ('upright rail', const Size(820, 1200)),

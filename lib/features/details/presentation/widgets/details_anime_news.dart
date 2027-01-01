@@ -21,24 +21,40 @@ import 'details_section_visibility.dart';
 /// The Algolia news index uses Anime Witcher's own catalog IDs, not MAL IDs,
 /// display titles, or another source's identifiers.
 class DetailsAnimeNews extends ConsumerWidget {
-  const DetailsAnimeNews({super.key, required this.item});
+  const DetailsAnimeNews({
+    super.key,
+    required this.item,
+    this.showEmptyState = false,
+  });
 
   final MultimediaItem item;
+  final bool showEmptyState;
+
+  Widget _unavailable(BuildContext context) => showEmptyState
+      ? _AnimeNewsNotice(
+          message: appText(
+            context,
+            english: 'This source has no news feed for this anime.',
+            arabic: 'هذا المصدر لا يوفر أخباراً لهذا الأنمي.',
+          ),
+        )
+      : const SizedBox.shrink();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!isAnimeWitcherAccountItem(item)) return const SizedBox.shrink();
+    if (!isAnimeWitcherAccountItem(item)) return _unavailable(context);
     final id = AnimeWitcherSyncIds.animeIdFromUrl(item.url);
-    if (id == null) return const SizedBox.shrink();
+    if (id == null) return _unavailable(context);
     final provider = ref.watch(
       itemSourceProvider(animeWitcherNativeProviderId),
     );
-    if (provider is! AnimeWitcherNativeProvider) return const SizedBox.shrink();
+    if (provider is! AnimeWitcherNativeProvider) return _unavailable(context);
     return DetailsAnimeNewsSection(
       key: ValueKey((provider, id)),
       animeId: id,
       animeTitle: catalogDisplayTitle(context, item),
       loadPage: (offset) => provider.getAnimeNewsPage(id, offset: offset),
+      showEmptyState: showEmptyState,
     );
   }
 }
@@ -49,11 +65,13 @@ class DetailsAnimeNewsSection extends StatefulWidget {
     required this.animeId,
     required this.animeTitle,
     required this.loadPage,
+    this.showEmptyState = false,
   });
 
   final String animeId;
   final String animeTitle;
   final Future<ProviderNewsPage> Function(int offset) loadPage;
+  final bool showEmptyState;
 
   @override
   State<DetailsAnimeNewsSection> createState() =>
@@ -76,6 +94,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
   ({int offset, bool failed})? _remaining;
   bool _openingList = false;
   bool _checkScheduled = false;
+  bool _previewFailed = false;
 
   @override
   void didChangeDependencies() {
@@ -97,6 +116,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
       _remaining = null;
       _preview = null;
       _visibleRail = null;
+      _previewFailed = false;
       if (needsListener) _position?.addListener(_scheduleVisibilityCheck);
     }
   }
@@ -155,6 +175,16 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
           setState(() => _remaining = (offset: offset, failed: true));
           return;
         }
+        if (widget.showEmptyState) {
+          setState(() {
+            if (_preview == null) {
+              _previewFailed = true;
+            } else {
+              _remaining = (offset: offset, failed: true);
+            }
+          });
+          return;
+        }
         page = ProviderNewsPage(
           items: const [],
           nextOffset: offset,
@@ -193,7 +223,7 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
       if (broken || reads >= _lookupBudget) {
         // A stuck cursor retries the exact failing page. A valid but long
         // chain resumes at the first unread page, on explicit request only.
-        if (articles.isNotEmpty) {
+        if (articles.isNotEmpty || widget.showEmptyState) {
           setState(() => _remaining = (offset: cursor, failed: broken));
         }
         return;
@@ -207,6 +237,11 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     if (remaining == null) return;
     setState(() => _remaining = null);
     unawaited(_loadPreview(offset: remaining.offset));
+  }
+
+  void _retryPreview() {
+    setState(() => _previewFailed = false);
+    unawaited(_loadPreview());
   }
 
   void _openArticle(NewsItem item) {
@@ -248,11 +283,57 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
     final preview = _preview;
     if (preview == null) {
       _scheduleVisibilityCheck();
+      if (widget.showEmptyState) {
+        return _AnimeNewsNotice(
+          message: _previewFailed
+              ? appText(
+                  context,
+                  english: 'News could not be loaded.',
+                  arabic: 'تعذّر تحميل الأخبار.',
+                )
+              : appText(
+                  context,
+                  english: 'Loading news…',
+                  arabic: 'جارٍ تحميل الأخبار…',
+                ),
+          onRetry: _previewFailed ? _retryPreview : null,
+        );
+      }
       // A non-zero anchor is needed for viewport intersection before the API
       // has told us whether there is even a section to show.
       return const SizedBox(width: double.infinity, height: 1);
     }
-    if (preview.items.isEmpty) return const SizedBox.shrink();
+    if (preview.items.isEmpty) {
+      final remaining = _remaining;
+      return widget.showEmptyState
+          ? _AnimeNewsNotice(
+              message: switch (remaining) {
+                (failed: true, offset: _) => appText(
+                  context,
+                  english: 'News could not be loaded.',
+                  arabic: 'تعذّر تحميل الأخبار.',
+                ),
+                (failed: false, offset: _) => appText(
+                  context,
+                  english: 'No news found in the pages checked.',
+                  arabic: 'لم تظهر أخبار في الصفحات التي تم فحصها.',
+                ),
+                null when preview.hasMore => appText(
+                      context,
+                      english: 'Loading news…',
+                      arabic: 'جارٍ تحميل الأخبار…',
+                    ),
+                _ => appText(
+                      context,
+                      english: 'No news for this anime yet.',
+                      arabic: 'لا توجد أخبار لهذا الأنمي بعد.',
+                    ),
+              },
+              onRetry: remaining == null ? null : _resumeLookup,
+              searchMore: remaining?.failed == false,
+            )
+          : const SizedBox.shrink();
+    }
     final hasOverflow = preview.items.length > _previewLimit;
     // Heading metadata can replace the parent widget without changing any
     // rail input. The View All callback still reads the latest route title.
@@ -298,6 +379,62 @@ class _DetailsAnimeNewsSectionState extends State<DetailsAnimeNewsSection> {
                       ),
                 textAlign: TextAlign.center,
               ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _AnimeNewsNotice extends StatelessWidget {
+  const _AnimeNewsNotice({
+    required this.message,
+    this.onRetry,
+    this.searchMore = false,
+  });
+
+  final String message;
+  final VoidCallback? onRetry;
+  final bool searchMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Semantics(
+          header: true,
+          child: Text(
+            appText(context, english: 'Anime News', arabic: 'أخبار الأنمي'),
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          message,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        if (onRetry case final retry?)
+          TextButton.icon(
+            onPressed: retry,
+            icon: Icon(searchMore ? Icons.feed_outlined : Icons.refresh),
+            label: Text(
+              searchMore
+                  ? appText(
+                      context,
+                      english: 'Load more news',
+                      arabic: 'متابعة تحميل الأخبار',
+                    )
+                  : appText(
+                      context,
+                      english: 'Retry news',
+                      arabic: 'إعادة تحميل الأخبار',
+                    ),
             ),
           ),
       ],

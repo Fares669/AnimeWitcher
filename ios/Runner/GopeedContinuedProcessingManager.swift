@@ -169,7 +169,10 @@ final class GopeedContinuedProcessingManager: NSObject {
             return
         }
 
-        if let event = GopeedTaskEvent.decode(payload), event.type == .start {
+        // Reuse the immutable decoded event when the worker drains the queue.
+        // Start ownership still has to be established synchronously.
+        let event = GopeedTaskEvent.decode(payload)
+        if let event, event.type == .start {
             let cardKey = event.groupID ?? event.taskID
             setTaskOwnership(taskID: cardKey, handled: true)
             if event.groupID != nil {
@@ -180,16 +183,16 @@ final class GopeedContinuedProcessingManager: NSObject {
         // IMPORTANT: asynchronous, so Gopeed's event thread is never blocked
         // by BGCPT bookkeeping.
         workerQueue.async { [weak self] in
-            self?.handleTaskEventPayloadOnWorker(payload)
+            self?.handleTaskEventPayloadOnWorker(event)
         }
     }
 
-    private func handleTaskEventPayloadOnWorker(_ payload: String) {
+    private func handleTaskEventPayloadOnWorker(_ event: GopeedTaskEvent?) {
         guard currentEnabledSnapshot() else {
             return
         }
 
-        guard let event = GopeedTaskEvent.decode(payload) else {
+        guard let event else {
             print("ContinuedProcessing: invalid event")
             return
         }
@@ -262,9 +265,7 @@ final class GopeedContinuedProcessingManager: NSObject {
             cancelGroupCloseTimer(groupID: groupID)
             progressRecoveryTokens.removeValue(forKey: groupID)
             memberToGroup[memberID] = groupID
-            var active = groupActiveMembers[groupID] ?? []
-            active.insert(memberID)
-            groupActiveMembers[groupID] = active
+            groupActiveMembers[groupID, default: []].insert(memberID)
             groupFailedMembers[groupID]?.remove(memberID)
             setMemberOwnership(memberID: memberID, handled: true)
             setTaskOwnership(taskID: groupID, handled: true)
@@ -282,9 +283,7 @@ final class GopeedContinuedProcessingManager: NSObject {
             }
             cancelGroupCloseTimer(groupID: groupID)
             memberToGroup[memberID] = groupID
-            var active = groupActiveMembers[groupID] ?? []
-            active.insert(memberID)
-            groupActiveMembers[groupID] = active
+            groupActiveMembers[groupID, default: []].insert(memberID)
             setMemberOwnership(memberID: memberID, handled: true)
             taskNames[groupID] = title
 
@@ -296,18 +295,14 @@ final class GopeedContinuedProcessingManager: NSObject {
 
         case .done:
             groupActiveMembers[groupID]?.remove(memberID)
-            var completed = groupCompletedMembers[groupID] ?? []
-            completed.insert(memberID)
-            groupCompletedMembers[groupID] = completed
+            groupCompletedMembers[groupID, default: []].insert(memberID)
             groupFailedMembers[groupID]?.remove(memberID)
             setMemberOwnership(memberID: memberID, handled: false)
             evaluateGroupCompletion(groupID: groupID, lastEvent: .done)
 
         case .error:
             groupActiveMembers[groupID]?.remove(memberID)
-            var failed = groupFailedMembers[groupID] ?? []
-            failed.insert(memberID)
-            groupFailedMembers[groupID] = failed
+            groupFailedMembers[groupID, default: []].insert(memberID)
             setMemberOwnership(memberID: memberID, handled: false)
             evaluateGroupCompletion(groupID: groupID, lastEvent: .error)
 

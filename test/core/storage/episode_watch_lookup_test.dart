@@ -66,6 +66,16 @@ class _CountedEpisode extends Episode {
   }
 }
 
+class _MutableUrlEpisode extends Episode {
+  _MutableUrlEpisode(this.currentUrl)
+    : super(name: 'Mutable', url: '', season: 9, episode: 99);
+
+  String currentUrl;
+
+  @override
+  String get url => currentUrl;
+}
+
 String _digest(String identity) =>
     sha256.convert(utf8.encode(identity)).toString();
 
@@ -158,4 +168,105 @@ void main() {
       );
     },
   );
+
+  test('weak v2 digests reduce repeated immutable episode lookups', () async {
+    const count = 150;
+    final episodes = [
+      for (var i = 1; i <= count; i++)
+        Episode(name: 'Episode $i', url: 'ep://$i', season: 1, episode: i),
+    ];
+    final store = _Storage();
+    final account = _Account(store)..owner = 'A';
+    final canonicalTitle = Uri.parse(title).replace(query: '', fragment: '');
+    final v1 = _digest('$canonicalTitle|1:1:none');
+    store.settings['episode_watch_states_v2'] = jsonEncode({
+      for (final item in episodes)
+        _digest('episode_watch_v2|url:${item.url}:none'): {
+          'watched': item.episode.isEven,
+          'owner_uid': 'A',
+        },
+      v1: {'watched': true, 'owner_uid': 'B'},
+    });
+    var hashes = 0;
+    final repo = EpisodeWatchRepository.test(
+      store, HistoryRepository(store, account), account, () {},
+      v2Digest: (identity) {
+        hashes++;
+        return _digest(identity);
+      },
+    );
+    for (var repeat = 0; repeat < 10; repeat++) {
+      for (final item in episodes) {
+        expect(repo.getExplicitState(title, item), item.episode.isEven);
+      }
+    }
+    expect(hashes, count);
+    debugPrint('CYCLE11_EPISODE_DIGEST lookups=1500 hashes=$hashes');
+
+    final first = episodes.first;
+    expect(repo.getExplicitState(title, first), isFalse);
+    account.owner = 'B';
+    expect(repo.getExplicitState('$title?view=search#page', first), isTrue,
+      reason: 'Invisible v2 row still falls back to canonical v1 for B');
+    await repo.setWatched(title, first, false);
+    expect(repo.isWatched(title, first), isFalse);
+    expect(jsonDecode(store.settings['episode_watch_states_v2'] as String)[
+      _digest('episode_watch_v2|url:ep://1:none')],
+      {'watched': false, 'owner_uid': 'B'});
+    account.owner = 'A';
+    expect(repo.getExplicitState(title, first), isNull);
+    account.owner = null;
+    expect(repo.getExplicitState(title, first), isFalse,
+      reason: 'Existing guest visibility semantics are unchanged');
+    account.owner = 'B';
+    expect(repo.getExplicitState(title, first), isFalse);
+    expect(hashes, count);
+
+    final equal = first.copyWith(name: 'Renamed', season: 2, episode: 99);
+    expect(repo.getExplicitState(title, equal), isFalse);
+    expect(repo.getExplicitState(title, equal), isFalse);
+    expect(hashes, count + 1);
+    final different = equal.copyWith(url: 'ep://new');
+    expect(repo.getExplicitState(title, different), isNull);
+    expect(repo.getExplicitState(title, different), isNull);
+    expect(hashes, count + 2);
+  });
+
+  test('number identities and mutable subclass getters remain exact', () async {
+    final store = _Storage();
+    final account = _Account(store)..owner = 'A';
+    var hashes = 0;
+    final repo = EpisodeWatchRepository.test(
+      store, HistoryRepository(store, account), account, () {},
+      v2Digest: (identity) {
+        hashes++;
+        return _digest(identity);
+      },
+    );
+    final special = Episode(
+      name: 'Special', url: ' ', season: 2, episode: 0, dubStatus: DubStatus.subbed,
+    );
+    await repo.setWatched(title, special, true);
+    for (var i = 0; i < 5; i++) {
+      expect(repo.getExplicitState(title, special), isTrue);
+    }
+    expect(hashes, 1);
+    expect(jsonDecode(store.settings['episode_watch_states_v2'] as String)[
+      _digest('episode_watch_v2|number:2:0:Special:subbed')],
+      {'watched': true, 'owner_uid': 'A'});
+    expect(repo.getExplicitState(title, special.copyWith(name: 'Different')), isNull);
+    expect(hashes, 2);
+
+    final mutable = _MutableUrlEpisode('ep://mutable-a');
+    await repo.setWatched(title, mutable, true);
+    expect(repo.getExplicitState(title, mutable), isTrue);
+    mutable.currentUrl = 'ep://mutable-b';
+    expect(repo.getExplicitState(title, mutable), isNull);
+    await repo.setWatched(title, mutable, false);
+    expect(repo.getExplicitState(title, mutable), isFalse);
+    mutable.currentUrl = 'ep://mutable-a';
+    expect(repo.getExplicitState(title, mutable), isTrue);
+    expect(repo.getExplicitState(title, mutable), isTrue);
+    expect(hashes, 9, reason: 'All seven mutable getter calls hash anew');
+  });
 }

@@ -3,12 +3,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_hooks/flutter_hooks.dart';
 
 import 'poster_plate.dart';
 
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 
 import '../../core/domain/entity/multimedia_item.dart';
+import '../../core/router/app_router.dart';
+import '../../features/details/presentation/widgets/anime_quick_preview.dart';
+import 'native_details_warmup.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/artwork_quality.dart';
 import '../../core/utils/catalog_rating.dart';
@@ -24,6 +28,7 @@ import 'card_flight.dart';
 import 'cards_wrapper.dart';
 import 'fallback_poster_image.dart';
 import 'thumbnail_error_placeholder.dart';
+import 'touch_long_press_feedback.dart';
 
 /// Shared poster + caption metrics so rails and grids reserve the same space.
 /// Hero tag for a card keyed by the item's url:
@@ -316,6 +321,10 @@ class MultimediaCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
 
+  /// Changes selection, returning false if the action is no longer allowed.
+  /// Only a genuine accepted touchscreen action earns a physical impact.
+  final bool Function()? onSelectionLongPress;
+
   /// Non-null while selecting titles. Taps then toggle selection rather than
   /// opening details, and semantics report selected and unselected states.
   final bool? selection;
@@ -347,6 +356,9 @@ class MultimediaCard extends StatelessWidget {
   final int? year;
 
   final Object? _flightIdentity;
+  // The ready catalogue item retains native identity/synopsis/banner metadata
+  // for a quick preview; constructing the card never requests its artwork.
+  final MultimediaItem? _previewItem;
   final CardFlightSourceRegistry? flightSourceRegistry;
   final CatalogCardAiring? _airingTiming;
   final DateTime Function() _airingClock;
@@ -378,6 +390,7 @@ class MultimediaCard extends StatelessWidget {
     required this.title,
     required this.onTap,
     this.onLongPress,
+    this.onSelectionLongPress,
     this.selection,
     required this.heroTag,
     this.isPortrait = true,
@@ -394,11 +407,13 @@ class MultimediaCard extends StatelessWidget {
     this.manga = false,
     this.highlightWatching = false,
     this.isCurrentWork = false,
+    MultimediaItem? previewItem,
   }) : enableKeyboardSelection = false,
        _englishTitle = null,
        _publishedAt = null,
        _isProviderCard = false,
        _flightIdentity = null,
+       _previewItem = previewItem,
        flightSourceRegistry = null,
        _airingTiming = null,
        _airingClock = DateTime.now;
@@ -409,6 +424,7 @@ class MultimediaCard extends StatelessWidget {
     required this.heroTag,
     required this.onTap,
     this.onLongPress,
+    this.onSelectionLongPress,
     this.selection,
     this.enableKeyboardSelection = false,
     this.focusNode,
@@ -421,7 +437,8 @@ class MultimediaCard extends StatelessWidget {
     this.highlightWatching = false,
     this.isCurrentWork = false,
     this.flightSourceRegistry,
-  }) : _flightIdentity = flightSourceRegistry == null
+  }) : _previewItem = item,
+       _flightIdentity = flightSourceRegistry == null
            ? (item.provider, item.url)
            : multimediaCardFlightIdentity(item),
        imageUrl = AppImageFallbacks.poster(item.posterUrl),
@@ -498,7 +515,18 @@ class MultimediaCard extends StatelessWidget {
         ? null
         : '$year';
 
-    final normalizedImageUrl = imageUrl?.trim();
+    final art = (
+      width: cardWidth,
+      url: imageUrl?.trim() ?? '',
+      malId: malId,
+      lookup: lookupTitle.isNotEmpty ? lookupTitle : title,
+      manga: manga,
+      seed: title,
+      label: displayTitle,
+      shimmer: showImageLoadingShimmer,
+      lowRam: artworkUsesLowRamAndroid,
+      desktop: ResponsiveBreakpoints.isDesktopPlatform(),
+    );
     final imageWidget = Hero(
       tag: heroTag,
       child: ClipRRect(
@@ -507,14 +535,23 @@ class MultimediaCard extends StatelessWidget {
         // catalog artwork at all: it falls back to the same placeholder this
         // used to pick directly, and it is the piece that knows how to look
         // a missing poster up and repaint when that switch is flipped.
-        child: ArtworkDecode(
-          paintedWidth: cardWidth,
-          sizeHighQualityToDisplay: true,
-          builder: (BuildContext context, int? decodeWidth) => _buildPoster(
-            context,
-            normalizedImageUrl ?? '',
-            displayTitle: displayTitle,
-            decodeWidth: decodeWidth,
+        child: HookBuilder(
+          builder: (_) => useMemoized(
+            () => ArtworkDecode(
+              paintedWidth: art.width,
+              sizeHighQualityToDisplay: true,
+              builder: (_, decodeWidth) => _buildPoster(
+                art.url,
+                displayTitle: art.label,
+                decodeWidth: decodeWidth,
+                malId: art.malId,
+                lookup: art.lookup,
+                manga: art.manga,
+                seed: art.seed,
+                shimmer: art.shimmer,
+              ),
+            ),
+            [art],
           ),
         ),
       ),
@@ -586,17 +623,51 @@ class MultimediaCard extends StatelessWidget {
         captionIsAiring: captionIsAiring,
       ),
     );
+    final item = _previewItem;
+    Widget warm(Widget child) => item == null
+        ? child
+        : NativeDetailsWarmup(item: item, child: child);
+
     if (isCurrentWork) {
-      return Semantics(
+      return warm(Semantics(
         selected: true,
         label: semanticLabel,
         child: ExcludeSemantics(child: RepaintBoundary(child: card)),
-      );
+      ));
+    }
+
+    // Existing selection/long-press menus own their gestures. Only an
+    // ordinary native title card gets the catalogue's default quick preview.
+    final preview = item != null &&
+            selection == null &&
+            onLongPress == null &&
+            onSelectionLongPress == null &&
+            canOpenAnimeQuickPreview(item)
+        ? item
+        : null;
+    final defaultPreview = preview != null;
+    final select = onSelectionLongPress;
+    final VoidCallback? effectiveLongPress = preview == null
+        ? select ?? onLongPress
+        : () => unawaited(_openQuickPreview(context, preview));
+    final VoidCallback? touchLongPress;
+    if (select != null) {
+      touchLongPress = () {
+        if (select() && context.mounted) {
+          TouchLongPressFeedback.confirm(context);
+        }
+      };
+    } else {
+      touchLongPress = preview == null
+          ? null
+          : () => unawaited(
+              _openQuickPreview(context, preview, touchLongPress: true),
+            );
     }
 
     // A card can move while open. Detach the captured box if another title
     // recycles its slot, but retain focus when only the index changes.
-    return Semantics(
+    return warm(Semantics(
       key: ValueKey(('poster', _flightIdentity ?? heroTag)),
       button: true,
       label: semanticLabel,
@@ -611,14 +682,16 @@ class MultimediaCard extends StatelessWidget {
       onTap: selection == null
           ? () => CardFlight.run(context, onTap, identity: heroTag)
           : onTap,
-      onLongPress: onLongPress,
+      onLongPress: effectiveLongPress,
       child: ExcludeSemantics(
         child: RepaintBoundary(
           child: CardsWrapper(
             onTap: onTap,
-            onLongPress: onLongPress,
-            onKeyboardContextAction: enableKeyboardSelection
-                ? onLongPress
+            onLongPress: effectiveLongPress,
+            onTouchLongPress: touchLongPress,
+            onSecondaryTap: defaultPreview ? effectiveLongPress : null,
+            onKeyboardContextAction: defaultPreview || enableKeyboardSelection
+                ? effectiveLongPress
                 : null,
             openWithCardFlight: selection == null,
             focusNode: focusNode,
@@ -632,41 +705,88 @@ class MultimediaCard extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 
-  Widget _buildPoster(
+  Future<void> _openQuickPreview(
     BuildContext context,
+    MultimediaItem item, {
+    bool touchLongPress = false,
+  }) async {
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final open = await CardFlight.run(
+      context,
+      () => showAnimeQuickPreview(
+        context,
+        item,
+        touchLongPress: touchLongPress,
+      ),
+      identity: heroTag,
+    );
+    if (!open || !navigator.mounted) return;
+
+    if (context.mounted) {
+      final widget = context.widget;
+      final card = widget is MultimediaCard
+          ? widget
+          : context.findAncestorWidgetOfExactType<MultimediaCard>();
+      final current = card?._previewItem;
+      if (card != null &&
+          current != null &&
+          multimediaCardFlightIdentity(current) ==
+              multimediaCardFlightIdentity(item) &&
+          card.selection == null) {
+        // Use the exact existing card action (and the normal opening flight)
+        // once the preview has left the navigation stack.
+        CardFlight.run(context, card.onTap, identity: card.heroTag);
+        return;
+      }
+    }
+    // A list update can recycle/remove the source while its modal is open.
+    // The selected action still belongs to the originally previewed work,
+    // never to whichever tile may have reused that index.
+    await item.openCatalogDetails(navigator.context);
+  }
+
+  static Widget _buildPoster(
     String imageUrl, {
     required String displayTitle,
     required int? decodeWidth,
+    required int? malId,
+    required String lookup,
+    required bool manga,
+    required String seed,
+    required bool shimmer,
   }) {
+    final queued = !kIsWeb &&
+        (artworkUsesLowRamAndroid ||
+            (ResponsiveBreakpoints.isDesktopPlatform() &&
+                !highQualityArtwork.value &&
+                decodeWidth != null));
     return FallbackPosterImage(
       imageUrl: imageUrl,
       malId: malId,
-      title: lookupTitle.isNotEmpty ? lookupTitle : title,
+      title: lookup,
       manga: manga,
       fit: BoxFit.cover,
       width: double.infinity,
       height: double.infinity,
       memCacheWidth: decodeWidth,
-      queueStaticPosterDecode:
-          !kIsWeb &&
-          (artworkUsesLowRamAndroid ||
-              (ResponsiveBreakpoints.isDesktopPlatform() &&
-                  !highQualityArtwork.value &&
-                  decodeWidth != null)),
+      queueStaticPosterDecode: queued,
+      // Bounded non-queued art can decode from a cached native file without
+      // copying its encoded bytes into Dart. Platform guards stay in the loader.
+      quietNativeDisk: decodeWidth != null && !queued,
       filterQuality: FilterQuality.medium,
       // Harbor's plate: the card's own colour, from its title, until the
       // picture is in.
-      placeholder: (context) => showImageLoadingShimmer
-          ? PosterPlate(seed: title)
+      placeholder: (context) => shimmer
+          ? PosterPlate(seed: seed)
           : _buildImageLoadingCard(context),
       errorWidget: (context) => ThumbnailErrorPlaceholder(label: displayTitle),
     );
   }
 
-  Widget _buildImageLoadingCard(BuildContext context) {
+  static Widget _buildImageLoadingCard(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -1111,8 +1231,51 @@ class _AiringCardClock extends StatefulWidget {
   State<_AiringCardClock> createState() => _AiringCardClockState();
 }
 
-class _AiringCardClockState extends State<_AiringCardClock>
-    with WidgetsBindingObserver {
+/// One binding observer serves the currently visible airing-card clocks.
+/// Retained covered routes keep their widget state, but not an entry in this
+/// observer. Register/unregister once for the first/last visible clock,
+/// rather than removing N individual observers from Flutter's observer list.
+class _AiringCardLifecycle with WidgetsBindingObserver {
+  static final instance = _AiringCardLifecycle();
+  final _cards = <_AiringCardClockState>{};
+  WidgetsBinding? _binding;
+
+  void add(_AiringCardClockState card) {
+    if (!_cards.add(card) || _cards.length != 1) return;
+    final binding = WidgetsBinding.instance;
+    _binding = binding;
+    binding.addObserver(this);
+  }
+
+  void remove(_AiringCardClockState card) {
+    if (!_cards.remove(card) || _cards.isNotEmpty) return;
+    _binding?.removeObserver(this);
+    _binding = null;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A card may leave or join the visible subtree during a notification.
+    // Newly added cards sample the binding's current state on attachment.
+    for (final card in List<_AiringCardClockState>.of(_cards)) {
+      if (!_cards.contains(card)) continue;
+      try {
+        card._onAppLifecycleState(state);
+      } catch (error, stack) {
+        // Preserve Flutter's per-observer error isolation: one clock must
+        // not prevent another visible card from receiving this notification.
+        FlutterError.reportError(FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'airing card clock',
+          context: ErrorDescription('while dispatching app lifecycle state'),
+        ));
+      }
+    }
+  }
+}
+
+class _AiringCardClockState extends State<_AiringCardClock> {
   Timer? _timer;
   bool _routeVisible = false;
   late bool _appVisible;
@@ -1127,13 +1290,22 @@ class _AiringCardClockState extends State<_AiringCardClock>
     super.initState();
     final binding = WidgetsBinding.instance;
     _appVisible = _isVisible(binding.lifecycleState);
-    binding.addObserver(this);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _routeVisible = TickerMode.valuesOf(context).enabled;
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_routeVisible != visible) {
+      _routeVisible = visible;
+      if (visible) {
+        // The app may have changed state while this route was covered.
+        _appVisible = _isVisible(WidgetsBinding.instance.lifecycleState);
+        _AiringCardLifecycle.instance.add(this);
+      } else {
+        _AiringCardLifecycle.instance.remove(this);
+      }
+    }
     _schedule();
   }
 
@@ -1145,8 +1317,8 @@ class _AiringCardClockState extends State<_AiringCardClock>
     }
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  void _onAppLifecycleState(AppLifecycleState state) {
+    if (!mounted || !_routeVisible) return;
     final visible = _isVisible(state);
     if (visible == _appVisible) return;
     _appVisible = visible;
@@ -1169,7 +1341,7 @@ class _AiringCardClockState extends State<_AiringCardClock>
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
+    _AiringCardLifecycle.instance.remove(this);
     _timer?.cancel();
     super.dispose();
   }

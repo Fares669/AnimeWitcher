@@ -41,6 +41,13 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
        _queueFreshFirstFrame = false,
        super(cacheManager: cache ?? posterCacheManager);
 
+  /// Direct native file decoding in the existing public poster namespace,
+  /// without queuing or suppressing the original cache stream's progress.
+  QueuedPosterImageProvider.posterDiskWithProgress(super.url)
+    : reportProgress = true,
+      _queueFreshFirstFrame = false,
+      super(cacheManager: posterCacheManager);
+
   /// The same native disk loader for artwork already using the package's
   /// default cache. No poster queue, storage namespace, or resize policy.
   const QueuedPosterImageProvider.defaultCacheDisk(
@@ -113,9 +120,11 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
   ) {
     final chunks = reportProgress ? StreamController<ImageChunkEvent>() : null;
     var disposed = false;
+    var hasFrame = false;
 
     Stream<Codec> codecs() async* {
       var seenFile = false;
+      String? staticCachedPath;
       try {
         await for (final response in manager.getFileStream(
           url,
@@ -134,24 +143,49 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
               ),
             );
           } else if (response is FileInfo) {
+            // The cache manager yields an online FileInfo for HTTP 304
+            // without writing new bytes. Keep an already decoded static
+            // frame instead of reopening and decoding the identical file.
+            // A pending/failed frame, changed path or animated source still
+            // takes the normal refresh route.
+            if (hasFrame &&
+                response.source == FileSource.Online &&
+                response.statusCode == 304 &&
+                staticCachedPath == response.file.path) {
+              continue;
+            }
+            staticCachedPath = null;
             // Capture eligibility for this file, not a later refresh event.
             final mayQueue =
                 _queueFreshFirstFrame &&
                 _canQueueFile(response, seenFile: seenFile);
+            final initialCache =
+                !seenFile && response.source == FileSource.Cache;
             seenFile = true;
             final buffer = await _openPosterBuffer(response.file);
             if (disposed) {
               buffer.dispose();
               continue;
             }
-            final codec = decode(buffer);
-            yield await (mayQueue ? _queued(codec) : codec);
+            final pendingCodec = decode(buffer);
+            final codec =
+                await (mayQueue ? _queued(pendingCodec) : pendingCodec);
+            if (initialCache && codec.frameCount == 1) {
+              staticCachedPath = response.file.path;
+            }
+            yield codec;
           }
         }
       } on Object catch (error, stack) {
+        // A stale cache refresh can outlive its displaying stream. An error
+        // from that abandoned resolution must not evict a new image (or a
+        // pending decode) that has since taken the same Flutter cache key.
+        if (disposed) return;
         // Match the package loader: a failed key can be registered after the
         // stream starts, so evict after the current resolution microtask.
-        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+        scheduleMicrotask(() {
+          if (!disposed) PaintingBinding.instance.imageCache.evict(key);
+        });
         yield* Stream<Codec>.error(error, stack);
       } finally {
         if (chunks != null) await chunks.close();
@@ -160,6 +194,7 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 
     return _LocalPosterCompleter(
       onDispose: () => disposed = true,
+      onFirstFrame: () => hasFrame = true,
       codec: codecs(),
       scale: key.scale,
       debugLabel: key.url,
@@ -225,14 +260,23 @@ class QueuedPosterImageProvider extends CachedNetworkImageProvider {
 class _LocalPosterCompleter extends MultiImageStreamCompleter {
   _LocalPosterCompleter({
     required this.onDispose,
+    required VoidCallback onFirstFrame,
     required super.codec,
     required super.scale,
     super.debugLabel,
     super.chunkEvents,
     super.informationCollector,
-  });
+  }) : _onFirstFrame = onFirstFrame;
 
   final VoidCallback onDispose;
+  VoidCallback? _onFirstFrame;
+
+  @override
+  void setImage(ImageInfo image) {
+    _onFirstFrame?.call();
+    _onFirstFrame = null;
+    super.setImage(image);
+  }
 
   @override
   void onDisposed() {

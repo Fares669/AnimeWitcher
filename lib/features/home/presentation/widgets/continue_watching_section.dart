@@ -113,15 +113,16 @@ class _ContinueWatchingSectionState
   Future<void> _resumeFromSlot(
     BuildContext card,
     HistoryItem history,
-    _ResumeKey key,
-  ) async {
+    _ResumeKey key, {
+    bool fromPreview = false,
+  }) async {
     if (_pendingResume?.call() == true ||
-        !TickerMode.getValuesNotifier(context).value.enabled) {
+        !TickerMode.getValuesNotifier(fromPreview ? card : context).value.enabled) {
       return;
     }
     final delegate = GoRouter.maybeOf(context)?.routerDelegate;
     final location = delegate?.currentConfiguration;
-    final route = ModalRoute.of(context);
+    final route = ModalRoute.of(fromPreview ? card : context);
     final account = ref.read(accountDataRevisionProvider.notifier);
     var revision = account.catalogRevision;
     var retired = false;
@@ -163,7 +164,7 @@ class _ContinueWatchingSectionState
           .playFromContinueWatching(
             card,
             history,
-            ownerContext: context,
+            ownerContext: fromPreview ? card : context,
             canContinue: owner,
           );
     } catch (_) {
@@ -377,6 +378,11 @@ class _ContinueWatchingSectionState
                                       true
                               ? (card, history) =>
                                     _resumeFromSlot(card, history, slot)
+                              : null,
+                          onPreviewResume: widget.usesLiveHistory && slot is _ResumeKey
+                              ? (preview, history) => _resumeFromSlot(
+                                    preview, history, slot, fromPreview: true,
+                                  )
                               : null,
                           flightSourceRegistry: sources,
                           flightSourceIdentity: slot is _ResumeKey

@@ -12,12 +12,23 @@ class _TailCallbackBinding extends AutomatedTestWidgetsFlutterBinding {
   bool tracking = false;
   int replayCallbacks = 0;
   int liveCallbacks = 0;
+  int pendingTailCallbacks = 0;
+  int executedTailCallbacks = 0;
 
   @override
   void addPostFrameCallback(
     FrameCallback callback, {
     String debugLabel = 'callback',
   }) {
+    if (debugLabel == 'mangaTrailingProximity') {
+      pendingTailCallbacks++;
+      final original = callback;
+      callback = (time) {
+        pendingTailCallbacks--;
+        executedTailCallbacks++;
+        original(time);
+      };
+    }
     if (tracking) {
       final trace = StackTrace.current.toString();
       if (trace.contains('checkTrailingProximitySoon')) {
@@ -73,15 +84,25 @@ void main() {
       );
       Iterable<MangaPageImage> imageWidgets() =>
           tester.widgetList(find.byType(MangaPageImage, skipOffstage: false));
+      const stock = bool.fromEnvironment('STOCK_READER06');
       Future<int> countReset(int preload, List<MangaPage> content) async {
         final before = binding.replayCallbacks;
+        final alreadyQueued = binding.pendingTailCallbacks > 0;
+        final executed = binding.executedTailCallbacks;
         binding.tracking = true;
         try {
           await tester.pumpWidget(reader(preload, content));
         } finally {
           binding.tracking = false;
         }
-        return binding.replayCallbacks - before;
+        final scheduled = binding.replayCallbacks - before;
+        if (!stock) {
+          // A replay still needs exactly one final tail check. If a live
+          // settlement has already queued it, replay must not add another.
+          expect(scheduled, alreadyQueued ? 0 : 1);
+          expect(binding.executedTailCallbacks - executed, 1);
+        }
+        return scheduled;
       }
 
       await tester.pumpWidget(reader(12, original));
@@ -98,12 +119,13 @@ void main() {
       );
       final narrowed = await countReset(1, original);
       final appended = await countReset(1, expanded);
-      const stock = bool.fromEnvironment('STOCK_READER06');
       print(
         'READER06_REPLAY seeded=${seeded.length} narrowed=$narrowed appended=$appended',
       );
-      expect(narrowed, stock ? seeded.length : 1);
-      expect(appended, stock ? seeded.length : 1);
+      if (stock) {
+        expect(narrowed, seeded.length);
+        expect(appended, seeded.length);
+      }
       expect(controller.offset, 0);
       expect(advances, 0);
 

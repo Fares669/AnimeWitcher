@@ -78,6 +78,27 @@ class VideoController(
 	private var keepScreenOn = false
 	private var hasVideo = false
 
+	// At most one pending sample per observer. On loading=false cancel
+	// the old buffer deadline before another loading interval can start.
+	private val bufferWatchTick: Runnable = Runnable {
+		buffering = false
+		if (state > 0U && networking && exoPlayer.isLoading && !exoPlayer.isCurrentMediaItemLive) {
+			startBuffering()
+			if (state > 1U) {
+				watchBuffer()
+			}
+		}
+	}
+
+	private val positionWatchTick: Runnable = Runnable {
+		watching = false
+		if (state > 2U) {
+			startWatcher()
+		}
+		// Keep the prior final position sample on pause.
+		watchPosition()
+	}
+
 	init {
 		surfaceProducer.setCallback(this)
 		eventChannel.setStreamHandler(this)
@@ -244,6 +265,10 @@ class VideoController(
 	}
 
 	fun close(): Any? {
+		// The next source owns its own watcher deadlines. A delayed callback
+		// from the old source must not start another chain after a quick open.
+		stopPositionWatcher()
+		stopBufferWatcher()
 		plugin.requestKeepScreenOn(id, false)
 		source = null
 		seeking = false
@@ -471,17 +496,15 @@ class VideoController(
 	}
 
 	private fun startBuffering() {
+		if (buffering) return
 		buffering = true
-		handler.postDelayed({
-			if (state > 0U && networking && exoPlayer.isLoading && !exoPlayer.isCurrentMediaItemLive) {
-				startBuffering()
-				if (state > 1U) {
-					watchBuffer()
-				}
-			} else {
-				buffering = false
-			}
-		}, 100)
+		handler.postDelayed(bufferWatchTick, 100)
+	}
+
+	private fun stopBufferWatcher() {
+		if (!buffering) return
+		handler.removeCallbacks(bufferWatchTick)
+		buffering = false
 	}
 
 	private fun watchBuffer() {
@@ -497,18 +520,18 @@ class VideoController(
 	}
 
 	private fun startWatcher() {
+		if (watching) return
 		watching = true
 		// 100ms is visually smooth for scrubbing while avoiding the high CPU wakeup
 		// cost of 100Hz position events on lower-end devices.
 		val intervalMs = if (exoPlayer.isCurrentMediaItemLive) 250L else 100L
-		handler.postDelayed({
-			if (state > 2U) {
-				startWatcher()
-			} else {
-				watching = false
-			}
-			watchPosition()
-		}, intervalMs)
+		handler.postDelayed(positionWatchTick, intervalMs)
+	}
+
+	private fun stopPositionWatcher() {
+		if (!watching) return
+		handler.removeCallbacks(positionWatchTick)
+		watching = false
 	}
 
 	private fun watchPosition() {
@@ -648,7 +671,7 @@ class VideoController(
 					startBuffering()
 				}
 			} else if (buffering) {
-				buffering = false
+				stopBufferWatcher()
 				watchBuffer()
 			}
 		}

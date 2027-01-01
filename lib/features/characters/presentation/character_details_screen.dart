@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/account/account_providers.dart';
 import '../../../core/account/animewitcher_account_models.dart';
+import '../../../core/account/animewitcher_account_service.dart';
 import '../../../core/account/animewitcher_character_models.dart';
 import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/native_provider_resolution.dart';
@@ -17,7 +18,7 @@ import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/loading_indicator.dart';
 import '../../comments/presentation/animewitcher_comments_screen.dart';
 import '../../../core/router/app_router.dart';
-import '../../settings/presentation/account_screen.dart';
+import '../../../shared/widgets/account_avatar_button.dart';
 import 'character_animes_grid.dart';
 import 'character_portrait_image.dart';
 import 'character_profile_panel.dart';
@@ -39,6 +40,14 @@ class CharacterDetailsScreen extends ConsumerStatefulWidget {
       _CharacterDetailsScreenState();
 }
 
+typedef _FavoriteScope = ({
+  AnimeWitcherAccountService service,
+  String? uid,
+  Object? session,
+  bool signedIn,
+  String characterId,
+});
+
 class _CharacterDetailsScreenState
     extends ConsumerState<CharacterDetailsScreen> {
   AnimeWitcherCharacterDocument? _document;
@@ -47,9 +56,59 @@ class _CharacterDetailsScreenState
   Object? _error;
   Object? _animesError;
   bool _loading = true;
-  bool _favorite = false;
-  bool _favoriteBusy = false;
+  final _favoriteState = ValueNotifier<({bool favorite, bool busy})>(
+    (favorite: false, busy: false),
+  );
+  _FavoriteScope? _favoriteOwner;
   bool _animesLoading = false;
+
+  _FavoriteScope _favoriteScope() {
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    return (
+      service: service,
+      uid: service.accountUid,
+      session: service.animeLibrarySessionIdentity,
+      signedIn: service.isSignedIn,
+      characterId: widget.characterId,
+    );
+  }
+
+  void _observeFavoriteOwner(_FavoriteScope scope) {
+    if (_favoriteOwner == scope) return;
+    _favoriteOwner = scope;
+    _favoriteState.value = (favorite: false, busy: false);
+  }
+
+  bool _ownsFavorite(_FavoriteScope scope) =>
+      mounted && _favoriteOwner == scope && _favoriteScope() == scope;
+
+  void _publishFavorite(bool favorite) {
+    _favoriteState.value = (favorite: favorite, busy: _favoriteState.value.busy);
+  }
+
+  Future<void> _refreshFavorite() async {
+    if (!mounted) return;
+    final scope = _favoriteScope();
+    _observeFavoriteOwner(scope);
+    if (!scope.signedIn) {
+      _publishFavorite(false);
+      return;
+    }
+    try {
+      final favorite = await scope.service.isFavoriteCharacter(scope.characterId);
+      if (_ownsFavorite(scope)) _publishFavorite(favorite);
+    } catch (_) {
+      // Preserve existing current-owner error propagation, but a retired
+      // read cannot publish or fail the replacement account's shortcut.
+      if (_ownsFavorite(scope)) rethrow;
+    }
+  }
+
+  @override
+  void dispose() {
+    _favoriteState.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -75,11 +134,12 @@ class _CharacterDetailsScreenState
       _error = null;
     });
     try {
-      final service = ref.read(animeWitcherAccountServiceProvider);
+      final scope = _favoriteScope();
+      _observeFavoriteOwner(scope);
       final results = await Future.wait<Object?>([
         provider.getCharacterDocument(widget.characterId),
-        if (service.isSignedIn)
-          service.isFavoriteCharacter(widget.characterId)
+        if (scope.signedIn)
+          scope.service.isFavoriteCharacter(scope.characterId)
         else
           Future<bool>.value(false),
       ]);
@@ -95,12 +155,12 @@ class _CharacterDetailsScreenState
       }
       setState(() {
         _document = document;
-        _favorite = favorite;
         _loading = false;
         _animesGrid = null;
         _animesError = null;
         _animesLoading = true;
       });
+      if (_ownsFavorite(scope)) _publishFavorite(favorite);
       unawaited(_loadAnimes(provider, document));
     } catch (error) {
       if (!mounted) return;
@@ -159,39 +219,29 @@ class _CharacterDetailsScreenState
   }
 
   Future<void> _toggleFavorite() async {
-    if (_favoriteBusy) return;
+    if (!mounted) return;
+    final scope = _favoriteScope();
+    _observeFavoriteOwner(scope);
+    if (_favoriteState.value.busy) return;
 
-    final service = ref.read(animeWitcherAccountServiceProvider);
+    final service = scope.service;
     if (!service.isSignedIn) {
       _showSignInRequired();
       if (!mounted) return;
-      await Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const AnimeWitcherAccountScreen(),
-        ),
-      );
+      await openAccountScreen(context);
       if (!mounted) return;
       if (service.isSignedIn) await _toggleFavorite();
       return;
     }
-    final previous = _favorite;
-    setState(() {
-      _favoriteBusy = true;
-      _favorite = !previous;
-    });
+    final previous = _favoriteState.value.favorite;
+    _favoriteState.value = (favorite: !previous, busy: true);
     try {
-      final next = await service.toggleFavoriteCharacter(widget.characterId);
-      if (!mounted) return;
-      setState(() {
-        _favorite = next;
-        _favoriteBusy = false;
-      });
+      final next = await service.toggleFavoriteCharacter(scope.characterId);
+      if (!_ownsFavorite(scope)) return;
+      _favoriteState.value = (favorite: next, busy: false);
     } on AnimeWitcherAccountException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _favorite = previous;
-        _favoriteBusy = false;
-      });
+      if (!_ownsFavorite(scope)) return;
+      _favoriteState.value = (favorite: previous, busy: false);
       if (error.code == 'not-signed-in') {
         _showSignInRequired();
       } else {
@@ -206,11 +256,8 @@ class _CharacterDetailsScreenState
             );
       }
     } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _favorite = previous;
-        _favoriteBusy = false;
-      });
+      if (!_ownsFavorite(scope)) return;
+      _favoriteState.value = (favorite: previous, busy: false);
       ref
           .read(notificationServiceProvider)
           .showError(
@@ -298,15 +345,7 @@ class _CharacterDetailsScreenState
   Widget build(BuildContext context) {
     ref.listen<int>(accountDataRevisionProvider, (previous, next) {
       if (previous == next) return;
-      unawaited(() async {
-        final service = ref.read(animeWitcherAccountServiceProvider);
-        if (!service.isSignedIn) {
-          if (mounted) setState(() => _favorite = false);
-          return;
-        }
-        final favorite = await service.isFavoriteCharacter(widget.characterId);
-        if (mounted) setState(() => _favorite = favorite);
-      }());
+      unawaited(_refreshFavorite());
     });
 
     final document = _document;
@@ -379,11 +418,14 @@ class _CharacterDetailsScreenState
                     ),
                   ),
                   const SizedBox(height: 16),
-                  CharacterShortcuts(
-                    onComments: document != null ? _openComments : null,
-                    onFavorite: _favoriteBusy ? null : _toggleFavorite,
-                    onMore: document != null ? _openMal : null,
-                    isFavorite: _favorite,
+                  ValueListenableBuilder<({bool favorite, bool busy})>(
+                    valueListenable: _favoriteState,
+                    builder: (_, state, _) => CharacterShortcuts(
+                      onComments: document != null ? _openComments : null,
+                      onFavorite: state.busy ? null : _toggleFavorite,
+                      onMore: document != null ? _openMal : null,
+                      isFavorite: state.favorite,
+                    ),
                   ),
                   if (profile != null && !profile.isEmpty) ...[
                     const SizedBox(height: 12),

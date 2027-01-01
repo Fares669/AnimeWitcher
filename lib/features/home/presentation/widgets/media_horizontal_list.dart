@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/router/app_router.dart';
@@ -13,7 +15,9 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/extensions/base_provider.dart';
 import '../../../../core/extensions/home_section_titles.dart';
 import '../../../../core/utils/catalog_label.dart';
+import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/image_utils.dart';
+import '../../../../core/utils/responsive_breakpoints.dart';
 import 'home_poster_rail_layout.dart';
 import 'home_shelf_rail.dart';
 
@@ -23,6 +27,8 @@ class MediaHorizontalList extends StatefulWidget {
   final ViewAllCategory category;
   final void Function(MultimediaItem)? onTap;
   final bool showViewAll;
+  final VoidCallback? onViewAll;
+  final MultimediaCardTiming? cardTiming;
   final String? heroTagPrefix;
 
   /// Stable section provenance, not a localized title or a hero/index tag.
@@ -48,6 +54,8 @@ class MediaHorizontalList extends StatefulWidget {
     required this.category,
     this.onTap,
     this.showViewAll = true,
+    this.onViewAll,
+    this.cardTiming,
     this.heroTagPrefix,
     this.flightShelfIdentity,
     this.loadViewAllPage,
@@ -205,11 +213,11 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
         ? null
         : _flightSources ??= CardFlightSourceRegistry(_hasUniqueFlightSource);
     final isPortrait = widget.forcePortrait || _isPortrait;
-    final timing =
-        widget.category == ViewAllCategory.providerContent &&
-            isLatestEpisodesSectionTitle(widget.title)
-        ? MultimediaCardTiming.latestEpisode
-        : MultimediaCardTiming.catalog;
+    final timing = widget.cardTiming ??
+        (widget.category == ViewAllCategory.providerContent &&
+                isLatestEpisodesSectionTitle(widget.title)
+            ? MultimediaCardTiming.latestEpisode
+            : MultimediaCardTiming.catalog);
     final (:cardWidth, :listHeight, :spacing, :horizontalPadding) =
         homePosterRailLayout(context, isPortrait: isPortrait);
     return buildHomeShelfFrame(
@@ -218,7 +226,7 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
       // the wheel, and a pair of chevrons in every header was two more
       // things to look at on a page made of artwork.
       onViewAll: widget.showViewAll
-          ? () {
+          ? widget.onViewAll ?? () {
               ViewAllRoute(
                 $extra: ViewAllRouteExtra(
                   title: widget.title,
@@ -263,12 +271,12 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
                 return Padding(
                   key: ValueKey('${widget.title}-rail-$index'),
                   padding: EdgeInsetsDirectional.only(end: spacing),
-                  child: MultimediaCard.fromItem(
+                  child: _HomeMediaCard(
                     // A refresh can replace a pressed slot before pointer-up.
                     // A metadata-only edit still belongs to the same route.
                     // A missing URL identifies no work. Keep the exact
                     // mounted item only, within this shelf's current scope.
-                    key: missingFlightUrl
+                    cardKey: missingFlightUrl
                         ? ValueKey((flightSources, ObjectKey(item)))
                         : ValueKey((item.provider, item.url, item.contentType)),
                     item: item,
@@ -294,6 +302,127 @@ class _MediaHorizontalListState extends State<MediaHorizontalList> {
             ),
     );
   }
+}
+
+/// Home can receive many independent section updates while the mounted
+/// catalogue rows are unchanged. Keep only this lazy slot's card configuration
+/// (not an additional cache of the complete shelf or its artwork).
+class _HomeMediaCard extends StatefulWidget {
+  const _HomeMediaCard({
+    required this.cardKey,
+    required this.item,
+    required this.flightSourceRegistry,
+    required this.timing,
+    required this.heroTag,
+    required this.highlightWatching,
+    required this.isPortrait,
+    required this.onTap,
+  });
+
+  final Key cardKey;
+  final MultimediaItem item;
+  final CardFlightSourceRegistry? flightSourceRegistry;
+  final MultimediaCardTiming timing;
+  final String heroTag;
+  final bool highlightWatching;
+  final bool isPortrait;
+  final VoidCallback onTap;
+
+  @override
+  State<_HomeMediaCard> createState() => _HomeMediaCardState();
+}
+
+class _HomeMediaCardState extends State<_HomeMediaCard> {
+  MultimediaCard? _cached;
+  Object? _inputs;
+
+  @override
+  void didUpdateWidget(covariant _HomeMediaCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.item, widget.item) ||
+        oldWidget.cardKey != widget.cardKey ||
+        !identical(oldWidget.flightSourceRegistry, widget.flightSourceRegistry) ||
+        oldWidget.timing != widget.timing ||
+        oldWidget.heroTag != widget.heroTag ||
+        oldWidget.highlightWatching != widget.highlightWatching ||
+        oldWidget.isPortrait != widget.isPortrait) {
+      _cached = null;
+      _inputs = null;
+    }
+  }
+
+  ProviderContainer? _container() {
+    // NativeDetailsWarmup inside the card reads this scope without listening.
+    // Retaining a card must not retain the marker's previous provider owner.
+    try {
+      return ProviderScope.containerOf(context, listen: false);
+    } on StateError {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final item = widget.item;
+    // Latest releases consult wall time; broadcast consults the current
+    // deadline. Subtypes may override catalogue getters. Keep their existing
+    // fresh-construction path, including any change of timing in this slot.
+    if (item.runtimeType != MultimediaItem ||
+        widget.timing != MultimediaCardTiming.catalog ||
+        item.episodeBadge?.trim().isNotEmpty == true) {
+      _cached = null;
+      _inputs = null;
+      return _buildCard(widget.onTap);
+    }
+
+    // The plain item has final display/identity fields. Its syncData map can
+    // nevertheless be enriched in place. Track every mutable input read by
+    // fromItem, including both English-title keys, and the native manga
+    // preview/warmup eligibility check. The card still listens directly to
+    // inherited theme, locale, viewport and image-quality changes.
+    final data = item.syncData;
+    final inputs = (
+      data?['malId'] ?? data?['mal_id'],
+      data?['englishTitle'],
+      data?['awEnglishTitle'],
+      data?['awMalScore'],
+      data?['awImdbScore'] ?? data?['imdbRate'] ?? data?['imdb_rate'],
+      data?['awScore'],
+      data?['mangaId'],
+      artworkUsesLowRamAndroid,
+      defaultTargetPlatform,
+      ResponsiveBreakpoints.isDesktopPlatform(),
+      _container(),
+    );
+    if (_cached case final card? when _inputs == inputs) return card;
+
+    final key = widget.cardKey;
+    final registry = widget.flightSourceRegistry;
+    // A reused configuration still follows the latest route callback. A
+    // retired gesture must never target a new provider or a recycled slot.
+    void open() {
+      if (!mounted ||
+          widget.cardKey != key ||
+          !identical(widget.flightSourceRegistry, registry)) {
+        return;
+      }
+      widget.onTap();
+    }
+
+    _inputs = inputs;
+    return _cached = _buildCard(open);
+  }
+
+  MultimediaCard _buildCard(VoidCallback onTap) => MultimediaCard.fromItem(
+    key: widget.cardKey,
+    item: widget.item,
+    flightSourceRegistry: widget.flightSourceRegistry,
+    timing: widget.timing,
+    heroTag: widget.heroTag,
+    highlightWatching: widget.highlightWatching,
+    isPortrait: widget.isPortrait,
+    onTap: onTap,
+  );
 }
 
 /// Small arrow button used in section headers on desktop.

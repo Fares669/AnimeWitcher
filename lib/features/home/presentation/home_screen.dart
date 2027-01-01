@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/services/notification_service.dart';
+import '../../../core/account/account_providers.dart';
 
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/core/navigation/taskbar_destination.dart';
@@ -33,6 +34,7 @@ import 'widgets/home_poster_rail_layout.dart';
 import 'widgets/home_popular_characters_section.dart';
 import 'widgets/home_section_header.dart';
 import 'widgets/home_watching_episodes.dart';
+import 'widgets/home_upcoming_episodes_section.dart';
 import 'widgets/latest_manga_chapters_section.dart';
 import 'widgets/media_horizontal_list.dart';
 import 'view_all_screen.dart';
@@ -236,6 +238,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_refreshFuture != null) return _refreshFuture!;
     ref.invalidate(secondaryLatestEpisodesProvider);
     refreshHomeWatchingEpisodes(ref);
+    refreshHomeUpcomingEpisodes(ref);
     if (originalHomeSource(ref.read(activeProviderProvider)) != null) {
       ref.invalidate(originalHomeConfigurationProvider);
       ref.invalidate(originalHomeCharactersProvider);
@@ -613,13 +616,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   /// MyAnimeList's rankings — popular now, best rated, most watched — as
   /// rails with their "view all" pages. Only the catalogue's own shows are
   /// in them; a ranking not fetched yet is left out until it is.
-  List<Widget> _malRankingRails(BuildContext context) {
+  List<Widget> _malRankingRails(
+    BuildContext context, {
+    required bool requireCachedPreview,
+  }) {
     if (ref.watch(activeProviderProvider) is! AnimeWitcherNativeProvider) {
       return const <Widget>[];
     }
     final load = ref.watch(malRankingLoaderProvider);
     final rails = <Widget>[];
     for (final (ranking, english, arabic) in _rankingRails) {
+      if (requireCachedPreview &&
+          !ref.watch(hasRestoredHomeRankingProvider(ranking))) {
+        continue;
+      }
       final seed = ref.watch(homeMalRankingSeedProvider(ranking));
       if (seed == null) continue;
       final (:page, :items) = seed;
@@ -686,7 +696,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ? const <AnimeWitcherProvider>[]
         : ref.watch(extensionManagerProvider);
     final activeId = activeProvider.packageName;
-    final showSecondaryRails = state is HomeSuccess;
+    final catalogueReady = state is HomeSuccess;
     final secondaryEpisodeRails = <Widget>[];
     for (final source in secondarySources) {
       final id = source.packageName;
@@ -695,14 +705,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           !source.supportedTypes.contains(ProviderType.anime)) {
         continue;
       }
-      final provider = secondaryLatestEpisodesProvider(source);
-      if (!showSecondaryRails) {
-        // Keep the existing request warm, but do not rebuild an unrelated
-        // loading or error surface when a hidden rail becomes ready.
-        ref.listen(provider, (_, _) {});
+      if (!catalogueReady &&
+          ref.watch(restoredSecondaryLatestEpisodesProvider(source)) == null) {
+        // Keep a cold rail's existing request warm without rebuilding the
+        // whole loading screen when the independently loaded result lands.
+        ref.listen(secondaryLatestEpisodesProvider(source), (_, _) {});
         continue;
       }
-      final entry = ref.watch(provider).value;
+      final entry = ref.watch(cachedSecondaryLatestEpisodesProvider(source))
+          .value;
       if (entry == null || entry.value.isEmpty) continue;
       secondaryEpisodeRails.add(
         _buildMediaSection(
@@ -720,8 +731,35 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       );
     }
 
+    final rankingRails = _malRankingRails(
+      context,
+      requireCachedPreview: !catalogueReady,
+    );
+    final content = switch (state) {
+      HomeSuccess loaded => loaded,
+      HomeLoading() || HomeError() || HomeOffline()
+          when hasContinueWatching ||
+              secondaryEpisodeRails.isNotEmpty ||
+              rankingRails.isNotEmpty => const HomeSuccess({}),
+      _ => null,
+    };
+    if (content != null) {
+      return _buildSuccessBody(
+        context,
+        l10n,
+        content,
+        activeProvider,
+        secondaryEpisodeRails,
+        rankingRails,
+        showCatalogueFailure: state is HomeOffline || state is HomeError,
+        hasContinueWatching: hasContinueWatching,
+        showNewsOnHome: showNewsOnHome,
+        isWidescreen: isWidescreen,
+      );
+    }
+
     return switch (state) {
-      HomeLoading() => _buildLoading(context),
+      HomeLoading() || HomeSuccess() => _buildLoading(context),
       HomeNoProvider() => _buildNoProviderState(
         context,
         l10n,
@@ -729,16 +767,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       ),
       HomeOffline() => _buildErrorState(context, ref, isOffline: true),
       HomeError() => _buildErrorState(context, ref),
-      HomeSuccess() => _buildSuccessBody(
-        context,
-        l10n,
-        state,
-        activeProvider,
-        secondaryEpisodeRails,
-        hasContinueWatching: hasContinueWatching,
-        showNewsOnHome: showNewsOnHome,
-        isWidescreen: isWidescreen,
-      ),
     };
   }
 
@@ -761,7 +789,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       final title = slot.descriptor.titleFor(locale);
       if (slot.episodeSource case final external?) {
         final provider = secondaryLatestEpisodesProvider(external);
-        final data = ref.watch(provider);
+        final data = ref.watch(cachedSecondaryLatestEpisodesProvider(external));
         if (data.value case final entry? when entry.value.isNotEmpty) {
           builders.add((
             id,
@@ -803,6 +831,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
             ));
           }
+        case upcomingEpisodesHomeSectionId:
+          final account = ref.watch(animeWitcherAccountServiceProvider);
+          final owner = ref.watch(
+            accountDataRevisionProvider.select(
+              (_) => account.animeLibrarySessionIdentity,
+            ),
+          );
+          if (owner != null &&
+              (content != null || _hasCachedUpcomingEpisodes(source, owner))) {
+            builders.add((
+              id,
+              (_) => HomeUpcomingEpisodesSection(title: title, source: source),
+            ));
+          }
         case 'manga_recent':
           if (content != null && content.latestManga.isNotEmpty) {
             builders.add((
@@ -816,7 +858,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ));
           }
         case 'popular_characters':
-          final characters = ref.watch(originalHomeCharactersProvider);
+          final characters = ref.watch(cachedOriginalHomeCharactersProvider);
           if (characters.value case final items? when items.isNotEmpty) {
             builders.add((
               id,
@@ -855,11 +897,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             final leading = builders.isEmpty;
             builders.add((
               id,
-              (context) => HomeHeroCarousel(
-                movies: items,
+              (context) => _buildHomeHero(
+                context,
+                items,
                 scrollController: leading ? _scrollController : null,
-                onTap: (item) => item.openDetails(context),
-                onPlay: (item) => item.openDetails(context, autoPlay: true),
+                parallaxStartsAtScrollOrigin:
+                    leading && state is! HomeError && state is! HomeOffline,
               ),
             ));
           } else {
@@ -966,6 +1009,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
+  bool _hasCachedUpcomingEpisodes(
+    AnimeWitcherNativeProvider source,
+    Object owner,
+  ) {
+    final cache = ref.read(animeWitcherWatchingShelfCacheProvider);
+    // A cold launch doesn't start a separate Watching request. If the
+    // same account already has valid cards, it needn't wait for the public feed.
+    cache.restoreLocalSnapshot();
+    source.prepareUpcomingAiringScope(owner, cache.airingRecords);
+    return source.cachedUpcomingAiring(cache.cards).isNotEmpty;
+  }
+
   /// Legacy snapshots lack the wire's section metadata. Match only known
   /// shelves while the live section list loads; never promote the wrong hero.
   String? _keptSectionKey(String id, Map<String, List<MultimediaItem>> data) {
@@ -1049,6 +1104,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         .push<void>(context);
   }
 
+  Widget _buildHomeHero(
+    BuildContext context,
+    List<MultimediaItem> movies, {
+    ScrollController? scrollController,
+    required bool parallaxStartsAtScrollOrigin,
+  }) => Consumer(
+    // Theme/appearance changes affect only this shelf, not Home's rails.
+    builder: (_, ref, _) => HomeHeroCarousel(
+      movies: movies,
+      scrollController: scrollController,
+      parallaxStartsAtScrollOrigin: parallaxStartsAtScrollOrigin,
+      cinematicAnimeDetails: ref.watch(
+        generalSettingsProvider.select((state) => state.cinematicAnimeDetails),
+      ),
+      onTap: (item) => item.openDetails(context),
+      onPlay: (item) => item.openDetails(context, autoPlay: true),
+    ),
+  );
+
   void _openNewChapters(
     BuildContext context,
     String title,
@@ -1073,7 +1147,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     AppLocalizations l10n,
     HomeSuccess state,
     AnimeWitcherProvider activeProvider,
-    List<Widget> secondaryEpisodeRails, {
+    List<Widget> secondaryEpisodeRails,
+    List<Widget> rankingRails, {
+    required bool showCatalogueFailure,
     required bool hasContinueWatching,
     required bool showNewsOnHome,
     required bool isWidescreen,
@@ -1087,7 +1163,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final hasManga =
         latestManga.isNotEmpty && !ref.watch(mangaHasOwnTabProvider);
     final hasNews = showNewsOnHome && homeNews.isNotEmpty;
-    final rankingRails = _malRankingRails(context);
     final isEmpty =
         !hasAnime &&
         !hasContinueWatching &&
@@ -1105,13 +1180,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           slivers: [
             if (heroMovies != null)
               SliverToBoxAdapter(
-                child: HomeHeroCarousel(
-                  movies: heroMovies,
+                child: _buildHomeHero(
+                  context,
+                  heroMovies,
                   scrollController: _scrollController,
-                  onTap: (item) {
-                    item.openDetails(context);
-                  },
-                  onPlay: (item) => item.openDetails(context, autoPlay: true),
+                  parallaxStartsAtScrollOrigin: true,
                 ),
               )
             else if (!isWidescreen)
@@ -1134,6 +1207,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
               ),
 
+            if (showCatalogueFailure)
+              SliverToBoxAdapter(
+                child: _buildFailedRail(
+                  context,
+                  activeProvider.name,
+                  () => ref.read(homeDataProvider.notifier).retry(),
+                ),
+              ),
             SliverList(
               delegate: _buildProviderSectionsWithNews(
                 context,

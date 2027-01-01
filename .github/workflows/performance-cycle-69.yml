@@ -1,0 +1,69 @@
+name: Cycle 69 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle69-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle69-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '4bcbb77492a304b583bfb690b1f590ad5bcfecbb' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 69 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/extensions/providers/animewitcher_detail_seed_utf8_work_test.dart test/tools/cycle69_seed_utf8_probe.py test/features/comments/presentation/anime3rb_comment_scroll_work_test.dart test/tools/cycle69_anime3rb_comment_scroll_probe.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure actual native seed ID encoding
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle69_seed_utf8_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle69_seed_utf8-$MODE.log"
+      - name: Measure actual Anime3rb comment scroll callbacks and metrics
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle69_anime3rb_comment_scroll_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle69_comment_scroll-$MODE.log"
+      - name: Verify adjacent candidate regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub test/core/extensions/providers/animewitcher_detail_seed_utf8_work_test.dart test/core/extensions/providers/animewitcher_detail_seed_nonobject_work_test.dart test/core/extensions/providers/animewitcher_anime_preview_readiness_test.dart test/core/extensions/providers/animewitcher_details_seed_test.dart test/core/extensions/providers/animewitcher_detail_seed_projection_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub test/features/comments/presentation test/core/account/anime3rb_account_and_comments_test.dart test/shared/widgets/mouse_drag_refresh_indicator_test.dart --reporter expanded || rc=1
+          exit "$rc"

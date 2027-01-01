@@ -9,12 +9,15 @@ void main() {
     final first = index.append(initial, ['B', 'C'], key, hasMore: true);
     expect(initial, ['A', 'a', 'B']);
     expect(first, ['A', 'B', 'C']);
+    expect(searchPageGenerationOf(first), isNotNull);
+    expect(searchPageGenerationOf(initial), isNull);
 
     final duplicate = index.append(first, ['b'], key, hasMore: true);
     expect(duplicate, same(first));
 
     final last = index.append(first, ['c', 'D'], key, hasMore: false);
     expect(last, ['A', 'B', 'C', 'D']);
+    expect(searchPageGenerationOf(last), same(searchPageGenerationOf(first)));
     expect(first, ['A', 'B', 'C']);
     expect(() => first[3], throwsRangeError);
     expect(() => first[0] = 'updated', throwsUnsupportedError);
@@ -28,5 +31,6 @@ void main() {
     final latest = index.append(['fresh'], ['fresh2'], key, hasMore: true);
     expect(first, ['old', 'old2']);
     expect(latest, ['fresh', 'fresh2']);
+    expect(searchPageGenerationOf(latest), isNot(same(searchPageGenerationOf(first))));
   });
 }

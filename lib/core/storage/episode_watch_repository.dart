@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../account/account_providers.dart';
@@ -70,12 +71,27 @@ class EpisodeWatchRepository {
     this._historyRepository,
     this._accountService,
     this._notifyChanged,
-  );
+  ) : _v2Digest = _sha256Identity;
+
+  @visibleForTesting
+  EpisodeWatchRepository.test(
+    this._storageService,
+    this._historyRepository,
+    this._accountService,
+    this._notifyChanged, {
+    required String Function(String identity) v2Digest,
+  }) : _v2Digest = v2Digest;
 
   final StorageService _storageService;
   final HistoryRepository _historyRepository;
   final AnimeWitcherAccountService _accountService;
   final void Function() _notifyChanged;
+  final String Function(String identity) _v2Digest;
+  final _v2EpisodeKeys = Expando<String>();
+
+  static String _sha256Identity(String identity) =>
+      sha256.convert(utf8.encode(identity)).toString();
+
 
   static const String _legacyStorageKey = 'episode_watch_overrides_v1';
   static const String _storageKey = 'episode_watch_states_v2';
@@ -121,19 +137,32 @@ class EpisodeWatchRepository {
   }
 
   String _episodeKey(Episode episode) {
+    // Only the concrete model guarantees immutable identity fields. A
+    // subclass can override a getter, so always re-read it on that path.
+    if (episode.runtimeType != Episode) return _calculateEpisodeKey(episode);
+    return _v2EpisodeKeys[episode] ??= _calculateEpisodeKey(episode);
+  }
+
+  String _calculateEpisodeKey(Episode episode) {
     // v2 intentionally keys a non-empty episode by its own stable URL rather
     // than by the transient parent item URL and mutable metadata fields.
     final identity = 'episode_watch_v2|${_stableEpisodeId(episode)}';
-    return sha256.convert(utf8.encode(identity)).toString();
+    return _v2Digest(identity);
   }
 
-  String _legacyEpisodeKey(String mainUrl, Episode episode) {
+  String _legacyEpisodeKey(
+    String mainUrl,
+    Episode episode, {
+    String Function()? resolveCanonicalMain,
+  }) {
     final stableEpisodeId = episode.episode > 0
         ? [episode.season, episode.episode, episode.dubStatus.name].join(':')
         : [episode.url, episode.name, episode.dubStatus.name].join(':');
 
     return sha256
-        .convert(utf8.encode('${_canonicalMainUrl(mainUrl)}|$stableEpisodeId'))
+        .convert(utf8.encode(
+          '${resolveCanonicalMain?.call() ?? _canonicalMainUrl(mainUrl)}|$stableEpisodeId',
+        ))
         .toString();
   }
 
@@ -151,8 +180,12 @@ class EpisodeWatchRepository {
           final states = <String, _EpisodeWatchState>{};
           decoded.forEach((dynamic key, dynamic value) {
             if (value is Map) {
+              // The default JSON decoder owns these newly decoded rows.
+              // Hydration only reads scalars and retains no source map.
               states[key.toString()] = _EpisodeWatchState.fromJson(
-                Map<String, dynamic>.from(value),
+                value is Map<String, dynamic>
+                    ? value
+                    : Map<String, dynamic>.from(value),
               );
             }
           });
@@ -185,13 +218,11 @@ class EpisodeWatchRepository {
 
   Future<void> _persist(Map<String, _EpisodeWatchState> states) async {
     _cachedStates = states;
+    // The JSON encoder invokes each immutable state's toJson directly.
+    // Avoid eagerly materializing a second map of every watched episode.
     await _storageService.setString(
       _storageKey,
-      jsonEncode(
-        states.map<String, dynamic>(
-          (key, value) => MapEntry(key, value.toJson()),
-        ),
-      ),
+      jsonEncode(states),
     );
     await _storageService.remove(_legacyStorageKey);
     _notifyChanged();
@@ -330,19 +361,38 @@ class EpisodeWatchRepository {
       mainUrl,
       refresh: true,
     );
-    final states = Map<String, _EpisodeWatchState>.from(_readStates());
+    // Every writer copies the published state map before editing it. Capture
+    // that same stable snapshot here, but only copy when this reconciliation
+    // actually writes a state. An unchanged details refresh needs no clone.
+    var states = _readStates();
+    var changed = false;
+    Map<String, _EpisodeWatchState> writableStates() {
+      if (!changed) {
+        states = Map<String, _EpisodeWatchState>.from(states);
+        changed = true;
+      }
+      return states;
+    }
     final accountUid = _accountService.accountUid;
+    // The parent URL is immutable throughout this reconciliation. Resolve it
+    // at its first original use so legacy getter/error ordering stays intact
+    // even when an alternate account service has no UID.
+    String? canonicalMain;
+    String resolveMain() => canonicalMain ??= _canonicalMainUrl(mainUrl);
     final migrationKey = accountUid == null
         ? null
         : '$_cloudMigrationPrefix:'
-              '${sha256.convert(utf8.encode('$accountUid|${_canonicalMainUrl(mainUrl)}'))}';
+              '${sha256.convert(utf8.encode('$accountUid|${resolveMain()}'))}';
     final firstAccountMerge =
         migrationKey != null && _storageService.getString(migrationKey) != '1';
-    var changed = false;
 
     for (final episode in episodes) {
       final currentKey = _episodeKey(episode);
-      final legacyKey = _legacyEpisodeKey(mainUrl, episode);
+      final legacyKey = _legacyEpisodeKey(
+        mainUrl,
+        episode,
+        resolveCanonicalMain: resolveMain,
+      );
       final storedState = states[currentKey] ?? states[legacyKey];
       final visibleState = _visibleState(storedState);
       final explicit = visibleState?.watched;
@@ -357,12 +407,12 @@ class EpisodeWatchRepository {
             episodeUrl: episode.url,
             watched: explicit,
           );
-          states[currentKey] = _EpisodeWatchState(
+          final writable = writableStates();
+          writable[currentKey] = _EpisodeWatchState(
             watched: explicit,
             ownerUid: accountUid,
           );
-          states.remove(legacyKey);
-          changed = true;
+          writable.remove(legacyKey);
         }
         continue;
       }
@@ -381,12 +431,12 @@ class EpisodeWatchRepository {
           episodeUrl: episode.url,
           watched: true,
         );
-        states[currentKey] = _EpisodeWatchState(
+        final writable = writableStates();
+        writable[currentKey] = _EpisodeWatchState(
           watched: true,
           ownerUid: accountUid,
         );
-        states.remove(legacyKey);
-        changed = true;
+        writable.remove(legacyKey);
         continue;
       }
 
@@ -394,16 +444,14 @@ class EpisodeWatchRepository {
         watched: remoteWatched,
         ownerUid: accountUid,
       );
+      // If storedState is null, neither key exists in this private typed
+      // snapshot. An unwatched, absent row therefore has nothing to remove.
       if (storedState != null || remoteWatched) {
         if (states[currentKey] != target || states.containsKey(legacyKey)) {
-          states[currentKey] = target;
-          states.remove(legacyKey);
-          changed = true;
+          final writable = writableStates();
+          writable[currentKey] = target;
+          writable.remove(legacyKey);
         }
-      } else {
-        final removedCurrent = states.remove(currentKey) != null;
-        final removedLegacy = states.remove(legacyKey) != null;
-        if (removedCurrent || removedLegacy) changed = true;
       }
     }
 

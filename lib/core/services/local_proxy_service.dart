@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/foundation.dart'
+    show debugPrint, kDebugMode, visibleForTesting;
 
 import '../utils/playback_log_redaction.dart';
 
@@ -44,18 +46,30 @@ class LocalProxyService {
 
   static LocalProxyService get instance => _instance;
 
-  LocalProxyService._internal() : _lookup = InternetAddress.lookup;
+  LocalProxyService._internal()
+    : _lookup = InternetAddress.lookup,
+      _bindServer = _bindLoopback;
 
   @visibleForTesting
-  LocalProxyService.forTesting(this._lookup);
+  LocalProxyService.forTesting(
+    this._lookup, {
+    Future<HttpServer> Function()? bindServer,
+  }) : _bindServer = bindServer ?? _bindLoopback;
 
   final Future<List<InternetAddress>> Function(String) _lookup;
+  final Future<HttpServer> Function() _bindServer;
+
+  static Future<HttpServer> _bindLoopback() =>
+      HttpServer.bind(InternetAddress.loopbackIPv4, 0);
 
   void _debugPrint(String? message) {
     debugPrint(redactPlaybackLog(message ?? ''));
   }
 
   HttpServer? _server;
+  Future<void>? _starting;
+  Future<void>? _stopping;
+  int _shutdownGeneration = 0;
   int _serverPort = 0;
   final Map<String, String> _playlists = {};
 
@@ -63,17 +77,42 @@ class LocalProxyService {
 
   int get port => _serverPort;
 
-  Future<void> startServer() async {
-    if (_server != null) return;
+  Future<void> startServer() {
+    final stopping = _stopping;
+    if (stopping != null) {
+      final generation = _shutdownGeneration;
+      return stopping.then<void>((_) async {
+        // A later shutdown cancels a start queued behind this one.
+        if (_shutdownGeneration == generation) await startServer();
+      });
+    }
+    if (_server != null) return Future<void>.value();
+    // Bind is asynchronous. Share the pending operation so two callers
+    // cannot each allocate a port/listener and overwrite the other's handle.
+    return _starting ??= _startServer().whenComplete(() {
+      _starting = null;
+    });
+  }
+
+  Future<void> _startServer() async {
+    HttpServer? server;
     try {
-      _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      _serverPort = _server!.port;
+      server = await _bindServer();
+      if (_stopping != null) {
+        // Shutdown happened while the bind was pending. Do not publish or
+        // listen on the newly bound server; shutdown waits for its close.
+        await _closeServer(server);
+        return;
+      }
+      final port = server.port;
+      server.listen(_handleRequest);
+      _server = server;
+      _serverPort = port;
       if (kDebugMode) {
         _debugPrint("LocalProxyService: Started on port $_serverPort");
       }
-
-      _server!.listen(_handleRequest);
     } catch (e) {
+      if (server != null) await _closeServer(server);
       if (kDebugMode) {
         _debugPrint("LocalProxyService: Failed to start server: $e");
       }
@@ -84,18 +123,31 @@ class LocalProxyService {
   /// reused across player sessions, so this is normally only called on app
   /// shutdown (audit B4 — port stays bound for the app lifetime otherwise,
   /// which only matters on desktop / long-running app processes).
-  Future<void> shutdown() async {
+  Future<void> shutdown() {
+    _shutdownGeneration++;
+    return _stopping ??= _shutdown().whenComplete(() {
+      _stopping = null;
+    });
+  }
+
+  Future<void> _shutdown() async {
     final server = _server;
+    final starting = _starting;
     _server = null;
     _serverPort = 0;
     _playlists.clear();
-    if (server != null) {
-      try {
-        await server.close(force: true);
-        if (kDebugMode) _debugPrint("LocalProxyService: shut down cleanly");
-      } catch (e) {
-        if (kDebugMode) _debugPrint("LocalProxyService: shutdown error: $e");
-      }
+    // A pending bind must finish and close its server before shutdown
+    // completes or a new start can allocate another listener.
+    if (starting != null) await starting;
+    if (server != null) await _closeServer(server);
+  }
+
+  Future<void> _closeServer(HttpServer server) async {
+    try {
+      await server.close(force: true);
+      if (kDebugMode) _debugPrint("LocalProxyService: shut down cleanly");
+    } catch (e) {
+      if (kDebugMode) _debugPrint("LocalProxyService: shutdown error: $e");
     }
   }
 
@@ -229,10 +281,31 @@ class LocalProxyService {
     bool forceM3u8Extension = false,
     bool stripIncomingCredentials = false,
   }) {
+    final prefix = _proxyUrlPrefix(targetUrl);
+    var url = _appendProxyMetadata(
+      prefix,
+      headers,
+      options,
+      stripIncomingCredentials,
+    );
+    if (forceM3u8Extension) {
+      url += "&extension=.m3u8";
+    }
+    return url;
+  }
+
+  String _proxyUrlPrefix(String targetUrl) {
     if (_server == null) startServer();
     final encoded = Uri.encodeComponent(targetUrl);
-    String url = "http://127.0.0.1:$_serverPort/proxy?url=$encoded";
+    return "http://127.0.0.1:$_serverPort/proxy?url=$encoded";
+  }
 
+  String _appendProxyMetadata(
+    String url,
+    Map<String, String>? headers,
+    ProxyOptions? options,
+    bool stripIncomingCredentials,
+  ) {
     if (headers != null && headers.isNotEmpty) {
       final headerJson = jsonEncode(headers);
       final headerB64 = base64Url.encode(utf8.encode(headerJson));
@@ -252,11 +325,6 @@ class LocalProxyService {
     if (stripIncomingCredentials) {
       url += "&s=1";
     }
-
-    if (forceM3u8Extension) {
-      url += "&extension=.m3u8";
-    }
-
     return url;
   }
 
@@ -895,7 +963,7 @@ class LocalProxyService {
     required bool stripIncomingCredentials,
   }) async {
     final contentBytes = await sourceResponse.toList();
-    final allBytes = contentBytes.expand((x) => x).toList();
+    final allBytes = _flattenPlaylistBody(contentBytes);
 
     if (!_isValidM3u8(allBytes)) {
       // _debugPrint("[PROXY] M3U8 Validation Failed for: $originalUrl");
@@ -908,6 +976,51 @@ class LocalProxyService {
     final content = utf8.decode(allBytes, allowMalformed: true);
     // _debugPrint("[PROXY] Rewriting M3U8 content (${content.length} chars)");
     final baseUrl = Uri.parse(originalUrl);
+
+    // URL metadata is identical within each origin class of this one
+    // synchronous rewrite. Keep the credential-bearing and stripped suffixes
+    // separate, lazy and strictly local to this response.
+    String? sameMetadata;
+    String? crossMetadata;
+    String metadataFor(bool sameOrigin) {
+      if (sameOrigin) {
+        return sameMetadata ??= _appendProxyMetadata(
+          '',
+          stickyHeaders,
+          options,
+          stripIncomingCredentials,
+        );
+      }
+      return crossMetadata ??= _appendProxyMetadata(
+        '',
+        Map.fromEntries(
+          stickyHeaders.entries.where(
+            (entry) => _crossOriginHeaders.contains(entry.key.toLowerCase()),
+          ),
+        ),
+        null,
+        true,
+      );
+    }
+
+    // Respect the original virtual URL builder on testing subclasses.
+    final String Function(String, bool) proxyFor =
+        identical(this, _instance)
+        ? (target, sameOrigin) =>
+            '${_proxyUrlPrefix(target)}${metadataFor(sameOrigin)}'
+        : (target, sameOrigin) => getProxyUrl(
+            target,
+            headers: sameOrigin
+                ? stickyHeaders
+                : Map.fromEntries(
+                    stickyHeaders.entries.where(
+                      (entry) =>
+                          _crossOriginHeaders.contains(entry.key.toLowerCase()),
+                    ),
+                  ),
+            options: sameOrigin ? options : null,
+            stripIncomingCredentials: stripIncomingCredentials || !sameOrigin,
+          );
 
     final rewritten = content
         .split('\n')
@@ -924,9 +1037,8 @@ class LocalProxyService {
                 final r = _rewriteUrl(
                   uri,
                   baseUrl,
-                  stickyHeaders,
                   options,
-                  stripIncomingCredentials: stripIncomingCredentials,
+                  proxyFor,
                 );
                 // _debugPrint("[PROXY] Rewrote Tag URI: $uri");
                 return 'URI="$r"';
@@ -939,10 +1051,9 @@ class LocalProxyService {
           final r = _rewriteUrl(
             trimmed,
             baseUrl,
-            stickyHeaders,
             options,
+            proxyFor,
             isSegment: true,
-            stripIncomingCredentials: stripIncomingCredentials,
           );
           // _debugPrint("[PROXY] Rewrote Segment: $trimmed");
           return r;
@@ -952,6 +1063,31 @@ class LocalProxyService {
     clientRequest.response.add(utf8.encode(rewritten));
     await clientRequest.response.close();
     // _debugPrint("[PROXY] M3U8 Rewrite Complete for: $originalUrl");
+  }
+
+  // The native HttpClient delivers Uint8List chunks, including decompressed
+  // data. Keep one independent, exact-sized byte buffer instead of allocating
+  // a growable generic List<int> slot for each byte. Collect the whole stream
+  // first as before: no assumption about a chunk's lifetime across events or
+  // about the response's (possibly compressed) Content-Length. An overridden
+  // client can deliver other List<int> implementations; preserve their original
+  // flattening semantics rather than coercing their values into bytes.
+  List<int> _flattenPlaylistBody(List<List<int>> chunks) {
+    var total = 0;
+    for (final chunk in chunks) {
+      if (chunk is! Uint8List) {
+        return chunks.expand((chunk) => chunk).toList();
+      }
+      total += chunk.length;
+    }
+    final bytes = Uint8List(total);
+    var offset = 0;
+    for (final chunk in chunks) {
+      final end = offset + chunk.length;
+      bytes.setRange(offset, end, chunk);
+      offset = end;
+    }
+    return bytes;
   }
 
   bool _isValidM3u8(List<int> bytes) {
@@ -976,10 +1112,9 @@ class LocalProxyService {
   String _rewriteUrl(
     String uri,
     Uri baseUrl,
-    Map<String, String> stickyHeaders,
-    ProxyOptions? options, {
+    ProxyOptions? options,
+    String Function(String, bool) proxyFor, {
     bool isSegment = false,
-    bool stripIncomingCredentials = false,
   }) {
     try {
       Uri resolved = baseUrl.resolve(uri);
@@ -999,19 +1134,7 @@ class LocalProxyService {
         resolved = resolved.replace(query: baseUrl.query);
       }
       final sameOrigin = _sameOrigin(baseUrl, resolved);
-      final proxyUrl = getProxyUrl(
-        resolved.toString(),
-        headers: sameOrigin
-            ? stickyHeaders
-            : Map.fromEntries(
-                stickyHeaders.entries.where(
-                  (entry) =>
-                      _crossOriginHeaders.contains(entry.key.toLowerCase()),
-                ),
-              ),
-        options: sameOrigin ? options : null,
-        stripIncomingCredentials: stripIncomingCredentials || !sameOrigin,
-      );
+      final proxyUrl = proxyFor(resolved.toString(), sameOrigin);
       // FFmpeg's HLS demuxer calls av_match_ext(url, allowed_extensions) on
       // segment URLs. It uses strrchr(url, '.') to extract the extension, so
       // the LAST dot in the full proxy URL string determines what extension

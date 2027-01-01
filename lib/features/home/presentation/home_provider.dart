@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -14,6 +13,7 @@ import '../../../core/domain/entity/manga.dart';
 import '../../../core/extensions/base_provider.dart';
 
 import '../../settings/presentation/general_settings_provider.dart';
+import 'home_rail_cache.dart';
 import 'home_section_preferences.dart';
 import 'home_sections_provider.dart';
 import 'home_state.dart';
@@ -24,6 +24,8 @@ part 'home_provider.g.dart';
 class HomeData extends _$HomeData {
   int _fetchGeneration = 0;
   int _lastPreservedFailureGeneration = -1;
+  String? _sourceScope;
+  String? _mangaScope;
   // Account restoration can emit several revisions without changing the
   // public Home feed. This window is shorter than the regular account sync
   // cadence so it doesn't turn off the occasional background refresh.
@@ -79,10 +81,12 @@ class HomeData extends _$HomeData {
     });
 
     ref.listen<AnimeWitcherProvider?>(activeProviderProvider, (previous, next) {
-      if (previous?.packageName == next?.packageName) return;
+      if (identical(previous, next)) return;
       if (next == null) {
         ++_fetchGeneration;
         _nativeDemand = null;
+        _sourceScope = null;
+        _mangaScope = null;
         state = const HomeNoProvider();
         return;
       }
@@ -97,79 +101,147 @@ class HomeData extends _$HomeData {
       }
     });
 
-    ref.listen<bool>(mangaHasOwnTabProvider, (previous, ownTab) {
-      if (previous == ownTab ||
-          originalHomeSource(ref.read(activeProviderProvider)) != null)
-        return;
-      if (ownTab) {
-        final current = state;
-        if (current is HomeSuccess && current.latestManga.isNotEmpty) {
-          state = HomeSuccess(current.data, news: current.news);
+    // HomeData outlives the route. Observe this one layout setting even
+    // while Home itself has no active widget subscription (e.g. Settings is
+    // open). A paused provider listener can otherwise miss the moment when
+    // the separate Manga tab disappears and Home needs the chapter rail.
+    final mangaTabSubscription = ref.container.listen<bool>(
+      mangaHasOwnTabProvider,
+      (previous, ownTab) {
+        if (!ref.mounted || previous == ownTab ||
+            originalHomeSource(ref.read(activeProviderProvider)) != null) {
+          return;
         }
-      } else if (ref.read(activeProviderProvider) != null) {
-        // Settings can reveal the rail without leaving the loaded Home page.
-        unawaited(fetch(keepCurrent: true));
-      }
-    });
+        if (ownTab) {
+          _mangaScope = null;
+          final current = state;
+          if (current is HomeSuccess && current.latestManga.isNotEmpty) {
+            state = HomeSuccess(current.data, news: current.news);
+          }
+        } else {
+          // Read the settled setting rather than selecting a Manga source
+          // inside the notification that is changing that setting.
+          scheduleMicrotask(() {
+            if (!ref.mounted || ref.read(mangaHasOwnTabProvider) ||
+                ref.read(activeProviderProvider) == null) {
+              return;
+            }
+            unawaited(fetch(keepCurrent: true));
+          });
+        }
+      },
+    );
+    ref.onDispose(mangaTabSubscription.close);
 
     final activeProvider = ref.read(activeProviderProvider);
     if (activeProvider == null) {
       return const HomeNoProvider();
     }
 
-    Future.microtask(() => fetch(keepCurrent: true));
-    // Last launch's rows, shown at once while the catalogue is asked again:
-    // the request takes seconds, and the rows rarely change in between.
-    final kept = _readSnapshot(activeProvider.packageName);
-    return kept == null ? const HomeLoading() : HomeSuccess(kept);
+    final manga = _readMangaProvider();
+    final scope = _sourceScope = homeRailScope(activeProvider);
+    final mangaScope = _mangaScope = _mangaScopeFor(activeProvider, manga);
+    final generation = _fetchGeneration;
+    scheduleMicrotask(() {
+      if (ref.mounted && generation == _fetchGeneration) {
+        unawaited(_fetch(activeProvider, manga, keepCurrent: true));
+      }
+    });
+    return _restore(scope, mangaScope) ?? const HomeLoading();
   }
 
-  static String _snapshotKey(String packageName) =>
-      'home_snapshot_$packageName';
+  static String _snapshotKey(String scope) => 'home_snapshot_$scope';
+  static String _newsKey(String scope) => 'home_news_snapshot_v1:$scope';
+  static String _chaptersKey(String scope) => 'home_chapters_snapshot_v1:$scope';
 
-  Map<String, List<MultimediaItem>>? _readSnapshot(String packageName) {
-    try {
-      final raw = ref
-          .read(storageServiceProvider)
-          .getString(_snapshotKey(packageName));
-      if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
+  bool _showsManga(AnimeWitcherProvider activeProvider) =>
+      originalHomeSource(activeProvider) == null
+      ? !ref.read(mangaHasOwnTabProvider)
+      : !ref.read(homeSectionPreferencesProvider).isHidden('manga_recent');
+
+  String? _mangaScopeFor(
+    AnimeWitcherProvider activeProvider,
+    AnimeWitcherProvider? manga,
+  ) => manga == null || !_showsManga(activeProvider)
+      ? null
+      : homeRailScope(manga);
+
+  HomeSuccess? _restore(String scope, String? mangaScope) {
+    final cache = ref.read(homeRailCacheProvider);
+    final data = cache.read(_snapshotKey(scope), (decoded) {
       final rows = decoded is Map ? decoded['rows'] : null;
-      if (rows is! Map || rows.isEmpty) return null;
+      if (rows is! Map) return null;
       return <String, List<MultimediaItem>>{
         for (final entry in rows.entries)
-          if (entry.value is List)
-            '${entry.key}': <MultimediaItem>[
-              for (final item in entry.value as List)
-                if (item is Map<String, dynamic>) MultimediaItem.fromJson(item),
-            ],
+          if (entry.key is String && entry.value is List)
+            (entry.key as String): readHomeCards(entry.value),
       };
-    } catch (_) {
-      // An unreadable snapshot only costs the instant start.
-      return null;
-    }
+    }) ?? const <String, List<MultimediaItem>>{};
+    final news = cache.read(_newsKey(scope), _readNews) ?? const <NewsItem>[];
+    final manga = _restoreManga(cache, mangaScope);
+    return _hasCards(data, news, manga)
+        ? HomeSuccess(data, news: news, latestManga: manga)
+        : null;
   }
 
-  void _saveSnapshot(
-    String packageName,
-    Map<String, List<MultimediaItem>> rows,
+  static List<MangaLatestChapter> _restoreManga(HomeRailCache cache, String? scope) =>
+      scope == null
+      ? const []
+      : cache.read(_chaptersKey(scope), _readChapters) ?? const [];
+
+  static List<NewsItem>? _readNews(Object? decoded) {
+    if (decoded is! List) return null;
+    return [
+      for (final row in decoded)
+        if (row is Map && row['id'] is String && row['title'] is String &&
+            row['imageUrl'] is String)
+          NewsItem(
+            id: row['id'] as String,
+            title: row['title'] as String,
+            imageUrl: row['imageUrl'] as String,
+            newsUrl: row['newsUrl'] as String?,
+            animeId: row['animeId'] as String?,
+            docRef: row['docRef'] as String?,
+            publishedAt: DateTime.tryParse(row['publishedAt'] as String? ?? ''),
+          ),
+    ];
+  }
+
+  static List<MangaLatestChapter>? _readChapters(Object? decoded) {
+    if (decoded is! List) return null;
+    final chapters = <MangaLatestChapter>[];
+    for (final row in decoded) {
+      if (row is! Map || row['manga'] is! Map<String, dynamic>) continue;
+      final chapter = MangaChapter.fromJson(row['chapter']);
+      if (chapter == null) continue;
+      chapters.add(MangaLatestChapter(
+        manga: MultimediaItem.fromJson(row['manga'] as Map<String, dynamic>),
+        chapter: chapter,
+      ));
+    }
+    return chapters;
+  }
+
+  static bool _hasCards(
+    Map<String, List<MultimediaItem>> data,
+    List<NewsItem> news,
+    List<MangaLatestChapter> manga,
+  ) => news.isNotEmpty || manga.isNotEmpty || data.values.any((row) => row.isNotEmpty);
+
+  static Map<String, List<MultimediaItem>> _applyMedia(
+    Map<String, List<MultimediaItem>> incoming,
+    Map<String, List<MultimediaItem>> previous,
   ) {
-    if (rows.isEmpty) return;
-    try {
-      // The encoder calls each item's toJson while walking its shelf.
-      // Avoid retaining a second catalogue of serialized rows in memory.
-      final encoded = jsonEncode(<String, dynamic>{'rows': rows});
-      final storage = ref.read(storageServiceProvider);
-      final key = _snapshotKey(packageName);
-      try {
-        // Compare the full serialized snapshot, not MultimediaItem equality,
-        // which intentionally excludes some metadata rendered on Home.
-        if (storage.getString(key) == encoded) return;
-      } catch (_) {
-        // An older malformed entry should still be replaced below.
-      }
-      unawaited(storage.setString(key, encoded).catchError((_) {}));
-    } catch (_) {}
+    if (incoming is! ProviderHomeFeed) return incoming;
+    return {
+      for (final entry in incoming.entries)
+        entry.key: incoming.failedRows.contains(entry.key)
+            ? previous[entry.key] ?? entry.value
+            : entry.value,
+      for (final name in {...incoming.failedRows, ...incoming.skippedRows})
+        if (!incoming.containsKey(name))
+          if (previous[name] case final kept?) name: kept,
+    };
   }
 
   /// Retry after an offline/error screen. Do not reconnect the shared native
@@ -196,12 +268,8 @@ class HomeData extends _$HomeData {
     }
   }
 
-  /// Loads home sections.
-  ///
-  /// When [keepCurrent] is true and the page already has data, the visible
-  /// lists stay on screen while the request runs. Pull-to-refresh, tab
-  /// return, and account sync use that path so the home page does not flash
-  /// its loading shimmer.
+  /// Loads Home without clearing usable rows from the same source/policy.
+  /// [keepCurrent] also keeps a settled empty result during normal refreshes.
   Future<void> fetch({bool keepCurrent = false}) async {
     final active = ref.read(activeProviderProvider);
     return _fetch(
@@ -217,19 +285,38 @@ class HomeData extends _$HomeData {
     required bool keepCurrent,
   }) async {
     final generation = ++_fetchGeneration;
-    final previous = keepCurrent && state is HomeSuccess
-        ? state as HomeSuccess
-        : null;
-    final preserveCurrent = previous != null;
-    if (!preserveCurrent) {
-      state = const HomeLoading();
-    }
-
     _nativeDemand = _demandFor(activeProvider, mangaProvider);
     if (activeProvider == null) {
-      if (!ref.mounted || generation != _fetchGeneration) return;
+      _sourceScope = null;
+      _mangaScope = null;
       state = const HomeNoProvider();
       return;
+    }
+
+    final scope = homeRailScope(activeProvider);
+    final mangaScope = _mangaScopeFor(activeProvider, mangaProvider);
+    final cache = ref.read(homeRailCacheProvider);
+    final oldState = state;
+    final matching = _sourceScope == scope && oldState is HomeSuccess
+        ? oldState
+        : null;
+    final previous = matching == null
+        ? _restore(scope, mangaScope)
+        : _mangaScope == mangaScope
+        ? matching
+        : HomeSuccess(
+            matching.data,
+            news: matching.news,
+            latestManga: _restoreManga(cache, mangaScope),
+          );
+    _sourceScope = scope;
+    _mangaScope = mangaScope;
+    final usable = previous != null &&
+        (keepCurrent || _hasCards(previous.data, previous.news, previous.latestManga));
+    if (!usable) {
+      if (oldState is! HomeLoading) state = const HomeLoading();
+    } else if (!identical(previous, oldState)) {
+      state = previous!;
     }
 
     if (_nativeDemand != null) {
@@ -239,94 +326,92 @@ class HomeData extends _$HomeData {
     }
 
     final original = originalHomeSource(activeProvider);
-    final preferences = original == null
-        ? null
-        : ref.read(homeSectionPreferencesProvider);
-    bool showManga() => original == null
-        ? !ref.read(mangaHasOwnTabProvider)
-        : !ref.read(homeSectionPreferencesProvider).isHidden('manga_recent');
+    final preferences = original == null ? null : ref.read(homeSectionPreferencesProvider);
+    bool current() => ref.mounted && generation == _fetchGeneration;
+    bool showsNews() => original == null || !ref.read(homeSectionPreferencesProvider).isHidden('news');
 
-    // News and the new manga chapters are asked for alongside the anime
-    // rows, but the page does not wait for them: it shows as soon as its own
-    // rows are in, and the other two join it when they land. Held back, the
-    // page opened only when the slowest of the three answered.
-    final news = preferences?.isHidden('news') == true
-        ? Future<ProviderNewsPage?>.value()
-        : _orNull(() => activeProvider.getHomeNewsPage(limit: 10));
-    MangaLatestChapterPage? mangaPage;
-    // Manga may arrive before or after the anime home request.
-    if (mangaProvider != null && showManga()) {
+    // Paint known cached rails during refresh, but keep the historical cold
+    // catalogue gate when there is no snapshot yet. Side data that lands
+    // first joins the initial catalogue result instead of displacing its
+    // loading surface; it still has independent persistence for future boots.
+    List<NewsItem>? retrievedNews;
+    List<MangaLatestChapter>? retrievedManga;
+    if (showsNews()) {
+      unawaited(
+        _orNull(() => activeProvider.getHomeNewsPage(limit: 10)).then((page) {
+          if (page == null || !current() || !showsNews()) return;
+          final news = List<NewsItem>.unmodifiable(page.items.take(10));
+          cache.write(_newsKey(scope), news.isEmpty ? null : [
+            for (final item in news) {
+              'id': item.id,
+              'title': item.title,
+              'imageUrl': item.imageUrl,
+              'newsUrl': item.newsUrl,
+              'animeId': item.animeId,
+              'docRef': item.docRef,
+              'publishedAt': item.publishedAt?.toIso8601String(),
+            },
+          ]);
+          retrievedNews = news;
+          final shown = state;
+          if (shown is! HomeSuccess ||
+              (news.isEmpty && shown.news.isEmpty)) return;
+          state = HomeSuccess(
+            shown.data,
+            news: news,
+            latestManga: shown.latestManga,
+          );
+        }),
+      );
+    }
+    if (mangaProvider != null && mangaScope != null) {
       unawaited(
         _orNull(() => mangaProvider.getLatestMangaPage(limit: 20)).then((page) {
-          if (!ref.mounted ||
-              page == null ||
-              generation != _fetchGeneration ||
-              !showManga()) {
-            return;
-          }
-          mangaPage = page;
-          final current = state;
-          if (current is HomeSuccess &&
-              (current.latestManga.isNotEmpty || page.items.isNotEmpty)) {
-            state = HomeSuccess(
-              current.data,
-              news: current.news,
-              latestManga: page.items,
-            );
-          }
+          if (page == null || !current() || !_showsManga(activeProvider)) return;
+          final manga = List<MangaLatestChapter>.unmodifiable(page.items.take(20));
+          cache.write(_chaptersKey(mangaScope), manga.isEmpty ? null : [
+            for (final item in manga) {'manga': item.manga, 'chapter': item.chapter},
+          ]);
+          retrievedManga = manga;
+          final shown = state;
+          if (shown is! HomeSuccess ||
+              (manga.isEmpty && shown.latestManga.isEmpty)) return;
+          state = HomeSuccess(
+            shown.data,
+            news: shown.news,
+            latestManga: manga,
+          );
         }),
       );
     }
 
     try {
-      final items =
-          original != null &&
-              preferences != null &&
-              preferences.hidden.isNotEmpty
+      final incoming = original != null && preferences != null && preferences.hidden.isNotEmpty
           ? await original.getOfficialHomeMedia(
               includeSection: (id) => !preferences.isHidden(id),
             )
           : await activeProvider.getHome();
-      if (!ref.mounted || generation != _fetchGeneration) return;
-      _saveSnapshot(activeProvider.packageName, items);
+      if (!current()) return;
+      final before = state;
+      final shown = before is HomeSuccess ? before : null;
+      final items = _applyMedia(incoming, shown?.data ?? const {});
+      cache.write(_snapshotKey(scope), items.isEmpty ? null : {'rows': items});
       state = HomeSuccess(
         items,
-        news: previous?.news ?? const <NewsItem>[],
-        latestManga: !showManga()
-            ? const <MangaLatestChapter>[]
-            : mangaPage?.items ??
-                  previous?.latestManga ??
-                  const <MangaLatestChapter>[],
+        news: retrievedNews ?? shown?.news ?? const [],
+        latestManga: _showsManga(activeProvider)
+            ? retrievedManga ?? shown?.latestManga ?? const []
+            : const [],
       );
     } catch (e) {
-      if (!ref.mounted || generation != _fetchGeneration) return;
+      if (!current()) return;
       _nativeDemand = null;
-      if (preserveCurrent) {
+      if (state is HomeSuccess) {
         _lastPreservedFailureGeneration = generation;
         return;
       }
       state = HomeError(e.toString());
-      return;
     }
-
-    // A failed side request keeps what the page already shows.
-    unawaited(
-      news.then((page) {
-        if (!ref.mounted || generation != _fetchGeneration || page == null) {
-          return;
-        }
-        final current = state;
-        if (current is! HomeSuccess) return;
-        // An optional source with no headlines must not rebuild the whole
-        // Home page. Still publish when an empty page clears old headlines.
-        if (current.news.isEmpty && page.items.isEmpty) return;
-        state = HomeSuccess(
-          current.data,
-          news: page.items,
-          latestManga: current.latestManga,
-        );
-      }),
-    );
   }
 
   static Future<T?> _orNull<T>(Future<T> Function() request) async {

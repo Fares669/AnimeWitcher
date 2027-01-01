@@ -338,7 +338,11 @@ class _ApplePersistentGlassHeaderScopeState
 
   @override
   Widget build(BuildContext context) {
-    WidgetsBinding.instance.addPostFrameCallback((_) => _publish());
+    // The native header is retired on every platform. There is no route
+    // item to publish per rebuild while it is disabled.
+    if (appleUsesPersistentLiquidGlassHeader) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _publish());
+    }
     return widget.child;
   }
 
@@ -372,6 +376,7 @@ class _ApplePersistentGlassHeaderOverlayState
     'com.animewitcher.app/persistent_glass_header',
   );
 
+  bool _nativeHeaderAttached = false;
   bool _syncScheduled = false;
   String? _lastNativeSignature;
   ApplePersistentGlassHeaderConfig? _lastRenderedActionConfig;
@@ -379,6 +384,10 @@ class _ApplePersistentGlassHeaderOverlayState
   @override
   void initState() {
     super.initState();
+    // Do not install an unused platform-message handler or controller
+    // listener on the root of every Flutter app while this feature is off.
+    if (!_usesNativeAppleLiquidGlass) return;
+    _nativeHeaderAttached = true;
     applePersistentGlassHeaderController.addListener(_handleHeaderChanged);
     _nativeHeaderChannel.setMethodCallHandler(_handleNativeHeaderCall);
     WidgetsBinding.instance.addPostFrameCallback((_) => _scheduleNativeSync());
@@ -518,7 +527,7 @@ class _ApplePersistentGlassHeaderOverlayState
   }
 
   void _scheduleNativeSync() {
-    if (!mounted || _syncScheduled) return;
+    if (!_nativeHeaderAttached || !mounted || _syncScheduled) return;
     _syncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _syncScheduled = false;
@@ -534,8 +543,11 @@ class _ApplePersistentGlassHeaderOverlayState
 
   @override
   void dispose() {
-    applePersistentGlassHeaderController.removeListener(_handleHeaderChanged);
-    _nativeHeaderChannel.setMethodCallHandler(null);
+    if (_nativeHeaderAttached) {
+      applePersistentGlassHeaderController.removeListener(_handleHeaderChanged);
+      _nativeHeaderChannel.setMethodCallHandler(null);
+      _nativeHeaderAttached = false;
+    }
     super.dispose();
   }
 
@@ -1731,6 +1743,9 @@ class BlurredMenuPanel extends StatelessWidget {
     this.iconForValue,
     this.leadingBuilder,
     this.readableSortRows = false,
+    this.opaqueSurface = false,
+    this.wrapLabels = false,
+    this.rowsEnabled = true,
   });
 
   final List<AppleNativeMenuItem> items;
@@ -1753,59 +1768,81 @@ class BlurredMenuPanel extends StatelessWidget {
   /// technology. Other glass menus keep their existing compact appearance.
   final bool readableSortRows;
 
+  /// Inline menus retain the same rows, border and radius without a blur.
+  /// Existing popup callers continue to use the original translucent panel.
+  final bool opaqueSurface;
+
+  /// Preserve the compact menu typography/glyph spacing, but allow a choice
+  /// to wrap on narrower screens or with larger accessibility text.
+  final bool wrapLabels;
+
+  /// Prevent duplicate mutations while an inline menu's operation settles.
+  final bool rowsEnabled;
+
   static const double _radius = 16;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final radius = BorderRadius.circular(_radius);
+    final borderColor = scheme.onSurfaceVariant.withValues(alpha: 0.12);
+    final rows = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final item in items)
+          _MenuRow(
+            item: item,
+            // A tick in the same colour as every other glyph was not
+            // enough to pick out at a glance; the chosen row is filled
+            // and coloured so it reads before the icons do.
+            selected: selectedValue == item.value,
+            tint: tint,
+            readable: readableSortRows,
+            wrapLabels: wrapLabels,
+            // An item may name a Material icon, an iOS symbol that
+            // maps to one, or neither; the caller's fallback is the
+            // last resort so no row is left without a glyph.
+            fallbackIcon:
+                item.icon ??
+                _materialIconForSystemImage(item.systemImage) ??
+                iconForValue?.call(item.value) ??
+                fallbackIcon,
+            leadingBuilder: leadingBuilder,
+            onTap: rowsEnabled ? () => onPick(item.value) : null,
+          ),
+      ],
+    );
 
     // Legacy callers may use a disabled carrier, but its icon opacity must
     // not dim the live controls drawn inside the panel.
     return IconTheme.merge(
       data: const IconThemeData(opacity: 1),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(
-                alpha: readableSortRows ? 0.96 : 0.5,
+      child: opaqueSurface
+          ? Material(
+              color: scheme.surfaceContainerHighest,
+              shape: RoundedRectangleBorder(
+                borderRadius: radius,
+                side: BorderSide(color: borderColor),
               ),
+              clipBehavior: Clip.antiAlias,
+              child: rows,
+            )
+          : ClipRRect(
               borderRadius: radius,
-              border: Border.all(
-                color: scheme.onSurfaceVariant.withValues(alpha: 0.12),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(
+                      alpha: readableSortRows ? 0.96 : 0.5,
+                    ),
+                    borderRadius: radius,
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: rows,
+                ),
               ),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final item in items)
-                  _MenuRow(
-                    item: item,
-                    // A tick in the same colour as every other glyph was not
-                    // enough to pick out at a glance; the chosen row is filled
-                    // and coloured so it reads before the icons do.
-                    selected: selectedValue == item.value,
-                    tint: tint,
-                    readable: readableSortRows,
-                    // An item may name a Material icon, an iOS symbol that
-                    // maps to one, or neither; the caller's fallback is the
-                    // last resort so no row is left without a glyph.
-                    fallbackIcon:
-                        item.icon ??
-                        _materialIconForSystemImage(item.systemImage) ??
-                        iconForValue?.call(item.value) ??
-                        fallbackIcon,
-                    leadingBuilder: leadingBuilder,
-                    onTap: () => onPick(item.value),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -1816,6 +1853,7 @@ class _MenuRow extends StatelessWidget {
     required this.selected,
     required this.tint,
     required this.readable,
+    required this.wrapLabels,
     required this.fallbackIcon,
     required this.leadingBuilder,
     required this.onTap,
@@ -1825,9 +1863,10 @@ class _MenuRow extends StatelessWidget {
   final bool selected;
   final Color tint;
   final bool readable;
+  final bool wrapLabels;
   final IconData fallbackIcon;
   final Widget Function(AppleNativeMenuItem item, Color color)? leadingBuilder;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1843,12 +1882,14 @@ class _MenuRow extends StatelessWidget {
         : readable
         ? scheme.onSurface
         : tint;
-    final labelColor = item.destructive || selected || readable ? color : null;
+    final labelColor =
+        item.destructive || selected || readable || wrapLabels ? color : null;
 
     final row = InkWell(
       onTap: onTap,
       child: Container(
-        constraints: readable ? const BoxConstraints(minHeight: 44) : null,
+        constraints:
+            readable || wrapLabels ? const BoxConstraints(minHeight: 44) : null,
         margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         decoration: selected
@@ -1870,8 +1911,8 @@ class _MenuRow extends StatelessWidget {
             Flexible(
               child: Text(
                 item.label,
-                maxLines: readable ? null : 1,
-                overflow: readable
+                maxLines: readable || wrapLabels ? null : 1,
+                overflow: readable || wrapLabels
                     ? TextOverflow.visible
                     : TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1886,12 +1927,12 @@ class _MenuRow extends StatelessWidget {
         ),
       ),
     );
-    if (!readable) return row;
+    if (!readable && !wrapLabels) return row;
     return Semantics(
       container: true,
       label: item.label,
       button: true,
-      enabled: true,
+      enabled: onTap != null,
       selected: selected,
       onTap: onTap,
       child: ExcludeSemantics(child: row),

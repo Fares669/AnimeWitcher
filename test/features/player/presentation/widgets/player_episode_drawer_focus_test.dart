@@ -1,19 +1,30 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
 
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
+import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
+import 'package:animewitcher/core/utils/download_progress_data.dart';
 import 'package:animewitcher/features/details/presentation/details_controller.dart';
+import 'package:animewitcher/features/details/presentation/download_launcher.dart';
 import 'package:animewitcher/features/details/presentation/downloaded_file_provider.dart';
+import 'package:animewitcher/features/details/presentation/widgets/episode_action_chip.dart';
+import 'package:animewitcher/features/library/presentation/download_progress_v2_provider.dart';
 import 'package:animewitcher/features/library/presentation/downloads_provider.dart';
 import 'package:animewitcher/features/player/presentation/player_controller.dart';
 import 'package:animewitcher/features/player/presentation/widgets/player_side_panel.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,12 +34,14 @@ part 'player_drawer_identity_cases.dart';
 part 'player_drawer_catalogue_cases.dart';
 part 'player_drawer_surface_cases.dart';
 part 'player_drawer_current_cases.dart';
+part 'player_drawer_highlight_work_cases.dart';
 
 void main() {
   group('drawer continuity', _registerDrawerContinuity);
   group('drawer surface', _registerDrawerSurface);
   group('drawer identity', _registerDrawerIdentity);
   group('drawer current affordance', _registerCurrentEpisodeAffordance);
+  group('C47 drawer highlight work', _registerDrawerHighlightWork);
   testWidgets('1018 missing active episode gives drawer Close keyboard focus', (
     t,
   ) async {
@@ -391,6 +404,12 @@ class _Fixture {
     ThemeData? theme,
     bool watched = false,
     Locale locale = const Locale('ar'),
+    DownloadsNotifier? downloadRows,
+    DownloadLauncher Function(Ref)? downloadLauncher,
+    HistoryRepository? history,
+    EpisodeWatchRepository? marks,
+    bool highlightProgress = false,
+    bool directional = false,
   }) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = size;
@@ -404,11 +423,19 @@ class _Fixture {
         playerControllerProvider.overrideWith(() => controller),
         detailsControllerProvider(detailsControllerKey(item.value.show))
             .overrideWith(_Details.new),
-        downloadsProvider.overrideWith(_Downloads.new),
+        downloadsProvider.overrideWith(() => downloadRows ?? _Downloads()),
         downloadedFilesProvider.overrideWith(() => files),
-        historyRepositoryProvider.overrideWithValue(_History()),
-        episodeWatchRepositoryProvider.overrideWithValue(_Watched(watched)),
+        historyRepositoryProvider.overrideWithValue(history ?? _History()),
+        episodeWatchRepositoryProvider.overrideWithValue(
+          marks ?? _Watched(watched),
+        ),
         notificationServiceProvider.overrideWithValue(notifications),
+        if (downloadLauncher != null)
+          downloadLauncherProvider.overrideWith(downloadLauncher),
+        if (highlightProgress)
+          downloadProgressProvider.overrideWith(
+            (ref) => ref.watch(_drawerHighlightProgress),
+          ),
       ],
     );
     addTearDown(container.dispose);
@@ -420,6 +447,14 @@ class _Fixture {
           locale: locale,
           supportedLocales: AppLocalizations.supportedLocales,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
+          builder: directional
+              ? (context, child) => MediaQuery(
+                  data: MediaQuery.of(context).copyWith(
+                    navigationMode: NavigationMode.directional,
+                  ),
+                  child: child!,
+                )
+              : null,
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(

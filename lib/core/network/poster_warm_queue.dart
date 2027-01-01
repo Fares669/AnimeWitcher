@@ -67,7 +67,17 @@ final class PosterWarmQueue {
     }
   }
 
+  /// A normal cache read already supplied a fresh raw file for this URL.
+  /// A waiting speculative job is redundant, but leave active work alone.
+  void noteRawFileAvailable(String url) {
+    _remember(url);
+    if (_admitted.contains(url) && _pending.remove(url)) {
+      _admitted.remove(url);
+    }
+  }
+
   void _remember(String url) {
+    _recent.remove(url);
     _recent.add(url);
     if (_recent.length > _maxRemembered) {
       _recent.remove(_recent.first);

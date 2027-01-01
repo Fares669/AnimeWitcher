@@ -17,6 +17,7 @@ import 'manga_reader_trailing_advance.dart';
 import 'manga_reader_visible_pages.dart';
 import 'manga_continuous_plain_layout.dart';
 import 'manga_continuous_zoom_surface.dart';
+import 'manga_paged_split_layout.dart';
 import 'manga_webtoon_double_layout.dart';
 
 class _ContinuousPagePart {
@@ -95,6 +96,56 @@ class _PlainContinuousEntries extends _OnDemandContinuousEntries {
     return _ContinuousEntry(
       _ContinuousPagePart(entry, MangaReaderPageSlice.full),
     );
+  }
+}
+
+/// Long single-page chapters with sparse wide pages keep only split indices
+/// and chapter seams. Compose the existing spread and divider projections
+/// instead of retaining one row and page part for every ordinary page.
+class _SplitContinuousEntries extends _OnDemandContinuousEntries {
+  _SplitContinuousEntries(
+    int pageCount,
+    Set<int> widePages,
+    this._rightFirst,
+    this._dividers,
+  ) : _splits = MangaPagedSplitLayout(
+         pageCount: pageCount,
+         widePages: widePages,
+       ) {
+    _rows = MangaContinuousPlainLayout(_splits.length, [
+      for (final page in _dividers.keys)
+        if (page >= 0 && page < pageCount) _splits.spreadForPage(page),
+    ]);
+  }
+
+  final MangaPagedSplitLayout _splits;
+  final bool _rightFirst;
+  final Map<int, Widget> _dividers;
+  late final MangaContinuousPlainLayout _rows;
+
+  @override
+  int get length => _rows.length;
+
+  @override
+  int rowForPage(int pageIndex) =>
+      pageIndex < 0 || pageIndex >= _splits.pageCount
+      ? 0
+      : _rows.rowForPage(_splits.spreadForPage(pageIndex));
+
+  @override
+  _ContinuousEntry operator [](int index) {
+    final spread = _rows.pageOrDividerAt(index);
+    if (spread < 0) {
+      final page = _splits.at(~spread).page;
+      return _ContinuousEntry.dividerEntry(_dividers[page]!, page);
+    }
+    final part = _splits.at(spread);
+    final slice = part.part == 0
+        ? MangaReaderPageSlice.full
+        : (part.part == 1) == _rightFirst
+        ? MangaReaderPageSlice.right
+        : MangaReaderPageSlice.left;
+    return _ContinuousEntry(_ContinuousPagePart(part.page, slice));
   }
 }
 
@@ -282,6 +333,16 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
             !doublePage &&
             (!splits || _wideImageSizes.isEmpty)
         ? _PlainContinuousEntries(key.pageCount, _entryDividers!)
+        : key.pageCount >= 128 &&
+              splits &&
+              _wideImageSizes.length + _entryDividers!.length <=
+                  key.pageCount ~/ 4
+        ? _SplitContinuousEntries(
+            key.pageCount,
+            _wideImageSizes.keys.toSet(),
+            key.splitRightFirst!,
+            _entryDividers!,
+          )
         : _buildEntries();
   }
 
@@ -407,16 +468,18 @@ class _MangaContinuousReaderState extends State<MangaContinuousReader>
   void _resetLoadBatches() {
     _loadBatches?.removeListener(_onLoadBatchChanged);
     _loadBatches?.dispose();
+    final packed = _settledPages.prefersPackedRestore;
     final batches = MangaReaderLoadBatchController(
       pageCount: widget.pages.length,
       initialPage: _sessionInitialPage,
       batchSize: widget.settings.pagePreloadAmount,
+      settledHistory: packed ? _settledPages : null,
     );
 
     // A rebuild is already scheduled. Replay prior completions before the
     // listener is attached so intermediate batches don't need a tail check.
-    final admittedBeforeReplay = batches.admittedPageCount;
-    _settledPages.visitAscending(batches.markSettled);
+    final admittedBeforeReplay = batches.initialAdmittedPageCount;
+    if (!packed) _settledPages.visitAscending(batches.markSettled);
     _loadBatches = batches..addListener(_onLoadBatchChanged);
     if (batches.admittedPageCount != admittedBeforeReplay) {
       checkTrailingProximitySoon();

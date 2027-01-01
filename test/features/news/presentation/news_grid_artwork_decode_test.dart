@@ -28,6 +28,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
+import 'package:file/file.dart' as package_file;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -36,11 +37,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../support/memory_storage_service.dart';
 
+const _nativeCoverUrl = 'https://fixture.invalid/news-native-cover.png';
 const _open = ValueKey('open-actual-news');
 const _compactBoundary = ValueKey('compact-news-pixels');
 const _coverageColor = Color(0xff244e9f);
@@ -57,6 +60,61 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
   @override
   Future<String?> getApplicationSupportPath() async => root;
+}
+
+class _MeasuredNewsFile implements package_file.File {
+  _MeasuredNewsFile(this.delegate, this.onRead);
+  final package_file.File delegate;
+  final void Function(int bytes) onRead;
+
+  @override
+  String get path => delegate.path;
+
+  @override
+  package_file.FileSystem get fileSystem => delegate.fileSystem;
+
+  @override
+  Future<Uint8List> readAsBytes() async {
+    final bytes = await delegate.readAsBytes();
+    onRead(bytes.length);
+    return bytes;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MeasuredNewsCache extends CacheManager {
+  _MeasuredNewsCache(super.config);
+  final fileEvents = <String, int>{};
+  final dartReads = <String, int>{};
+  final dartBytes = <String, int>{};
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) => super.getFileStream(
+    url,
+    key: key,
+    headers: headers,
+    withProgress: withProgress,
+  ).map((response) {
+    if (response is! FileInfo || url != _nativeCoverUrl) return response;
+    fileEvents.update(url, (count) => count + 1, ifAbsent: () => 1);
+    return FileInfo(
+      _MeasuredNewsFile(response.file, (bytes) {
+        dartReads.update(url, (count) => count + 1, ifAbsent: () => 1);
+        dartBytes.update(url, (count) => count + bytes, ifAbsent: () => bytes);
+      }),
+      response.source,
+      response.validTill,
+      response.originalUrl,
+      statusCode: response.statusCode,
+    );
+  });
 }
 
 class _FixtureHome extends HomeData {
@@ -225,7 +283,8 @@ void main() {
   late Directory directory;
   late PathProviderPlatform originalPaths;
   late BaseCacheManager originalCache;
-  late CacheManager localCache;
+  late _MeasuredNewsCache localCache;
+  late int nativeCoverBytes;
   final requests = <String, int>{};
   setUpAll(() async {
     directory = await Directory.systemTemp.createTemp('aw-news-grid-art-');
@@ -235,7 +294,7 @@ void main() {
     final coverage = await _png(_artSize, _coverageColor);
     final wide = await _png(_wideArtSize, _otherColor);
     final featured = await _png(_artSize, _coverageColor, patterned: true);
-    localCache = CacheManager(
+    localCache = _MeasuredNewsCache(
       Config(
         'aw_news_fixture',
         repo: JsonCacheInfoRepository(databaseName: 'aw_news_fixture'),
@@ -277,6 +336,7 @@ void main() {
     await localCache.getSingleFile(
       'https://fixture.invalid/news-compact-ultrawide.png',
     );
+    nativeCoverBytes = await (await localCache.getSingleFile(_nativeCoverUrl)).length();
   });
   tearDownAll(() async {
     CachedNetworkImageProvider.defaultCacheManager = originalCache;
@@ -287,6 +347,67 @@ void main() {
       PathProviderPlatform.instance = originalPaths;
     }
   });
+
+  testWidgets(
+    'native News cover avoids encoded Dart copies with identical key and pixels',
+    (tester) async {
+      final oldQuality = highQualityArtwork.value;
+      final oldPlatform = debugDefaultTargetPlatformOverride;
+      addTearDown(() {
+        highQualityArtwork.value = oldQuality;
+        debugDefaultTargetPlatformOverride = oldPlatform;
+        imageCache..clear()..clearLiveImages();
+      });
+      highQualityArtwork.value = true;
+      final keys = <Object>[];
+      Uint8List? nativePixels;
+      for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+        debugDefaultTargetPlatformOverride = platform;
+        imageCache..clear()..clearLiveImages();
+        final beforeFiles = localCache.fileEvents[_nativeCoverUrl] ?? 0;
+        final beforeReads = localCache.dartReads[_nativeCoverUrl] ?? 0;
+        final beforeBytes = localCache.dartBytes[_nativeCoverUrl] ?? 0;
+        await tester.pumpWidget(const MaterialApp(home: Scaffold(body: NewsCard(
+          item: NewsItem(id: 'native-cover', title: 'Cover', imageUrl: _nativeCoverUrl),
+          compact: false,
+          galleryCoverSize: (512, 256),
+        ))));
+        final raw = find.descendant(
+          of: find.byType(NewsCard),
+          matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null),
+        );
+        await _settleArt(tester, () => raw.evaluate().isNotEmpty);
+        final frame = tester.widget<RawImage>(raw.first).image!;
+        expect((frame.width, frame.height), (512, 288));
+        expect(tester.widget<RawImage>(raw.first).fit, BoxFit.cover);
+        final rgba = (await tester.runAsync(() => frame.toByteData(format: ui.ImageByteFormat.rawRgba)))!;
+        final pixels = Uint8List.sublistView(rgba);
+        expect(rgba.getUint32(0), 0x244e9fff);
+        expect(rgba.getUint32(rgba.lengthInBytes - 4), 0x244e9fff);
+        if (nativePixels == null) {
+          nativePixels = pixels;
+        } else {
+          expect(listEquals(nativePixels, pixels), isTrue);
+        }
+        final octo = tester.widget<OctoImage>(find.descendant(
+          of: find.byType(NewsCard),
+          matching: find.byType(OctoImage),
+        ));
+        final key = await octo.image.obtainKey(ImageConfiguration.empty);
+        keys.add(key);
+        expect(imageCache.statusForKey(key).keepAlive, isTrue);
+        final native = platform == TargetPlatform.linux;
+        expect((localCache.fileEvents[_nativeCoverUrl] ?? 0) - beforeFiles, 1);
+        expect((localCache.dartReads[_nativeCoverUrl] ?? 0) - beforeReads, native ? 0 : 1);
+        expect((localCache.dartBytes[_nativeCoverUrl] ?? 0) - beforeBytes, native ? 0 : nativeCoverBytes);
+        expect(requests['/news-native-cover.png'], 1);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      expect(keys[0], keys[1]);
+      expect(keys[0].hashCode, keys[1].hashCode);
+    },
+  );
 
   testWidgets('regenerated news cards share one static image scrim', (
     tester,

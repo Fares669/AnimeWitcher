@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:flutter/widgets.dart';
 
 import 'download_v2_models.dart';
@@ -46,7 +48,9 @@ final downloadSessionSummaryNotifier =
 /// Handles duplicate progress, completed pages, and overlapping chapters.
 final class DownloadSessionThroughputV2 {
   final Map<String, int> _highestBytesByTask = <String, int>{};
-  final List<({int timeMillis, int bytes})> _received = [];
+  final _received = ListQueue<({int timeMillis, int bytes})>();
+  int _receivedBytes = 0;
+  bool _receivedOrdered = true;
   int? _startedMillis;
   static const int _windowMillis = 3000;
 
@@ -63,13 +67,52 @@ final class DownloadSessionThroughputV2 {
     }
     if (bytes <= previous) return;
     _highestBytesByTask[taskId] = bytes;
-    _received.add((timeMillis: now, bytes: bytes - previous));
+    final delta = bytes - previous;
+    if (_receivedOrdered &&
+        _received.isNotEmpty &&
+        now < _received.last.timeMillis) {
+      _receivedOrdered = false;
+    }
+    _received.addLast((timeMillis: now, bytes: delta));
+    _receivedBytes += delta;
   }
 
   double sample({DateTime? at}) {
     final now = (at ?? DateTime.now()).millisecondsSinceEpoch;
-    _received.removeWhere((sample) => sample.timeMillis <= now - _windowMillis);
-    final bytes = _received.fold<int>(0, (sum, sample) => sum + sample.bytes);
+    final cutoff = now - _windowMillis;
+    if (_receivedOrdered) {
+      // Usually the window is ordered: inspect only the expired prefix and
+      // its first surviving sample; keep the running sum of accepted bytes.
+      while (_received.isNotEmpty) {
+        final sample = _received.first;
+        if (sample.timeMillis > cutoff) break;
+        _received.removeFirst();
+        _receivedBytes -= sample.bytes;
+      }
+    } else {
+      // A wall-clock correction (or an explicit out-of-order timestamp) can
+      // put an expired sample behind a newer one. Check every sample exactly
+      // as before, preserving survivor order; resume prefix eviction once
+      // the retained samples are ordered again.
+      int? previous;
+      var ordered = true;
+      final count = _received.length;
+      for (var index = 0; index < count; index++) {
+        final sample = _received.removeFirst();
+        if (sample.timeMillis <= cutoff) {
+          _receivedBytes -= sample.bytes;
+          continue;
+        }
+        final previousTime = previous;
+        if (previousTime != null && sample.timeMillis < previousTime) {
+          ordered = false;
+        }
+        previous = sample.timeMillis;
+        _received.addLast(sample);
+      }
+      _receivedOrdered = ordered;
+    }
+    final bytes = _receivedBytes;
     final started = _startedMillis;
     if (started == null || bytes == 0) return 0;
     final duration = (now - started).clamp(1000, _windowMillis);
@@ -79,6 +122,8 @@ final class DownloadSessionThroughputV2 {
   void clear() {
     _highestBytesByTask.clear();
     _received.clear();
+    _receivedBytes = 0;
+    _receivedOrdered = true;
     _startedMillis = null;
   }
 }

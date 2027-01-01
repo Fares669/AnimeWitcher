@@ -194,7 +194,7 @@ type Task struct {
 	watchedFetcher  fetcher.Fetcher
 	stopTick        chan struct{}
 	tickDone        chan struct{}
-	speedSamples    []speedSample
+	speedSamples    speedSampleWindow
 	lastSampleTime  time.Time
 	lastSampleBytes int64
 }

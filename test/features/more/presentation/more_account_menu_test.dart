@@ -1,6 +1,8 @@
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/features/manga/reader/manga_reader_settings_screen.dart';
@@ -8,6 +10,7 @@ import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/more/presentation/more_sidebar_shell.dart';
 import 'package:animewitcher/features/player/presentation/local_video_launcher.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
+import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/features/settings/presentation/app_version_provider.dart';
 import 'package:animewitcher/features/settings/presentation/cache_provider.dart';
 import 'package:animewitcher/features/settings/presentation/settings_screen.dart';
@@ -34,6 +37,8 @@ const _settings = 'الإعدادات';
 const _sideInsets = EdgeInsets.fromLTRB(55, 0, 52, 21);
 const _landscape = Size(844, 390);
 const _wide = Size(1000, 740);
+const _profileOptions = ValueKey('animewitcher-profile-options');
+const _profileSettings = ValueKey('animewitcher-profile-account-settings');
 const _active = AnimeWitcherProfile(
   documentId: 'offline-doc',
   uid: 'offline-user',
@@ -69,6 +74,26 @@ class _LocalAccount extends AnimeWitcherAccountController {
       state = AsyncData(AnimeWitcherAccountSnapshot(profile: profile));
 }
 
+class _LocalProfiles extends AnimeWitcherAccountService {
+  _LocalProfiles(
+    StorageService storage,
+    SecureTokenStorage secureStorage,
+    this.profile,
+  ) : super(storage: storage, secureStorage: secureStorage);
+
+  final AnimeWitcherProfile? profile;
+
+  @override
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async =>
+      AnimeWitcherPublicProfile(
+        documentId: documentId,
+        userName: profile?.userName?.trim().toLowerCase() ==
+                profile?.email?.toLowerCase()
+            ? null
+            : profile?.userName,
+      );
+}
+
 Future<_LocalAccount> _open(
   WidgetTester t, {
   Size size = const Size(390, 844),
@@ -81,13 +106,17 @@ Future<_LocalAccount> _open(
   addTearDown(t.view.reset);
   final account = _LocalAccount(profile);
   final memory = MemoryStorageService();
+  final secure = _MemoryOnly(memory);
   await t.pumpWidget(
     ProviderScope(
       overrides: [
         animeWitcherAccountControllerProvider.overrideWith(() => account),
+        animeWitcherAccountServiceProvider.overrideWithValue(
+          _LocalProfiles(memory, secure, profile),
+        ),
         accountNotificationCountProvider.overrideWith((_) async => 0),
         storageServiceProvider.overrideWithValue(memory),
-        secureTokenStorageProvider.overrideWithValue(_MemoryOnly(memory)),
+        secureTokenStorageProvider.overrideWithValue(secure),
         appVersionProvider.overrideWith((_) async => 'test'),
         cacheSizeProvider.overrideWith((_) async => 0),
       ],
@@ -290,16 +319,26 @@ void main() {
     },
   );
   testWidgets(
-    'An explicit reveal belongs to Account, not to the return to More',
+    'An explicit reveal belongs to private account settings, not the profile',
     (t) async {
       await _open(t);
       await t.tap(find.text(_name));
       await t.pumpAndSettle();
-      expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+      expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
       expect(find.text(_email), findsNothing);
+      expect(find.byTooltip('إظهار البريد'), findsNothing);
+      await t.tap(find.byKey(_profileOptions));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(_profileSettings));
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherAccountSettingsScreen), findsOneWidget);
       await t.tap(find.byTooltip('إظهار البريد'));
       await t.pumpAndSettle();
       expect(find.text(_email), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
+      expect(find.text(_email), findsNothing);
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
       expect(find.byType(MoreScreen), findsOneWidget);
@@ -308,24 +347,60 @@ void main() {
     },
   );
   testWidgets(
-    'Account does not bypass the eye with a username equal to the address',
+    'The wide profile never exposes an email as a display name',
     (t) async {
       await _open(
         t,
         size: _wide,
         profile: _active.copyWith(userName: _email),
       );
-      final page = find.byType(AnimeWitcherAccountScreen);
+      final page = find.byType(AnimeWitcherProfileScreen);
       expect(
         find.descendant(of: page, matching: find.text(_email)),
         findsNothing,
       );
       expect(
         find.descendant(of: page, matching: find.byTooltip('إظهار البريد')),
-        findsOneWidget,
+        findsNothing,
       );
     },
   );
+  testWidgets('desktop sidebar avatar returns to the own-profile pane', (
+    t,
+  ) async {
+    await _open(t, size: _wide);
+    expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
+    final sidebarList = find.descendant(
+      of: find.byType(MoreSidebarShell),
+      matching: find.byType(ListView),
+    ).first;
+    final sidebarScroll = find.descendant(
+      of: sidebarList,
+      matching: find.byType(Scrollable),
+    ).first;
+    final appearance = find.descendant(
+      of: sidebarList,
+      matching: find.text('المظهر واللغة'),
+    );
+    await t.scrollUntilVisible(
+      appearance,
+      180,
+      scrollable: sidebarScroll,
+    );
+    await t.pumpAndSettle();
+    expect(appearance.hitTestable(), findsOneWidget);
+    await t.tap(appearance.hitTestable());
+    await t.pumpAndSettle();
+    expect(find.byType(AnimeWitcherProfileScreen), findsNothing);
+    t.state<ScrollableState>(sidebarScroll).position.jumpTo(0);
+    await t.pumpAndSettle();
+    expect(find.byType(MoreSidebarHeader).hitTestable(), findsOneWidget);
+    await t.tap(find.byType(MoreSidebarHeader).hitTestable());
+    await t.pumpAndSettle();
+    expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
+    expect(find.byType(AnimeWitcherAccountSettingsScreen), findsNothing);
+    expect(find.byType(MoreScreen), findsOneWidget);
+  });
   testWidgets(
     'A live profile switch replaces the old masked identity and handles sign-out',
     (t) async {
@@ -409,7 +484,7 @@ void main() {
       final shell = t.getRect(find.byType(MoreSidebarShell));
       expect(shell.left, greaterThanOrEqualTo(_sideInsets.left));
       expect(shell.right, lessThanOrEqualTo(_wide.width - _sideInsets.right));
-      expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+      expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
     },
   );
   testWidgets(
@@ -430,7 +505,7 @@ void main() {
         insets: const EdgeInsets.symmetric(horizontal: 20),
       );
       expect(find.byType(MoreSidebarShell), findsOneWidget);
-      expect(find.byType(AnimeWitcherAccountScreen), findsOneWidget);
+      expect(find.byType(AnimeWitcherProfileScreen), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );

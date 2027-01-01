@@ -2,11 +2,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:octo_image/octo_image.dart';
 
 import 'package:animewitcher/core/account/account_providers.dart';
+import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
 import 'package:animewitcher/core/storage/episode_watch_repository.dart';
 import 'package:animewitcher/core/storage/history_repository.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
@@ -68,6 +72,18 @@ class _CompletedDownloadEpisodeCardState
   String? _episodePosterUrl;
   String? _thumbnailFallbackUrl;
   bool _mayShowPendingFallback = false;
+  Widget? _presentation;
+  ({
+    String title,
+    String numberLabel,
+    String description,
+    EpisodeWatchPresentation watch,
+  })? _presentationInputs;
+
+  void _forgetPresentation() {
+    _presentation = null;
+    _presentationInputs = null;
+  }
 
   @override
   void initState() {
@@ -78,6 +94,9 @@ class _CompletedDownloadEpisodeCardState
   @override
   void didUpdateWidget(covariant CompletedDownloadEpisodeCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // A new parent configuration may contain new actions, selection, focus,
+    // metadata or artwork. Never keep the old surface through that update.
+    _forgetPresentation();
     if (oldWidget.item.id != widget.item.id ||
         oldWidget.item.logicalId != widget.item.logicalId ||
         oldWidget.item.artworkMetadataVerified !=
@@ -90,12 +109,20 @@ class _CompletedDownloadEpisodeCardState
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _forgetPresentation();
+  }
+
+  @override
   void dispose() {
     _artworkGraceTimer?.cancel();
+    _forgetPresentation();
     super.dispose();
   }
 
   void _loadArtwork() {
+    _forgetPresentation();
     _artworkGraceTimer?.cancel();
     _artworkGraceTimer = null;
     _mayShowPendingFallback = false;
@@ -123,7 +150,12 @@ class _CompletedDownloadEpisodeCardState
     // holds it for the same grace period as the completed-group poster.
     _artworkGraceTimer = Timer(_localArtworkGrace, () {
       _artworkGraceTimer = null;
-      if (mounted) setState(() => _mayShowPendingFallback = true);
+      if (mounted) {
+        setState(() {
+          _mayShowPendingFallback = true;
+          _forgetPresentation();
+        });
+      }
     });
     void cancelGrace() {
       if (!identical(_artwork, artwork)) return;
@@ -227,6 +259,26 @@ class _CompletedDownloadEpisodeCardState
           ).primary;
     final description = episode?.description?.trim() ?? '';
     final watchState = _watchPresentation(context, _historyItemForSeries());
+    // Keep every existing authoritative repository read. Local playback
+    // progress can change before a history publication, so the projection
+    // above must remain fresh even on unrelated root builds. Only retain the
+    // actual visual configuration of an unchanged, ordinary saved episode.
+    // Provider subtypes and episode-less legacy rows take the original path.
+    final canRetain =
+        widget.item.runtimeType == DownloadItem &&
+        widget.item.item.runtimeType == MultimediaItem &&
+        episode?.runtimeType == Episode;
+    final inputs = (
+      title: episodeTitle,
+      numberLabel: episodeNumberLabel,
+      description: description,
+      watch: watchState,
+    );
+    if (canRetain &&
+        _presentation != null &&
+        _presentationInputs == inputs) {
+      return _presentation!;
+    }
     final normalCardColor = theme.colorScheme.surfaceContainerLow;
     final watchedCardColor = Color.alphaBlend(
       Colors.black.withValues(
@@ -371,7 +423,14 @@ class _CompletedDownloadEpisodeCardState
         ),
       ),
     );
-    return CardFlightSource(child: surface);
+    final presentation = CardFlightSource(child: surface);
+    if (canRetain) {
+      _presentationInputs = inputs;
+      _presentation = presentation;
+    } else {
+      _forgetPresentation();
+    }
+    return presentation;
   }
 
   Widget _deleteAction(BuildContext context) {
@@ -485,8 +544,15 @@ class _CompletedDownloadEpisodeCardState
     return ArtworkDecode(
       paintedWidth: _thumbnailWidth,
       sizeHighQualityToDisplay: true,
-      builder: (context, decodeWidth) => CachedNetworkImage(
-        imageUrl: imageUrl,
+      builder: (context, decodeWidth) => OctoImage(
+        // An owned thumbnail is handled above. For the bounded public
+        // fallback, decode the same default-cache file without a Dart
+        // copy of its full encoded contents on supported native targets.
+        image: !kIsWeb &&
+                defaultTargetPlatform != TargetPlatform.windows &&
+                decodeWidth != null
+            ? QueuedPosterImageProvider.defaultCacheDisk(imageUrl)
+            : CachedNetworkImageProvider(imageUrl),
         fit: BoxFit.cover,
         width: double.infinity,
         height: double.infinity,
@@ -494,9 +560,9 @@ class _CompletedDownloadEpisodeCardState
         filterQuality: FilterQuality.medium,
         fadeInDuration: Duration.zero,
         fadeOutDuration: Duration.zero,
-        useOldImageOnUrlChange: true,
-        placeholder: (_, _) => ColoredBox(color: placeholderColor),
-        errorWidget: (_, _, _) => episodePosterUrl != null
+        gaplessPlayback: true,
+        placeholderBuilder: (_) => ColoredBox(color: placeholderColor),
+        errorBuilder: (_, _, _) => episodePosterUrl != null
             ? ColoredBox(color: placeholderColor)
             : const ThumbnailErrorPlaceholder(),
       ),

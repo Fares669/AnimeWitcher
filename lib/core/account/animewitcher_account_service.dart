@@ -19,8 +19,10 @@ import 'animewitcher_account_models.dart';
 import 'animewitcher_account_payload.dart';
 import 'animewitcher_character_models.dart';
 import 'animewitcher_comment_models.dart';
+import 'animewitcher_discussion_report.dart';
 import 'animewitcher_episode_rating.dart';
 import 'animewitcher_notification_models.dart';
+import 'animewitcher_profile_document_id.dart';
 import 'animewitcher_sync_conflict.dart';
 import 'animewitcher_sync_ids.dart';
 import 'animewitcher_title_report.dart';
@@ -28,6 +30,8 @@ import 'firebase_auth_rest_client.dart';
 import 'firebase_functions_rest_client.dart';
 import 'firebase_storage_rest_client.dart';
 import 'firestore_rest_client.dart';
+
+part 'animewitcher_public_profile.dart';
 
 /// Opaque, account- and shelf-bound position in a remote library.
 class AnimeWitcherLibraryCursor {
@@ -40,6 +44,7 @@ class AnimeWitcherLibraryCursor {
     this.manga,
     this.total,
     this.loaded,
+    this.totalIsConfirmed,
   );
   final FirestoreDocument document;
   final String uid;
@@ -49,6 +54,7 @@ class AnimeWitcherLibraryCursor {
   final bool manga;
   final int total;
   final int loaded;
+  final bool totalIsConfirmed;
 }
 
 class AnimeWitcherLibraryPage {
@@ -56,10 +62,12 @@ class AnimeWitcherLibraryPage {
     required this.items,
     required this.total,
     required this.nextCursor,
+    this.incomplete = false,
   });
   final List<MultimediaItem> items;
   final int total;
   final AnimeWitcherLibraryCursor? nextCursor;
+  final bool incomplete;
   bool get hasMore => nextCursor != null;
 }
 
@@ -92,13 +100,15 @@ class AnimeWitcherAccountService {
     FirebaseStorageRestClient? cloudStorage,
     FirebaseFunctionsRestClient? functions,
     AppDiagnostics? diagnostics,
+    JsonDecoder pendingWatchedDecoder = const JsonDecoder(),
   }) : _storage = storage,
        _secureStorage = secureStorage,
        _auth = auth ?? FirebaseAuthRestClient(),
        _firestore = firestore ?? FirestoreRestClient(),
        _cloudStorage = cloudStorage ?? FirebaseStorageRestClient(),
        _functions = functions ?? FirebaseFunctionsRestClient(),
-       _diagnostics = diagnostics ?? appDiagnostics;
+       _diagnostics = diagnostics ?? appDiagnostics,
+       _pendingWatchedDecoder = pendingWatchedDecoder;
 
   static const String _sessionKey = 'animewitcher_account_session_v1';
   static const String _profileKey = 'animewitcher_account_profile_v1';
@@ -126,6 +136,11 @@ class AnimeWitcherAccountService {
   final FirebaseStorageRestClient _cloudStorage;
   final FirebaseFunctionsRestClient _functions;
   final AppDiagnostics _diagnostics;
+  final JsonDecoder _pendingWatchedDecoder;
+  static const _maxPendingWatchedRows = 2048;
+  static const _maxPendingWatchedRawLength = 1024 * 1024;
+  ({_AnimeMembershipOwner owner, String raw, Set<String> ids})?
+      _pendingWatchedProjection;
   AnimeWitcherSession? _session;
   AnimeWitcherProfile? _profile;
   DateTime? _lastSyncAt;
@@ -207,6 +222,280 @@ class AnimeWitcherAccountService {
         _ownedProfileDocumentIds.contains(comment.userId);
   }
 
+  /// Match the native profile document ID, including verified legacy aliases.
+  /// A name, email or Firebase Auth UID is not a profile lookup key.
+  bool ownsProfileDocument(String documentId) =>
+      _animeMembershipOwner != null &&
+      isAnimeWitcherProfileDocumentId(documentId) &&
+      (_profile!.documentId == documentId ||
+          _ownedProfileDocumentIds.contains(documentId));
+
+  /// Read the original app's public profile projection without exposing the
+  /// account document or combining records by a guessed identity.
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async {
+    _checkPublicProfileId(documentId);
+    final viewer = _animeMembershipOwner;
+    try {
+      return await _publicProfileRequest(
+        (token, check) => _readPublicProfile(documentId, token, check),
+      );
+    } on AnimeWitcherAccountException {
+      final owner = _profile;
+      // An offline owner may still open their own page from cached profile
+      // fields. Never fall back to a previously seen visitor's details.
+      if (viewer != null &&
+          viewer == _animeMembershipOwner &&
+          owner?.documentId == documentId) {
+        return AnimeWitcherPublicProfile.fromCachedOwner(owner!);
+      }
+      rethrow;
+    }
+  }
+
+  Future<AnimeWitcherPublicFavoritesPage> loadPublicProfileFavorites(
+    String documentId, {
+    FirestoreDocument? cursor,
+  }) async {
+    _checkPublicProfileId(documentId);
+    const pageSize = 12;
+    final collection = 'users/$documentId/fav_anime';
+    bool matchesCollection(FirestoreDocument row) =>
+        _publicProfileCatalogSegment(row.id) &&
+        row.path == '$collection/${row.id}';
+    if (cursor != null && !matchesCollection(cursor)) {
+      throw ArgumentError('Favorites cursor belongs to another profile.');
+    }
+    return _publicProfileSectionRequest((token, check) async {
+      await _requirePublicProfileSection(
+        documentId,
+        token,
+        check,
+        (profile) => profile.showFavorites,
+      );
+      final rows = await _firestore.queryPublicProfileFavorites(
+        collection,
+        token,
+        startAfter: cursor,
+        limit: pageSize,
+      );
+      check();
+      if (rows.any((row) => !matchesCollection(row))) {
+        throw const FormatException('Unexpected public favorites collection');
+      }
+      final ids = <String>{
+        for (final row in rows)
+          if (_publicProfileFavoriteId(row) case final String id) id,
+      };
+      final items = <MultimediaItem>[];
+      if (ids.isNotEmpty) {
+        final catalog = await _firestore.batchGetPublicProfileCatalog(
+          [for (final id in ids) 'anime_list/$id'],
+          token,
+        );
+        check();
+        final hideEcchi = _profile?.privacySettings.hideEcchiAnime == true;
+        for (final id in ids) {
+          final raw = catalog['anime_list/$id'];
+          if (raw == null) continue;
+          final fields = FirestoreValueCodec.decodeFields(raw)
+            ..remove('animewitcher_item');
+          if (hideEcchi && _publicProfileHasEcchiTag(fields['tags'])) continue;
+          final mapped = _animeItemFromCatalogFields(fields, id);
+          if (mapped == null) continue;
+          // Only catalog rows may supply poster metadata. Always link to the
+          // validated anime document, never to a favorite row's copied URL.
+          items.add(
+            mapped.copyWith(
+              url: AnimeWitcherSyncIds.mainUrl(id),
+              posterUrl: _publicProfileImageUrl(mapped.posterUrl) ?? '',
+              bannerUrl: _publicProfileImageUrl(mapped.bannerUrl) ?? '',
+            ),
+          );
+        }
+      }
+      return AnimeWitcherPublicFavoritesPage(
+        items: List.unmodifiable(items),
+        cursor: rows.isEmpty
+            ? cursor
+            : FirestoreDocument(
+                id: rows.last.id,
+                path: rows.last.path,
+                fields: {'date': rows.last.fields['date']},
+              ),
+        hasMore: rows.length == pageSize && rows.last.path != cursor?.path,
+      );
+    });
+  }
+
+  Future<AnimeWitcherPublicActivityPage> loadPublicProfileActivity(
+    String documentId, {
+    required AnimeWitcherSocialKind kind,
+    AnimeWitcherCommentSort sort = AnimeWitcherCommentSort.newest,
+    AnimeWitcherPublicActivityCursor? cursor,
+  }) async {
+    _checkPublicProfileId(documentId);
+    if (cursor != null &&
+        (cursor._target != documentId ||
+            cursor._kind != kind ||
+            cursor._sort != sort)) {
+      throw ArgumentError('Activity cursor belongs to another query.');
+    }
+    final reviews = kind == AnimeWitcherSocialKind.reviews;
+    final pageSize = reviews ? kAnimeWitcherReviewsPageSize : 20;
+    return _publicProfileSectionRequest((token, check) async {
+      final profile = await _requirePublicProfileSection(
+        documentId,
+        token,
+        check,
+        (profile) => reviews ? profile.showReviews : profile.showComments,
+      );
+      final rows = await _firestore.queryPublicProfileActivityCandidates(
+        collectionId: kind.name,
+        userId: documentId,
+        idToken: token,
+        orderField: sort.orderField,
+        descending: sort.descending,
+        startAfter: cursor?._boundary,
+        limit: pageSize,
+      );
+      check();
+      final publicRows = rows.where(
+        (row) =>
+            row.fields['user_id'] == documentId &&
+            row.fields['published'] == true &&
+            _publicProfileActivityPath(row, kind),
+      );
+      final byPath = {for (final row in publicRows) row.path: row};
+      final items = <AnimeWitcherComment>[];
+      if (byPath.isNotEmpty) {
+        final content = await _firestore.batchGetPublicProfileActivity(
+          byPath.keys.toList(growable: false),
+          token,
+        );
+        check();
+        for (final row in byPath.values) {
+          final raw = content[row.path];
+          if (raw == null) continue;
+          final fields = FirestoreValueCodec.decodeFields(raw);
+          if (fields['published'] != true || fields['user_id'] != documentId) {
+            continue;
+          }
+          final comment = AnimeWitcherComment.fromDocument(
+            FirestoreDocument(
+              id: row.id,
+              path: row.path,
+              // Never let a returned denormalized user map replace the safe
+              // public header's identity (especially a legacy email name).
+              fields: {...fields}..remove('user'),
+            ),
+            fallbackUserName: profile.userName,
+            fallbackUserPhotoUrl: profile.photoUrl,
+          );
+          if (comment.text.isNotEmpty) items.add(comment);
+        }
+      }
+      return AnimeWitcherPublicActivityPage(
+        items: List.unmodifiable(items),
+        cursor: rows.isEmpty
+            ? cursor
+            : AnimeWitcherPublicActivityCursor._(
+                documentId,
+                kind,
+                sort,
+                rows.last,
+              ),
+        hasMore: rows.length == pageSize &&
+            rows.last.path != cursor?._boundary.path,
+      );
+    });
+  }
+
+  void _checkPublicProfileId(String documentId) {
+    if (!isAnimeWitcherProfileDocumentId(documentId)) {
+      throw const AnimeWitcherAccountException(
+        'invalid-profile-id',
+        'This profile link is invalid.',
+      );
+    }
+  }
+
+  Future<T> _publicProfileRequest<T>(
+    Future<T> Function(String? token, void Function() check) read,
+  ) async {
+    final generation = _sessionGeneration;
+    final uid = _session?.uid;
+    final viewerDocumentId = _profile?.documentId;
+    void check() {
+      if (generation != _sessionGeneration ||
+          uid != _session?.uid ||
+          viewerDocumentId != _profile?.documentId) {
+        throw const AnimeWitcherAccountException(
+          'session-changed',
+          'The active account changed.',
+        );
+      }
+    }
+
+    Future<T> guardedRead(String? token) async {
+      check();
+      final result = await read(token, check);
+      check();
+      return result;
+    }
+
+    // The original client also opens a profile from guest comments.
+    // Firestore still decides whether a guest can read each public path.
+    return uid == null ? guardedRead(null) : _authenticated(guardedRead);
+  }
+
+  Future<AnimeWitcherPublicProfile?> _readPublicProfile(
+    String documentId,
+    String? token,
+    void Function() check,
+  ) async {
+    final path = 'users/$documentId';
+    final document = await _firestore.getPublicProfileDocument(path, token);
+    check();
+    if (document == null || document.path != path) return null;
+    return AnimeWitcherPublicProfile._fromFields(
+      documentId,
+      document.fields,
+      owner: ownsProfileDocument(documentId),
+    );
+  }
+
+  Future<AnimeWitcherPublicProfile> _requirePublicProfileSection(
+    String documentId,
+    String? token,
+    void Function() check,
+    bool Function(AnimeWitcherPublicProfile) isVisible,
+  ) async {
+    // Read the live visibility flags before every page. Neither an avatar
+    // payload nor a previously visible profile is authorization for a read.
+    final profile = await _readPublicProfile(documentId, token, check);
+    if (profile == null) {
+      throw const AnimeWitcherAccountException(
+        'profile-unavailable',
+        'This profile is not available.',
+      );
+    }
+    if (!isVisible(profile)) throw _publicProfileSectionPrivate;
+    return profile;
+  }
+
+  Future<T> _publicProfileSectionRequest<T>(
+    Future<T> Function(String? token, void Function() check) read,
+  ) async {
+    try {
+      return await _publicProfileRequest(read);
+    } on AnimeWitcherAccountException catch (error) {
+      if (error.code == 'permission-denied') {
+        throw _publicProfileSectionPrivate;
+      }
+      rethrow;
+    }
+  }
+
   /// Restores only the locally cached account state.
   ///
   /// This deliberately performs no network I/O so app startup can render the
@@ -231,6 +520,7 @@ class AnimeWitcherAccountService {
       _session = restoredSession;
       _profile = restoredProfile;
       _sessionGeneration++;
+      _pendingWatchedProjection = null;
     } catch (error) {
       if (kDebugMode) {
         debugPrint('[AnimeWitcherAccount] Cached restore failed: $error');
@@ -306,6 +596,7 @@ class AnimeWitcherAccountService {
 
       _session = refreshedSession;
       _profile = resolvedProfile;
+      _pendingWatchedProjection = null;
       await _persistSession();
       if (generation != _sessionGeneration || _session == null) {
         return snapshot;
@@ -381,6 +672,7 @@ class AnimeWitcherAccountService {
     );
     _session = session;
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     try {
       try {
         await _resolveProfile(
@@ -799,6 +1091,7 @@ class AnimeWitcherAccountService {
   ) async {
     _session = session;
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     try {
       _profile = await _resolveProfile(session, createIfMissing: false);
       await _persistSession();
@@ -1656,6 +1949,61 @@ class AnimeWitcherAccountService {
     );
   }
 
+  /// Opens a report form bound to the viewer who selected the content.
+  ///
+  /// The original app writes one report per viewer under the discussion
+  /// document. Using the same path on retry avoids creating duplicate reports.
+  Future<void> Function(AnimeWitcherDiscussionReportReason) beginDiscussionReport(
+    AnimeWitcherComment comment,
+  ) {
+    final profile = _profile;
+    final generation = _sessionGeneration;
+    if (profile == null || _session?.uid != profile.uid) {
+      throw const AnimeWitcherAccountException(
+        'not-signed-in',
+        'Sign in to AnimeWitcher to report a discussion.',
+      );
+    }
+    if (!animeWitcherCanReportDiscussion(comment) ||
+        !animeWitcherValidDiscussionReportId(profile.documentId) ||
+        ownsComment(comment)) {
+      throw const AnimeWitcherAccountException(
+        'invalid-report-target',
+        'This discussion cannot be reported.',
+      );
+    }
+
+    void requireCurrentReporter() {
+      if (_sessionGeneration != generation || !_isCurrentProfile(profile)) {
+        throw const AnimeWitcherAccountException(
+          'session-changed',
+          'Your account changed. Close and reopen the report.',
+        );
+      }
+    }
+
+    return (reason) async {
+      requireCurrentReporter();
+      await _authenticated((token) async {
+        requireCurrentReporter();
+        // Ownership aliases may finish loading while the sheet is open.
+        if (ownsComment(comment)) {
+          throw const AnimeWitcherAccountException(
+            'invalid-report-target',
+            'You cannot report your own discussion.',
+          );
+        }
+        await _firestore.setDocument(
+          '${comment.path}/reports/${profile.documentId}',
+          {'report': reason.name},
+          token,
+          merge: false,
+        );
+      });
+      requireCurrentReporter();
+    };
+  }
+
   /// Prepares one form submission. No network call is made until the returned
   /// callback runs. Even after a lost response, retrying the form writes the
   /// same report ID rather than posting a second report.
@@ -2509,6 +2857,25 @@ class AnimeWitcherAccountService {
         );
       });
       if (!isCurrent()) return;
+      // Every title still reads the current pending-delete journal. This
+      // synchronous batch can reuse its decoded rows only while the exact
+      // text stays unchanged, without retaining them across requests.
+      String? lastJournalRaw;
+      Map<String, Map<String, dynamic>>? lastJournalRows;
+      Map<String, Map<String, dynamic>> readPendingRows() {
+        final raw = _storage.getString(_pendingLibraryDeletesKey);
+        if (raw == lastJournalRaw) {
+          final cached = lastJournalRows;
+          if (cached != null) return cached;
+        }
+        lastJournalRows = null;
+        lastJournalRaw = null;
+        final rows = _tryDecodePendingMutations(raw) ??
+            <String, Map<String, dynamic>>{};
+        lastJournalRaw = raw;
+        return lastJournalRows = rows;
+      }
+
       for (final id in missing) {
         final fields = documents['$prefix$id'];
         if (fields == null) continue;
@@ -2518,6 +2885,7 @@ class AnimeWitcherAccountService {
           manga: false,
           categoryFields: FirestoreValueCodec.decodeFields(fields),
           favoriteExists: false,
+          readPendingRows: readPendingRows,
         );
         addWatching(id, answer.category);
       }
@@ -2656,7 +3024,7 @@ class AnimeWitcherAccountService {
         '${favorite ? 'fav' : 'user'}_${manga ? 'manga' : 'anime'}';
     final path = 'users/${profile.documentId}/$collection';
     final type = favorite ? null : _cloudType(category);
-    final (int total, List<FirestoreDocument> docs) = await _authenticated((
+    final (total, docs, totalIsConfirmed) = await _authenticated((
       token,
     ) async {
       final docsFuture = _firestore.queryLibraryDocumentsPage(
@@ -2667,7 +3035,7 @@ class AnimeWitcherAccountService {
         limit: 30,
       );
       if (cursor != null) {
-        return (cursor.total, await docsFuture);
+        return (cursor.total, await docsFuture, cursor.totalIsConfirmed);
       }
       final countFuture = _firestore
           .countLibraryDocuments(path, token, type: type)
@@ -2678,7 +3046,7 @@ class AnimeWitcherAccountService {
         // The first page already contains the entire shelf; avoid waiting on
         // the aggregation round-trip.
         unawaited(countFuture);
-        return (pageDocs.length, pageDocs);
+        return (pageDocs.length, pageDocs, true);
       }
       final counted = await countFuture;
       final effectiveTotal =
@@ -2689,7 +3057,7 @@ class AnimeWitcherAccountService {
                 mediaKindKey: manga ? 'manga' : 'anime',
               )[category.storageKey] ??
               pageDocs.length);
-      return (effectiveTotal, pageDocs);
+      return (effectiveTotal, pageDocs, counted != null);
     });
     final pendingDeletes = {
       for (final mutation in _readPendingMutations(
@@ -2899,8 +3267,11 @@ class AnimeWitcherAccountService {
     return AnimeWitcherLibraryPage(
       items: List.unmodifiable(resolved),
       total: visibleTotal,
+      incomplete: resolved.length < visibleDocs.length,
       nextCursor:
-          docs.length < 30 || (cursor?.loaded ?? 0) + docs.length >= total
+          docs.length < 30 ||
+              ((manga || category != LibraryCategory.watching || totalIsConfirmed) &&
+                  (cursor?.loaded ?? 0) + docs.length >= total)
           ? null
           : AnimeWitcherLibraryCursor._(
               docs.last,
@@ -2911,6 +3282,7 @@ class AnimeWitcherAccountService {
               manga,
               total,
               (cursor?.loaded ?? 0) + docs.length,
+              totalIsConfirmed,
             ),
     );
   }
@@ -3232,10 +3604,12 @@ class AnimeWitcherAccountService {
     required bool manga,
     required Map<String, dynamic>? categoryFields,
     required bool favoriteExists,
+    Map<String, Map<String, dynamic>> Function()? readPendingRows,
   }) {
-    final pending = _readPendingMutations(
-      manga ? _pendingMangaLibraryDeletesKey : _pendingLibraryDeletesKey,
-    )[_pendingMutationId(id)];
+    final pending = (readPendingRows?.call() ??
+        _readPendingMutations(
+          manga ? _pendingMangaLibraryDeletesKey : _pendingLibraryDeletesKey,
+        ))[_pendingMutationId(id)];
     final deleting =
         pending != null && _mutationBelongsToProfile(pending, profile);
     return (
@@ -3556,6 +3930,7 @@ class AnimeWitcherAccountService {
 
   Future<void> _clearLocalSession() async {
     _sessionGeneration++;
+    _pendingWatchedProjection = null;
     _session = null;
     _profile = null;
     _ownedProfileDocumentIds.clear();
@@ -3596,23 +3971,45 @@ class AnimeWitcherAccountService {
     }
   }
 
-  Map<String, Map<String, dynamic>> _readPendingMutations(String storageKey) {
-    final raw = _storage.getString(storageKey);
-    if (raw == null || raw.isEmpty) {
-      return <String, Map<String, dynamic>>{};
-    }
+  Map<String, Map<String, dynamic>> _readPendingMutations(String storageKey) =>
+      _tryDecodePendingMutations(_storage.getString(storageKey)) ??
+      <String, Map<String, dynamic>>{};
+
+  @visibleForTesting
+  void Function(int fieldCount, bool reused)? debugPendingMutationRowProjection;
+
+  Map<String, Map<String, dynamic>>? _tryDecodePendingMutations(
+    String? raw, {
+    JsonDecoder decoder = const JsonDecoder(),
+  }) {
+    if (raw == null || raw.isEmpty) return <String, Map<String, dynamic>>{};
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return <String, Map<String, dynamic>>{};
+      final decoded = decoder.convert(raw);
+      if (decoded is! Map) return null;
       final output = <String, Map<String, dynamic>>{};
+      final ownsDecodedRows = identical(decoder, const JsonDecoder());
       decoded.forEach((dynamic key, dynamic value) {
         if (value is Map) {
-          output[key.toString()] = Map<String, dynamic>.from(value);
+          final id = key.toString();
+          // The stock JSON decoder creates fresh string-keyed objects on
+          // every call. Each journal mutation still reads its own snapshot,
+          // but need not copy those rows again before the next write. Keep
+          // the original defensive conversion for injected/reviver decoders.
+          final row = ownsDecodedRows && value is Map<String, dynamic>
+              ? value
+              : Map<String, dynamic>.from(value);
+          output[id] = row;
+          assert(() {
+            debugPendingMutationRowProjection?.call(
+              row.length, identical(row, value),
+            );
+            return true;
+          }());
         }
       });
       return output;
     } catch (_) {
-      return <String, Map<String, dynamic>>{};
+      return null;
     }
   }
 
@@ -4861,13 +5258,52 @@ class AnimeWitcherAccountService {
     final animeId = AnimeWitcherSyncIds.animeIdFromUrl(mainUrl);
     final episodeId = AnimeWitcherSyncIds.episodeIdFromUrl(episodeUrl);
     if (animeId == null || episodeId == null) return false;
-    final mutation = _readPendingMutations(
-      _pendingWatchedKey,
-    )[_pendingMutationId(animeId, episodeId)];
+    final key = _pendingMutationId(animeId, episodeId);
+    final String? raw;
+    try {
+      raw = _storage.getString(_pendingWatchedKey);
+    } catch (_) {
+      _pendingWatchedProjection = null;
+      rethrow;
+    }
+    final owner = _animeMembershipOwner;
+    final cached = _pendingWatchedProjection;
+    if (owner != null && cached != null && cached.owner == owner && cached.raw == raw) {
+      return cached.ids.contains(key);
+    }
+    _pendingWatchedProjection = null;
+    final mutations = _tryDecodePendingMutations(raw, decoder: _pendingWatchedDecoder);
+    if (mutations == null) return false;
+    if (owner != null && owner == _animeMembershipOwner &&
+        raw != null && raw.isNotEmpty && raw.length <= _maxPendingWatchedRawLength &&
+        mutations.length <= _maxPendingWatchedRows) {
+      // Hold one bounded reference to the live wire value and only this
+      // session's eligible IDs. Never retain parsed mutation models here.
+      final ids = <String>{};
+      var canProject = true;
+      for (final entry in mutations.entries) {
+        final rawOwner = entry.value['owner_uid'];
+        // Leave unusual complex legacy owner values to the original point
+        // check; don't evaluate their toString on unrelated lookups.
+        if (rawOwner != null && rawOwner is! String && rawOwner is! num && rawOwner is! bool) {
+          canProject = false;
+          break;
+        }
+        final uid = _optionalString(rawOwner);
+        if (uid == null || uid == owner.uid) ids.add(entry.key);
+      }
+      if (canProject) {
+        _pendingWatchedProjection = (owner: owner, raw: raw, ids: Set<String>.unmodifiable(ids));
+        return ids.contains(key);
+      }
+    }
+    // Signed-out, malformed/oversize, or transitional owner paths preserve
+    // the exact original lookup and legacy owner-null behavior.
+    final mutation = mutations[key];
     if (mutation == null) return false;
-    final owner = _optionalString(mutation['owner_uid']);
+    final uid = _optionalString(mutation['owner_uid']);
     final currentUid = _profile?.uid;
-    return owner == null || (currentUid != null && owner == currentUid);
+    return uid == null || (currentUid != null && uid == currentUid);
   }
 
   Future<void> setEpisodeWatched({
@@ -4965,9 +5401,19 @@ class AnimeWitcherAccountService {
     required String animeType,
   }) async {
     if (!_isCurrentProfile(profile)) return;
-    final values = Set<String>.from(await watchedEpisodeIds(mainUrl));
+    final Set<String>? values;
+    if (!watched && runtimeType == AnimeWitcherAccountService) {
+      // The initial read still establishes the same cache and error ordering.
+      // Unwatch confirms the remote state below rather than publishing this
+      // provisional set. Do not clone a snapshot only to discard it.
+      await watchedEpisodeIds(mainUrl);
+      values = null;
+    } else {
+      // Preserve virtual implementations' iterable and failure behavior.
+      values = Set<String>.from(await watchedEpisodeIds(mainUrl));
+    }
     if (watched) {
-      values.add(episodeId);
+      values!.add(episodeId);
       await _authenticated(
         (token) => _firestore.transformArrayField(
           'users/${profile.documentId}/episodes_watched/$animeId',
@@ -4983,7 +5429,7 @@ class AnimeWitcherAccountService {
         ),
       );
     } else {
-      values.remove(episodeId);
+      values?.remove(episodeId);
       // AnimeWitcher v1.4.6 removes a single watched episode with only
       // FieldValue.arrayRemove(episodeId). Do the REST equivalent here: no
       // extra field updates are bundled into the unwatch write.
@@ -5005,7 +5451,7 @@ class AnimeWitcherAccountService {
       _watchedEpisodeCache[animeId] = Set<String>.from(remoteValues);
       _allEpisodesWatchedAnime.remove(animeId);
     } else {
-      _watchedEpisodeCache[animeId] = values;
+      _watchedEpisodeCache[animeId] = values!;
     }
     _loadedWatchedAnime.add(animeId);
   }
@@ -5510,13 +5956,23 @@ class AnimeWitcherAccountService {
             ? null
             : AnimeWitcherSyncIds.episodeUrl(animeId, episodeId));
     Map<String, dynamic>? previousLocal;
-    for (final raw in _storage.getContinueWatching()) {
-      final localAnimeId = AnimeWitcherSyncIds.animeIdFromUrl(
-        (raw['url'] ?? '').toString(),
-      );
-      if (localAnimeId == animeId) {
-        previousLocal = raw;
-        break;
+    final projected = _storage.runtimeType == StorageService
+        ? _storage.tryReadContinueWatchingImportRow(
+            animeId,
+            animeIdFromUrl: AnimeWitcherSyncIds.animeIdFromUrl,
+          )
+        : null;
+    if (projected != null) {
+      previousLocal = projected.row;
+    } else {
+      for (final raw in _storage.getContinueWatching()) {
+        final localAnimeId = AnimeWitcherSyncIds.animeIdFromUrl(
+          (raw['url'] ?? '').toString(),
+        );
+        if (localAnimeId == animeId) {
+          previousLocal = raw;
+          break;
+        }
       }
     }
     final sameEpisode =
@@ -5675,8 +6131,17 @@ class AnimeWitcherAccountService {
   }) {
     final compact = _itemFromCompact(document.fields['animewitcher_item']);
     if (compact != null) {
-      _resolvedAnimeCache[animeId] = compact;
-      return compact;
+      // Older native shelf snapshots may store a legacy provider label or a
+      // nested episode URL. The list's doc_ref is authoritative; normalize
+      // only snapshots whose native URL already proves the same anime ID.
+      final item = AnimeWitcherSyncIds.animeIdFromUrl(compact.url) == animeId
+          ? compact.copyWith(
+              url: AnimeWitcherSyncIds.mainUrl(animeId),
+              provider: animeWitcherProvider,
+            )
+          : compact;
+      _resolvedAnimeCache[animeId] = item;
+      return item;
     }
     final fields = document.fields;
     final details = _map(fields['details']);
@@ -5978,18 +6443,24 @@ class AnimeWitcherAccountService {
 
   String? _mangaIdFromUrl(String url) {
     final uri = Uri.tryParse(url.trim());
-    if (uri == null || uri.pathSegments.isEmpty) return null;
-    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
-    if (segments.length < 2 || segments[segments.length - 2] != 'manga') {
-      return null;
+    if (uri == null) return null;
+    // Only the final two nonempty decoded path segments matter. Keep URI
+    // decoding (including its errors) unchanged without copying the path.
+    final segments = uri.pathSegments;
+    var last = segments.length - 1;
+    while (last >= 0 && segments[last].isEmpty) {
+      last--;
     }
-    final raw = segments.last.trim();
-    if (raw.isEmpty) return null;
-    try {
-      return Uri.decodeComponent(raw);
-    } catch (_) {
-      return raw;
+    if (last <= 0) return null;
+    var parent = last - 1;
+    while (parent >= 0 && segments[parent].isEmpty) {
+      parent--;
     }
+    if (parent < 0 || segments[parent] != 'manga') return null;
+    final raw = segments[last].trim();
+    // pathSegments already decoded this ID. Decoding it twice would send
+    // a category removal to a different manga document for literal '%20'.
+    return raw.isEmpty ? null : raw;
   }
 
   String _cloudType(LibraryCategory category) => switch (category) {
@@ -6092,15 +6563,11 @@ class AnimeWitcherAccountService {
             final posterUrl =
                 _optionalString(animeDoc.fields['poster_uri']) ?? '';
             final year = _yearValue(animeDoc.fields['year']);
-            final snapshot = customListTitleSnapshot(
-              MultimediaItem(
-                title: name,
-                url: AnimeWitcherSyncIds.mainUrl(animeId),
-                posterUrl: posterUrl,
-                contentType: MultimediaContentType.anime,
-                provider: animeWitcherProvider,
-                year: year,
-              ),
+            final snapshot = customListNativeAnimeCardSnapshot(
+              title: name,
+              url: AnimeWitcherSyncIds.mainUrl(animeId),
+              posterUrl: posterUrl,
+              year: year,
             );
             if (snapshot != null && seenUrls.add(snapshot.url)) {
               items.add(snapshot);
@@ -6311,9 +6778,16 @@ String _firstString(Iterable<dynamic> values) {
 }
 
 String _lastPathSegment(String value) {
-  final parts = value.split('/').where((part) => part.isNotEmpty).toList();
-  if (parts.isEmpty) return value;
-  final raw = parts.last;
+  // Keep the last nonempty slash-delimited segment without allocating the
+  // other segments or a filtered list. An empty/all-slash reference still
+  // returns the original value, and decoding happens exactly once below.
+  var end = value.length;
+  while (end > 0 && value.codeUnitAt(end - 1) == 47) {
+    end--;
+  }
+  if (end == 0) return value;
+  final start = value.lastIndexOf('/', end - 1) + 1;
+  final raw = value.substring(start, end);
   try {
     return Uri.decodeComponent(raw);
   } catch (_) {

@@ -13,6 +13,7 @@ import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/features/home/presentation/home_screen.dart';
@@ -25,7 +26,7 @@ import 'package:animewitcher/shared/widgets/cards_wrapper.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint, describeIdentity;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -150,9 +151,9 @@ Future<void> _readImages(WidgetTester tester, List<int> indices) async {
   fail('expected the bundled banners to decode: $indices');
 }
 
-Future<String> _frameHash(WidgetTester tester) async {
+Future<String> _frameHash(WidgetTester tester, {Finder? boundaryFinder}) async {
   final boundary = tester.renderObject<RenderRepaintBoundary>(
-    find.byKey(_boundary),
+    boundaryFinder ?? find.byKey(_boundary),
   );
   return (await tester.runAsync(() async {
     final image = await boundary.toImage(pixelRatio: 1.5);
@@ -403,5 +404,276 @@ void main() {
       expect(tester.takeException(), isNull);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+
+  testWidgets(
+    'counts Hero parallax work across a ten-second Arabic scroll trace',
+    (tester) async {
+      // Use the bundled banner from setUpAll, fully decoded before counting.
+      // One slide isolates parallax from the five-second autoplay transition.
+      final scroll = ScrollController();
+      final visibility = VisibilityDetectorController.instance;
+      final oldVisibility = visibility.updateInterval;
+      final oldQuality = highQualityArtwork.value;
+      final oldFallback = artworkFallbackEnabled.value;
+      visibility.updateInterval = Duration.zero;
+      artworkFallbackEnabled.value = false;
+      highQualityArtwork.value = false;
+      tester.view.physicalSize = const Size(1200, 720);
+      tester.view.devicePixelRatio = 1;
+      imageCache
+        ..clear()
+        ..clearLiveImages();
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        scroll.dispose();
+        visibility.notifyNow();
+        visibility.updateInterval = oldVisibility;
+        highQualityArtwork.value = oldQuality;
+        artworkFallbackEnabled.value = oldFallback;
+        tester.view.reset();
+        imageCache
+          ..clear()
+          ..clearLiveImages();
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            deviceProfileProvider.overrideWith(
+              (_) async => const DeviceProfile(isDesktopOS: true),
+            ),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            builder: (_, child) =>
+                RepaintBoundary(key: _boundary, child: child),
+            home: Scaffold(
+              body: CustomScrollView(
+                controller: scroll,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: HomeHeroCarousel(
+                      scrollController: scroll,
+                      movies: [
+                        MultimediaItem(
+                          title: _titles[0],
+                          url: 'https://fixture.invalid/hero-scroll',
+                          posterUrl: '',
+                          bannerUrl: _banners[0],
+                          description: 'رحلة طويلة تبدأ من المدينة إلى الجبل.',
+                          tags: const ['مغامرات', 'خيال'],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 1500)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await _readImages(tester, [0]);
+      // Let both the decoded frame and OctoImage's image transition settle
+      // before recording the stable starting state.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final artwork = find.byType(FallbackPosterImage);
+      final clip = find.ancestor(of: artwork, matching: find.byType(ClipRect));
+      final clipElement = tester.element(clip.first);
+      final clipRender = tester.renderObject<RenderClipRect>(clip.first);
+      final frameStack = clipRender.child! as RenderStack;
+      final stackIdentity = describeIdentity(frameStack);
+      final warmImage = tester.renderObject<RenderImage>(_raw(_banners[0]));
+      final decodedSize = Size(
+        warmImage.image!.width.toDouble(),
+        warmImage.image!.height.toDouble(),
+      );
+      // Capture the existing slide repaint boundary as well as the complete
+      // viewport. On desktop the latter includes an automatic scrollbar with
+      // a delayed fade-out, unrelated to the Hero's scroll treatment.
+      final heroBoundary = find
+          .ancestor(of: clip.first, matching: find.byType(RepaintBoundary))
+          .first;
+      final caption = find.text(_titles[0]);
+      Offset slideLocalTop(RenderBox box) =>
+          box.localToGlobal(Offset.zero, ancestor: clipRender);
+      Offset captionTop() =>
+          slideLocalTop(tester.renderObject<RenderBox>(caption));
+      final initialArtTop = slideLocalTop(warmImage);
+      final initialArtSize = warmImage.size;
+      final initialCaptionTop = captionTop();
+      final initialCaptionSize = tester.getSize(caption);
+      final warmupPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      // Prove that the first frame is no longer time-dependent, rather than
+      // merely assuming the elapsed pump time finished the image fade.
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      final initialViewportHash = await _frameHash(tester);
+      final initialPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+
+      var stackLayouts = 0;
+      var clipConfigurations = 0;
+      var clipSubtreeBuilds = 0;
+      var clipPaintVisits = 0;
+      var clipConfiguration = clipElement.widget;
+      final oldPrint = debugPrint;
+      final oldLayouts = debugPrintLayouts;
+      final oldBuild = debugOnRebuildDirtyWidget;
+      final oldPaint = debugOnProfilePaint;
+
+      // Count only real layout entries for this stable slide frame, not all
+      // layout calls (which would include cached/no-op layouts).
+      debugPrint = (message, {wrapWidth}) {
+        if (message != null && message.startsWith('Laying out (')) {
+          if (message.contains('$stackIdentity ') ||
+              message.endsWith(stackIdentity)) {
+            stackLayouts++;
+          }
+        } else {
+          oldPrint(message, wrapWidth: wrapWidth);
+        }
+      };
+      debugPrintLayouts = true;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        oldBuild?.call(element, builtOnce);
+        if (identical(element, clipElement)) {
+          clipSubtreeBuilds++;
+          return;
+        }
+        element.visitAncestorElements((ancestor) {
+          if (identical(ancestor, clipElement)) {
+            clipSubtreeBuilds++;
+            return false;
+          }
+          return true;
+        });
+      };
+      debugOnProfilePaint = (object) {
+        oldPaint?.call(object);
+        for (RenderObject? node = object; node != null; node = node.parent) {
+          if (identical(node, clipRender)) {
+            clipPaintVisits++;
+            break;
+          }
+        }
+      };
+      const frames = 600;
+      try {
+        // Five identical two-second round trips, at simulated 60 Hz. There
+        // is no stopwatch, GPU time, or asserted frame rate in this test.
+        for (var f = 1; f <= frames; f++) {
+          final phase = f % 120;
+          final distance = phase <= 60 ? phase : 120 - phase;
+          scroll.jumpTo(distance * 2.2);
+          await tester.pump(const Duration(microseconds: 16667));
+          if (!identical(clipElement.widget, clipConfiguration)) {
+            clipConfigurations++;
+            clipConfiguration = clipElement.widget;
+          }
+        }
+      } finally {
+        debugPrintLayouts = oldLayouts;
+        debugPrint = oldPrint;
+        debugOnRebuildDirtyWidget = oldBuild;
+        debugOnProfilePaint = oldPaint;
+      }
+
+      debugPrint(
+        'HERO_SCROLL_10S frames=$frames stack_layouts=$stackLayouts '
+        'clip_configurations=$clipConfigurations '
+        'subtree_builds=$clipSubtreeBuilds paint_child_visits=$clipPaintVisits '
+        'decoded=${decodedSize.width.toInt()}x${decodedSize.height.toInt()}',
+      );
+      // Capture the immediate result before allowing the desktop scrollbar
+      // (600ms delay and 300ms fade) to disappear. Keep that full-viewport
+      // digest for diagnostics rather than treating it as part of the Hero.
+      final immediateViewportHash = await _frameHash(tester);
+      final returnedPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      final returnedArtTop = slideLocalTop(warmImage);
+      final returnedArtSize = warmImage.size;
+      final returnedCaptionTop = captionTop();
+      final returnedCaptionSize = tester.getSize(caption);
+      final returnedOffset = scroll.offset;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final returnedViewportHash = await _frameHash(tester);
+
+      // Compare these extra visual checkpoints across both revisions,
+      // outside the counted trace so image capture cannot inflate its work.
+      scroll.jumpTo(132);
+      await tester.pump(const Duration(microseconds: 16667));
+      final peakArtTop = slideLocalTop(warmImage);
+      final peakCaptionTop = captionTop();
+      final peakPixelHash = await _frameHash(
+        tester,
+        boundaryFinder: heroBoundary,
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      final peakViewportHash = await _frameHash(tester);
+      debugPrint(
+        'HERO_SCROLL_10S_RGBA warmup=$warmupPixelHash rest=$initialPixelHash '
+        'returned=$returnedPixelHash peak=$peakPixelHash',
+      );
+      debugPrint(
+        'HERO_SCROLL_10S_VIEWPORT_RGBA rest=$initialViewportHash '
+        'returned_immediate=$immediateViewportHash '
+        'returned_settled=$returnedViewportHash peak_settled=$peakViewportHash',
+      );
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+
+      // Positive paint visits rule out an accidentally idle trace. Validate
+      // both exact return geometry and the intended independent parallax
+      // motion of the backdrop and caption at the peak.
+      expect(clipPaintVisits, greaterThan(0));
+      expect(returnedOffset, 0);
+      expect(clipRender.child, same(frameStack));
+      expect(
+        tester.renderObject<RenderImage>(_raw(_banners[0])),
+        same(warmImage),
+      );
+      expect(returnedArtSize, initialArtSize);
+      expect(returnedCaptionSize, initialCaptionSize);
+      expect(returnedArtTop, initialArtTop);
+      expect(returnedCaptionTop, initialCaptionTop);
+      expect(peakArtTop.dx, initialArtTop.dx);
+      expect(peakArtTop.dy, closeTo(initialArtTop.dy + 132 * .1, .01));
+      expect(peakCaptionTop.dx, initialCaptionTop.dx);
+      expect(peakCaptionTop.dy, closeTo(initialCaptionTop.dy - 132 * .2, .01));
+      expect(initialPixelHash, warmupPixelHash);
+      expect(returnedPixelHash, initialPixelHash);
+      expect(returnedViewportHash, initialViewportHash);
+      expect(tester.takeException(), isNull);
+      // Run the exact same fixture against the pre-optimization revision,
+      // where the ClipRect/Stack were reconfigured for every scroll tick.
+      if (const bool.fromEnvironment('HERO_SCROLL_BASELINE_REPORT_ONLY')) {
+        // The baseline must really exercise the previously observed hotspot.
+        expect(clipConfigurations, frames);
+        expect(stackLayouts, greaterThanOrEqualTo(frames));
+      } else {
+        expect(clipConfigurations, 0);
+        // Caption opacity crosses its fast path near the top. Permit small
+        // layout bursts at that boundary; not one per sampled scroll tick.
+        expect(stackLayouts, lessThan(frames ~/ 10));
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 }

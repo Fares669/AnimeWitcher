@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/theme/app_theme.dart';
 import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,7 +61,93 @@ Future<List<int>> _sample(
   }))!;
 }
 
+Future<String> _shaderFrameHash(WidgetTester t, GlobalKey key) async {
+  final boundary=t.renderObject<RenderRepaintBoundary>(find.byKey(key));
+  return (await t.runAsync(() async {
+    final image=await boundary.toImage();
+    try {final bytes=(await image.toByteData(format:ui.ImageByteFormat.rawRgba))!; return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes,bytes.lengthInBytes)).toString();}
+    finally {image.dispose();}
+  }))!;
+}
+
 void main() {
+  for(final direction in TextDirection.values) {
+    testWidgets('shimmer gradient sharing preserves exact phase ${direction.name}', (t) async {
+      _size(t);
+      final key=GlobalKey();
+      Widget group(double width,double height)=>ShimmerPlaceholder.group(child:ColoredBox(color:_base,child:SizedBox(width:width,height:height)));
+      Widget screen({bool reduced=false})=>_screen(RepaintBoundary(key:key,child:Stack(children:[
+        for(var i=0;i<8;i++) Positioned(left:50,top:8.0+26*i,child:group(52.0+3*i,18.0+2*(i%3))),
+        Positioned(left:120,top:8,child:group(70,24)),
+        Positioned(left:50,top:220,child:Theme(data:ThemeData(colorScheme:const ColorScheme.dark(primary:Colors.red,surfaceContainerHighest:_base)),child:group(90,20))),
+        Positioned(left:50,top:246,child:ShimmerPlaceholder.rectangular(width:70,height:20,borderRadius:4)),
+      ])),direction:direction,reduceMotion:reduced);
+      await t.pumpWidget(screen());
+      await t.pump();
+      expect(t.binding.transientCallbackCount,1);
+      const baseline=bool.fromEnvironment('SHIMMER_GRADIENT_SHARING_BASELINE');
+      final elapsed=<int>[0,450,60,120,270,450,150,450];
+      final counts=<int>[0,10,10,10,1,0,0,10];
+      final uniqueCounts=<int>[];
+      final hashes=<String>[];
+      Set<ui.Shader>? firstWave;
+      Set<ui.Shader> readShaders(int layerCount) {
+        final layers=t.layers.whereType<ShaderMaskLayer>().toList();
+        expect(layers,hasLength(layerCount));
+        final shaders=layers.map((layer)=>layer.shader).whereType<ui.Shader>().toList();
+        expect(shaders,hasLength(layerCount));
+        final unique=Set<ui.Shader>.identity()..addAll(shaders);
+        if(layerCount==10) {
+          final frequencies=Map<ui.Shader,int>.identity();
+          for(final shader in shaders) {frequencies[shader]=(frequencies[shader]??0)+1;}
+          final repeats=frequencies.values.toList()..sort();
+          expect(repeats,baseline?List<int>.filled(10,1):[1,1,8]);
+          final rects=layers.map((layer)=>layer.maskRect).whereType<Rect>().toSet();
+          expect(rects,hasLength(10));
+          expect(rects.map((rect)=>rect.top).toSet().length,greaterThan(1));
+        }
+        return unique;
+      }
+      for(var i=0;i<elapsed.length;i++) {
+        if(i>0) await t.pump(Duration(milliseconds:elapsed[i]));
+        final unique=readShaders(counts[i]);
+        uniqueCounts.add(unique.length);
+        hashes.add(await _shaderFrameHash(t,key));
+        if(i==1) firstWave=unique;
+        if(i==7) expect(unique.intersection(firstWave!),isEmpty);
+      }
+      expect(uniqueCounts,baseline?counts:[0,3,3,3,1,0,0,3]);
+      expect(hashes[0],hashes[5]);
+      expect(hashes[0],hashes[6]);
+      expect(hashes[1],hashes[7]);
+      expect(hashes.toSet(),hasLength(5));
+      await t.pumpWidget(screen(reduced:true));
+      await t.pump();
+      expect(t.binding.transientCallbackCount,0);
+      expect(readShaders(0),isEmpty);
+      final reducedHash=await _shaderFrameHash(t,key);
+      expect(reducedHash,hashes[0]);
+      await t.pumpWidget(screen());
+      await t.pump();
+      expect(t.binding.transientCallbackCount,1);
+      expect(readShaders(0),isEmpty);
+      expect(await _shaderFrameHash(t,key),hashes[0]);
+      await t.pump(const Duration(milliseconds:450));
+      final rejoined=readShaders(10);
+      expect(rejoined.length,baseline?10:3);
+      expect(rejoined.intersection(firstWave!),isEmpty);
+      final rejoinedHash=await _shaderFrameHash(t,key);
+      expect(rejoinedHash,hashes[1]);
+      debugPrint('SHIMMER_GRADIENT_SHARING ${direction.name} layers=$counts unique=$uniqueCounts rejoined=${rejoined.length} frames=${hashes.join(",")}/$reducedHash/$rejoinedHash');
+      await t.pumpWidget(_screen(const SizedBox.shrink()));
+      await t.pump();
+      expect(t.binding.transientCallbackCount,0);
+      expect(t.binding.hasScheduledFrame,isFalse);
+      expect(t.layers.whereType<ShaderMaskLayer>(),isEmpty);
+    });
+  }
+
+
   for (final direction in TextDirection.values) {
     testWidgets('one screen-aligned wave in ${direction.name} past 8 seconds', (
       tester,

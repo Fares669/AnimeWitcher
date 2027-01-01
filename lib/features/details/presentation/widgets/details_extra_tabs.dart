@@ -41,7 +41,9 @@ class DetailsExtraTabs extends StatefulWidget {
     this.onRetryRelated,
     this.onRetryCast,
     this.contentPadding = const EdgeInsets.symmetric(horizontal: 16),
-  });
+    this.initialIndex = detailsExtraSimilarTabIndex,
+    this.compactEmpty = false,
+  }) : assert(initialIndex >= 0 && initialIndex < 3);
 
   final AsyncValue<List<MultimediaItem>> similar;
   final AsyncValue<List<MultimediaItem>> related;
@@ -62,6 +64,11 @@ class DetailsExtraTabs extends StatefulWidget {
   final VoidCallback? onRetryRelated;
   final VoidCallback? onRetryCast;
   final EdgeInsetsGeometry contentPadding;
+  final int initialIndex;
+
+  /// A standalone overview can flow directly to its next section when an
+  /// active rail has no cards; the inline design keeps its original height.
+  final bool compactEmpty;
 
   @override
   State<DetailsExtraTabs> createState() => _DetailsExtraTabsState();
@@ -80,9 +87,12 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   final _visibleTab = ValueNotifier<int?>(null);
   bool _visibilityCheckQueued = false;
   ScrollPosition? _scrollPosition;
+  ScrollPosition? _observedPosition;
   ({List<Actor> cast, bool main, bool supporting})? _characterRoles;
   ({bool main, bool supporting, double width, double height})? _characterHeight;
   bool _listeningForFontChanges = false;
+  bool _layoutShowsCharacters = false;
+  bool _layoutCompactPane = false;
 
   @override
   void initState() {
@@ -90,7 +100,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     _tabController = TabController(
       length: 3,
       vsync: this,
-      initialIndex: detailsExtraSimilarTabIndex,
+      initialIndex: widget.initialIndex,
     )..addListener(_handleTabTick);
   }
 
@@ -100,10 +110,34 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     _ => _needsSkeleton(widget.similar),
   };
 
+  bool _isEmptyOrError<T>(AsyncValue<List<T>> state) =>
+      state.hasError || (!_needsSkeleton(state) && state.value?.isEmpty != false);
+
+  bool get _compactActivePane =>
+      widget.compactEmpty &&
+      switch (_tabController.index) {
+        detailsExtraRelatedTabIndex => _isEmptyOrError(widget.related),
+        detailsExtraCharactersTabIndex => _isEmptyOrError(widget.cast),
+        _ => _isEmptyOrError(widget.similar),
+      };
+
+  bool get _needsVisibilityObservation =>
+      _visibleTab.value == null || _pending(_tabController.index);
+
+  void _syncScrollObservation() {
+    // Once a selected, settled pane has been discovered, the existing scroll
+    // handler is a no-op. Keep the position for future visibility checks but
+    // don't dispatch the empty callback on every episode-list scroll tick.
+    final next = _needsVisibilityObservation ? _scrollPosition : null;
+    if (identical(next, _observedPosition)) return;
+    _observedPosition?.removeListener(_handleScroll);
+    _observedPosition = next;
+    next?.addListener(_handleScroll);
+  }
+
   // A resize or a change to the hero can expose the rail without a scroll.
   void _queueVisibilityCheck() {
-    if (_visibilityCheckQueued ||
-        (_visibleTab.value != null && !_pending(_tabController.index))) {
+    if (_visibilityCheckQueued || !_needsVisibilityObservation) {
       return;
     }
     _visibilityCheckQueued = true;
@@ -122,16 +156,14 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     // A height-only viewport change need not update the scroll position.
     MediaQuery.sizeOf(context);
     _queueVisibilityCheck();
-    final position = Scrollable.maybeOf(context)?.position;
-    if (identical(position, _scrollPosition)) return;
-    _scrollPosition?.removeListener(_handleScroll);
-    _scrollPosition = position;
-    _scrollPosition?.addListener(_handleScroll);
+    _scrollPosition = Scrollable.maybeOf(context)?.position;
+    _syncScrollObservation();
   }
 
   @override
   void didUpdateWidget(covariant DetailsExtraTabs oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _syncScrollObservation();
     _queueVisibilityCheck();
     if (!identical(oldWidget.cast.value, widget.cast.value)) {
       _characterRoles = null;
@@ -143,7 +175,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
     if (_listeningForFontChanges) {
       PaintingBinding.instance.systemFonts.removeListener(_handleFontChange);
     }
-    _scrollPosition?.removeListener(_handleScroll);
+    _observedPosition?.removeListener(_handleScroll);
     _visibleTab.dispose();
     _tabController
       ..removeListener(_handleTabTick)
@@ -152,12 +184,17 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }
 
   void _handleScroll() {
+    if (!_needsVisibilityObservation) return;
     final index = _tabController.index;
-    if (_visibleTab.value != null && !_pending(index)) return;
     final visible = detailsSectionIsOnScreen(context);
     _visibleTab.value = visible ? index : null;
-    // Only the default Similar rail can be activated by vertical scrolling.
-    if (visible && index == detailsExtraSimilarTabIndex) _notifyTab(index);
+    // Only the initially selected rail can be activated by vertical scrolling.
+    // Inline still defaults to Similar; the overview starts on Related.
+    if (visible && index == widget.initialIndex) {
+      _notifyTab(index);
+    } else {
+      _syncScrollObservation();
+    }
   }
 
   void _handleFontChange() {
@@ -168,10 +205,20 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
   }
 
   void _handleTabTick() {
+    // The index changes before a tap animation finishes. A pending incoming
+    // tab already needed the old visibility callback during that interval.
+    _syncScrollObservation();
     if (_tabController.indexIsChanging) return;
-    // The body is as tall as the tab being read, so a change of tab is a
-    // change of height.
-    if (mounted) setState(() {});
+    // Similar and Related share the same body geometry. The pager and
+    // indicator already follow their controller; only a transition into
+    // or out of Characters requires the surrounding layout to rebuild.
+    final showsCharacters =
+        _tabController.index == detailsExtraCharactersTabIndex;
+    if (mounted &&
+        (showsCharacters != _layoutShowsCharacters ||
+            _compactActivePane != _layoutCompactPane)) {
+      setState(() {});
+    }
   }
 
   /// A tap selects immediately via TabBar.onTap. A drag can move the
@@ -207,6 +254,7 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
 
   void _notifyTab(int index) {
     _visibleTab.value = index;
+    _syncScrollObservation();
     if (!_visited.add(index)) return;
     // Only the cast preview can change the panel's height.
     if (index == detailsExtraCharactersTabIndex && _pending(index) && mounted) {
@@ -308,8 +356,15 @@ class _DetailsExtraTabsState extends State<DetailsExtraTabs>
           bodyWidth,
           rows: rows,
         );
-        final bodyHeight =
-            _tabController.index == detailsExtraCharactersTabIndex
+        _layoutShowsCharacters =
+            _tabController.index == detailsExtraCharactersTabIndex;
+        _layoutCompactPane = _compactActivePane;
+        final bodyHeight = _layoutCompactPane
+            ? math.min(
+                gridHeight,
+                88 + MediaQuery.textScalerOf(context).scale(14) * 2,
+              )
+            : _layoutShowsCharacters
             ? math.max(
                 gridHeight,
                 _charactersTabBodyHeight(gridHeight, maxWidth: bodyWidth),

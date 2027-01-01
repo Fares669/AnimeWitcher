@@ -5,6 +5,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../platform/android_sdk_info.dart';
 import '../platform/platform_capabilities.dart';
 import '../utils/artwork_quality.dart';
 
@@ -48,6 +49,7 @@ Future<DeviceProfile> deviceProfile(Ref ref) async {
       if (Platform.isAndroid) {
         final deviceInfo = DeviceInfoPlugin();
         final androidInfo = await deviceInfo.androidInfo;
+        rememberAndroidSdkInt(androidInfo.version.sdkInt);
         configureArtworkMemoryClass(lowRamAndroid: androidInfo.isLowRamDevice);
         isTv = androidInfo.systemFeatures.contains('android.software.leanback');
       }

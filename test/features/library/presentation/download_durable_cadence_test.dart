@@ -21,6 +21,10 @@ import '../../../core/services/download_v2/download_v2_test_support.dart';
 import '../../../support/memory_storage_service.dart';
 
 const _park = bool.fromEnvironment('AW_DURABLE_PARK', defaultValue: true);
+const _parkConnections = bool.fromEnvironment(
+  'AW_EMPTY_CONNECTION_PARK',
+  defaultValue: true,
+);
 const _bytes = 8;
 const _history = 192;
 
@@ -30,6 +34,7 @@ final class _Trace {
   int errors = 0;
   int inspected = 0;
   int connectionTicks = 0;
+  final connectionDue = <Duration>[];
   bool inDurableCallback = false;
   late Stopwatch stopwatch;
 
@@ -44,6 +49,12 @@ final class _Trace {
     }
   }
 
+  void recordConnectionCallback(void Function() callback) {
+    connectionTicks++;
+    connectionDue.add(stopwatch.elapsed);
+    callback();
+  }
+
   Future<void> watch(Future<void> Function() action) => runZoned(
     () async {
       stopwatch = clock.stopwatch()..start();
@@ -51,9 +62,15 @@ final class _Trace {
     },
     zoneSpecification: ZoneSpecification(
       createTimer: (self, parent, zone, delay, callback) {
-        if (!StackTrace.current.toString().contains(
-          '_DurableRefreshCadence._arm',
-        )) {
+        final stack = StackTrace.current.toString();
+        if (stack.contains('_ConnectionRefreshCadence.accept')) {
+          return parent.createTimer(
+            zone,
+            delay,
+            () => recordConnectionCallback(callback),
+          );
+        }
+        if (!stack.contains('_DurableRefreshCadence._arm')) {
           return parent.createTimer(zone, delay, callback);
         }
         return parent.createTimer(
@@ -63,16 +80,17 @@ final class _Trace {
         );
       },
       createPeriodicTimer: (self, parent, zone, period, callback) {
-        if (!StackTrace.current.toString().contains(
-          'DownloadsNotifier.build',
-        )) {
+        final stack = StackTrace.current.toString();
+        if (!stack.contains('DownloadsNotifier.build') &&
+            !stack.contains('_ConnectionRefreshCadence._startPeriodic')) {
           return parent.createPeriodicTimer(zone, period, callback);
         }
         if (period == const Duration(seconds: 2)) {
-          return parent.createPeriodicTimer(zone, period, (timer) {
-            connectionTicks++;
-            callback(timer);
-          });
+          return parent.createPeriodicTimer(
+            zone,
+            period,
+            (timer) => recordConnectionCallback(() => callback(timer)),
+          );
         }
         if (period != const Duration(seconds: 30)) {
           return parent.createPeriodicTimer(zone, period, callback);
@@ -150,6 +168,8 @@ final class _Storage extends MemoryStorageService {
   final rows = <String, Map<String, dynamic>>{};
   var durableReads = 0;
   Completer<void>? hold;
+  Completer<void>? removalHold;
+  final removalFailure = StateError('synthetic removal metadata failure');
   void remember(DownloadLogicalId id, String title) {
     rows[id.value] = {
       'logicalId': id.value,
@@ -165,9 +185,13 @@ final class _Storage extends MemoryStorageService {
   @override
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async {
     final snapshot = Map<String, Map<String, dynamic>>.of(rows);
-    if (StackTrace.current.toString().contains(
-      'DownloadsNotifier._reloadDurableState',
-    )) {
+    final stack = StackTrace.current.toString();
+    final removing = removalHold;
+    if (removing != null && stack.contains('DownloadsNotifier.removeDownloads')) {
+      await removing.future;
+      throw removalFailure;
+    }
+    if (stack.contains('DownloadsNotifier._reloadDurableState')) {
       durableReads++;
       await hold?.future;
     }
@@ -270,6 +294,167 @@ LogicalDownloadRecordV2 _record(int n, String folder, {bool canceled = false}) {
 }
 
 void main() {
+  testWidgets(
+    'empty download projection parks only connection wakes and rejoins phase',
+    (tester) async {
+      final folder = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('aw-connection-empty-'),
+      ))!;
+      final trace = _Trace();
+      final store = _Store(trace);
+      final storage = _Storage();
+      final gateway = _Gateway();
+      var sourceAllowed = true;
+      final manager = DownloadManagerV2(
+        store: store,
+        gateway: gateway,
+        sourceResolver: StaticSourceResolverV2(expectedBytes: _bytes),
+        sourceAllowed: (_) => sourceAllowed,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          downloadManagerV2Provider.overrideWithValue(manager),
+          logicalDownloadStoreV2Provider.overrideWithValue(store),
+          storageServiceProvider.overrideWithValue(storage),
+        ],
+      );
+      addTearDown(() async {
+        container.dispose();
+        final held = storage.removalHold;
+        if (held != null && !held.isCompleted) held.complete();
+        await manager.dispose();
+        for (final handle in gateway.handles.values) {
+          await handle.stream.close();
+        }
+        await folder.delete(recursive: true);
+      });
+      await tester.runAsync(manager.initialize);
+      await trace.watch(() async {
+        final firstWatch = container.listen(downloadsProvider, (_, __) {});
+        for (var i = 0; i < 5; i++) {
+          await tester.pump();
+        }
+        expect(container.read(downloadsProvider).requireValue, isEmpty);
+        // Details opened the keepAlive provider then left; the archived
+        // notifier still exists, but has no rows to reconcile.
+        firstWatch.close();
+        await tester.pump(const Duration(minutes: 5));
+        final idle = trace.connectionTicks;
+        expect(idle, _parkConnections ? 0 : 150);
+        expect(container.read(downloadsProvider).requireValue, isEmpty);
+        final watch = container.listen(downloadsProvider, (_, __) {});
+        try {
+          await tester.pump(const Duration(seconds: 1));
+          final id = _id('live-safety-owner');
+          storage.remember(id, 'Live owner');
+          final started = (await tester.runAsync(
+            () => manager.start(
+              DownloadStartRequestV2(
+                logicalId: id,
+                mediaId: 'fixture',
+                unitKey: 'live-safety-owner',
+                variantKey: 'benchmark',
+                destinationPath: '${folder.path}/live.mp4',
+                sourceDescriptor: const {},
+                expectedBytes: _bytes,
+                allowPause: true,
+                retries: 1,
+                parallelChunks: 1,
+              ),
+            ),
+          ))!;
+          await tester.pump();
+          final handle = gateway.handles[started.taskId]!;
+          final initial = container.read(downloadsProvider).requireValue.single;
+          expect(initial.status, TaskStatus.running);
+          expect(initial.activeConnections, 3);
+          var before = trace.connectionTicks;
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(trace.connectionTicks, before);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(trace.connectionTicks - before, 1);
+          expect(trace.connectionDue.last, const Duration(seconds: 302));
+
+          // The real safety check must still clear a visible measured writer
+          // when source availability changes without a presentation event.
+          sourceAllowed = false;
+          await tester.pump(const Duration(seconds: 2));
+          expect(trace.connectionDue.last, const Duration(seconds: 304));
+          expect(container.read(downloadsProvider).requireValue, isEmpty);
+          before = trace.connectionTicks;
+          await tester.pump(const Duration(seconds: 4));
+          final invisible = trace.connectionTicks - before;
+          expect(invisible, _parkConnections ? 0 : 2);
+          // A genuine manager event restores the current owner; it may not
+          // rely on a new full two-second timer phase or skip the access check.
+          sourceAllowed = true;
+          handle.connections = 5;
+          handle.emit();
+          await tester.pump();
+          expect(container.read(downloadsProvider).requireValue.single.activeConnections, 5);
+          await tester.pump(const Duration(seconds: 2));
+          expect(trace.connectionDue.last, const Duration(seconds: 310));
+
+          // A real optimistic remove empties the projection while its
+          // metadata read is held. A failed removal must restore the writer
+          // and its original timer phase rather than stranding the timer.
+          await tester.pump(const Duration(seconds: 1));
+          final row = container.read(downloadsProvider).requireValue.single;
+          final held = Completer<void>();
+          storage.removalHold = held;
+          final rejected = expectLater(
+            container.read(downloadsProvider.notifier).removeDownloads([row]),
+            throwsA(same(storage.removalFailure)),
+          );
+          await tester.pump();
+          expect(container.read(downloadsProvider).requireValue, isEmpty);
+          before = trace.connectionTicks;
+          await tester.pump(const Duration(seconds: 4));
+          final removing = trace.connectionTicks - before;
+          expect(removing, _parkConnections ? 0 : 2);
+          storage.removalHold = null;
+          held.complete();
+          await rejected;
+          await tester.pump();
+          final restored = container.read(downloadsProvider).requireValue.single;
+          expect(restored.id, started.taskId);
+          expect(restored.activeConnections, 5);
+          before = trace.connectionTicks;
+          await tester.pump(const Duration(milliseconds: 999));
+          expect(trace.connectionTicks, before);
+          await tester.pump(const Duration(milliseconds: 1));
+          expect(trace.connectionTicks - before, 1);
+          expect(trace.connectionDue.last, const Duration(seconds: 316));
+
+          // A fresh build owns only one timer, even after a parked/rearmed
+          // listener. It must cancel the preceding generation's periodic wake.
+          container.invalidate(downloadsProvider);
+          await tester.pump(const Duration(milliseconds: 1));
+          for (var i = 0; i < 5; i++) {
+            await tester.pump();
+          }
+          expect(container.read(downloadsProvider).requireValue.single.id, started.taskId);
+          before = trace.connectionTicks;
+          await tester.pump(const Duration(seconds: 6));
+          expect(trace.connectionTicks - before, 3);
+          watch.close();
+          container.dispose();
+          before = trace.connectionTicks;
+          await tester.pump(const Duration(seconds: 10));
+          expect(trace.connectionTicks, before);
+          print('EMPTY_CONNECTION_WAKEUP empty300=$idle invisible4=$invisible '
+              'optimistic4=$removing first_due=302 restored_due=316');
+        } finally {
+          final held = storage.removalHold;
+          storage.removalHold = null;
+          if (held != null && !held.isCompleted) held.complete();
+          watch.close();
+        }
+      });
+    },
+    timeout: const Timeout(Duration(seconds: 60)),
+  );
+
   testWidgets(
     'no periodic durable scans for retained archive while transport startup is offline',
     (tester) async {

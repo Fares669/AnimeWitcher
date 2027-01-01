@@ -280,13 +280,21 @@ class SettingsTile extends StatefulWidget {
 }
 
 class _SettingsTileState extends State<SettingsTile> {
-  bool _isFocused = false;
+  final _isFocused = ValueNotifier<bool>(false);
   int _focusRequest = 0;
 
+  bool get _localFocusOutline => widget.runtimeType == SettingsTile;
+
   void _focusChanged(bool focused) {
-    if (!mounted || _isFocused == focused) return;
+    if (!mounted || _isFocused.value == focused) return;
     final request = ++_focusRequest;
-    setState(() => _isFocused = focused);
+    if (_localFocusOutline) {
+      _isFocused.value = focused;
+    } else {
+      // A subtype may provide virtual setting content. Continue to read it
+      // on focus changes, just as the original complete tile build did.
+      setState(() => _isFocused.value = focused);
+    }
     if (!focused) return;
 
     final focus = FocusManager.instance.primaryFocus;
@@ -314,6 +322,42 @@ class _SettingsTileState extends State<SettingsTile> {
         curve: Curves.fastOutSlowIn,
       );
     });
+  }
+
+  @override
+  void dispose() {
+    _isFocused.dispose();
+    super.dispose();
+  }
+
+  Widget _focusOutline({
+    required Duration duration,
+    required bool focused,
+    required Color primary,
+    required Color focusOutline,
+    required Widget child,
+  }) {
+    Widget decorate(bool focused, Widget child) => AnimatedContainer(
+      duration: duration,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(16),
+        color: focused ? primary.withValues(alpha: 0.22) : Colors.transparent,
+        border: Border.all(
+          color: focused ? focusOutline : Colors.transparent,
+          width: 2,
+        ),
+      ),
+      child: child,
+    );
+    if (!_localFocusOutline) return decorate(focused, child);
+    // Only the outline changes when a TV/keyboard moves through settings.
+    // Keep the actual ListTile, labels and controls in the same mounted
+    // subtree until their parent or inherited inputs change.
+    return ValueListenableBuilder<bool>(
+      valueListenable: _isFocused,
+      child: child,
+      builder: (_, focused, child) => decorate(focused, child!),
+    );
   }
 
   /// Longest a subtitle can be and still read as the setting's current value.
@@ -380,20 +424,13 @@ class _SettingsTileState extends State<SettingsTile> {
               canRequestFocus: false,
               skipTraversal: true,
               onFocusChange: _focusChanged,
-              child: AnimatedContainer(
+              child: _focusOutline(
                 duration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero
                     : const Duration(milliseconds: 150),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  color: _isFocused
-                      ? primary.withValues(alpha: 0.22)
-                      : Colors.transparent,
-                  border: Border.all(
-                    color: _isFocused ? focusOutline : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
+                focused: _isFocused.value,
+                primary: primary,
+                focusOutline: focusOutline,
                 child: Material(
                   type: MaterialType.transparency,
                   child: ListTile(

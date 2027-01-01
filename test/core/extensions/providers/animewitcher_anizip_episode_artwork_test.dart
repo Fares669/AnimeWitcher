@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -8,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import 'firestore_wire_fixture.dart';
 
 const _route = 'https://fixture.invalid/watch/fixture-show';
 
@@ -167,6 +169,126 @@ Object _identity(Episode row) => (
 );
 
 void main() {
+  for (final mode in ['success', 'offline', 'disabled', 'refresh', 'reset']) {
+    test('concurrent episode metadata shares only pending mapping ($mode)', () async {
+      const otherRoute = 'https://fixture.invalid/watch/other-show';
+      final settings = _Settings();
+      final restarting = mode == 'refresh' || mode == 'reset';
+      final firstStarted = Completer<void>();
+      final secondStarted = Completer<void>();
+      final release = Completer<void>();
+      final releaseNewer = Completer<void>();
+      final mappingIds = <String>[];
+      var targetReads = 0;
+      var reject = mode == 'offline';
+      ResponseBody response(Object body, {int status = 200}) =>
+          ResponseBody.fromString(
+            jsonEncode(body), status,
+            headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+          );
+      final wire = FirestoreWireAdapter((request) async {
+        final uri = request.uri;
+        if (uri.host == 'firestore.googleapis.com') {
+          final other = uri.path.endsWith('/anime_list/other-show/episodes');
+          expect(other || uri.path.endsWith('/anime_list/fixture-show/episodes'), isTrue);
+          return response({'documents': [_document(other ? 'other-ep' : 'ep-1', 1, 1)]});
+        }
+        expect(uri.host, 'api.ani.zip');
+        expect(uri.path, '/mappings');
+        final id = uri.queryParameters['mal_id']!;
+        expect(['425', '777'], contains(id));
+        mappingIds.add(id);
+        if (id == '425') {
+          if (++targetReads == 1) {
+            firstStarted.complete();
+            await release.future;
+          } else {
+            if (!secondStarted.isCompleted) secondStarted.complete();
+            await (restarting ? releaseNewer.future : release.future);
+          }
+          if (reject) return response({'error': 'unavailable'}, status: 503);
+        }
+        return response({
+          'mappings': {'mal_id': int.parse(id)},
+          'episodes': {
+            '1': {
+              'image': 'art/$id.png',
+              'seasonNumber': 1,
+              'episodeNumber': 1,
+              'title': {'en': 'Across the Water'},
+            },
+          },
+        });
+      });
+      final dio = Dio()..httpClientAdapter = wire;
+      addTearDown(dio.close);
+      final provider = AnimeWitcherNativeProvider(dio, SettingsRepository(settings));
+      void prime(String url, int malId) => provider.prepareDetailsBatch(
+        url,
+        Future.value({
+          'name': {'stringValue': 'Fixture Anime'},
+          'mal_id': {'integerValue': '$malId'},
+        }),
+      );
+      prime(_route, 425);
+      prime(otherRoute, 777);
+      final first = provider.getEpisodeMetadata(_route);
+      await firstStarted.future.timeout(const Duration(seconds: 5));
+      if (mode == 'refresh') {
+        provider.invalidateDetailCaches(_route);
+        prime(_route, 425);
+      } else if (mode == 'reset') {
+        provider.prepareForNetworkRetry();
+      }
+      final second = provider.getEpisodeMetadata(_route);
+      Future<List<Episode>>? afterOld;
+      try {
+        if (restarting) {
+          await secondStarted.future.timeout(const Duration(seconds: 5));
+          // Complete the old request after the new one has been registered.
+          // Its cleanup must not discard the newer pending entry; a third
+          // reader then joins the new request without wire access.
+          release.complete();
+          expect((await first).single.posterUrl, 'art/425.png');
+          afterOld = provider.getEpisodeMetadata(_route);
+        }
+        // A different MAL ID finishes while the target (or its refreshed
+        // replacement) is held, proving overlap without scheduler sleeps.
+        final independent = await provider.getEpisodeMetadata(otherRoute)
+            .timeout(const Duration(seconds: 5));
+        expect(independent.single.posterUrl, 'art/777.png');
+        if (mode == 'disabled') {
+          settings.aniZipEnabled = false;
+          final disabled = await provider.getEpisodeMetadata(_route)
+              .timeout(const Duration(seconds: 5));
+          expect(disabled.single.posterUrl, 'native/ep-1.png');
+        }
+      } finally {
+        if (!release.isCompleted) release.complete();
+        releaseNewer.complete();
+      }
+      final expected = mode == 'offline' || mode == 'disabled'
+          ? 'native/ep-1.png' : 'art/425.png';
+      final canonical = await provider.getEpisodes(_route);
+      for (final rows in await Future.wait([
+        first, second, if (afterOld case final joined?) joined,
+      ])) {
+        expect(rows.single.posterUrl, expected);
+        expect(rows.map(_identity), canonical.map(_identity));
+        if (mode == 'offline' || mode == 'disabled') {
+          expect(rows.single.aniZipEnglishTitle, isNull);
+        }
+      }
+      expect(mappingIds, restarting ? ['425', '425', '777'] : ['425', '777']);
+      reject = false;
+      settings.aniZipEnabled = true;
+      final fresh = await provider.getEpisodeMetadata(_route);
+      expect(fresh.single.posterUrl, 'art/425.png');
+      expect(mappingIds, restarting
+          ? ['425', '425', '777', '425'] : ['425', '777', '425']);
+    });
+  }
+
   test('explicit English titles ride the one existing artwork request', () async {
     final fixture = _ProviderFixture(
       [

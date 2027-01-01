@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'dart:io' show Directory;
+import 'dart:ui' as ui;
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/rendering.dart';
+import 'package:animewitcher/features/player/presentation/widgets/anime4k_sample_preview.dart';
 
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -251,9 +256,148 @@ Future<void> _cover(WidgetTester t) async {
   await t.pumpAndSettle();
 }
 
+Future<String> _transferFrame(WidgetTester t) async {
+  final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_frame));
+  return (await t.runAsync(() async {
+    final image = await boundary.toImage();
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+      return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(loadArabicSurfaceFonts);
+
+  testWidgets('shader transfer percent updates only its progress row', (t) async {
+    final r = _Setup();
+    r.store.settings['player_anime4k_enabled'] = true;
+    r.store.settings['player_anime4k_mode'] = 'a';
+    r.package.pending = Completer<Anime4kDownloadResult>();
+    await r.open(t);
+    final dialog = find.byType(Anime4kDialog);
+    final preview = find.descendant(of: dialog, matching: find.byType(Anime4kSamplePreview));
+    final chips = find.descendant(of: dialog, matching: find.byType(ChoiceChip));
+    final radios = find.descendant(of: dialog, matching: find.byType(RadioListTile<Anime4kMode>));
+    final enable = find.byKey(const ValueKey('anime4k-enable'));
+    final done = _action(_done);
+    expect(preview, findsOneWidget);
+    expect(chips.evaluate(), isNotEmpty);
+    expect(radios.evaluate(), isNotEmpty);
+    expect(Directionality.of(t.element(dialog)), TextDirection.rtl);
+    await t.ensureVisible(_action(_get));
+    await t.pumpAndSettle();
+    await t.tap(_action(_get).hitTestable());
+    await t.pump();
+    expect(r.package.calls, 1);
+    expect(find.text('جارٍ التنزيل…'), findsOneWidget);
+    final callback = r.package.progress!;
+    callback(0.01);
+    await t.pumpAndSettle();
+    expect(find.text('جارٍ التنزيل 1٪'), findsOneWidget);
+    final dialogElement = t.element(dialog);
+    final previewElement = t.element(preview);
+    final chipElements = chips.evaluate().toSet();
+    final radioElements = radios.evaluate().toSet();
+    final enableElement = t.element(enable);
+    final focus = FocusManager.instance.primaryFocus;
+    final enableRect = t.getRect(enable);
+    final doneRect = t.getRect(done);
+    final frames = <String>[await _transferFrame(t)];
+    var dialogBuilds = 0, previewBuilds = 0, chipBuilds = 0, radioBuilds = 0, switchBuilds = 0;
+    final prior = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      prior?.call(element, builtOnce);
+      if (identical(element, dialogElement)) dialogBuilds++;
+      if (identical(element, previewElement)) previewBuilds++;
+      if (chipElements.contains(element)) chipBuilds++;
+      if (radioElements.contains(element)) radioBuilds++;
+      if (identical(element, enableElement)) switchBuilds++;
+    };
+    try {
+      for (var i = 1; i <= 20; i++) {
+        final percent = i * 5;
+        callback(percent / 100);
+        await t.pumpAndSettle();
+        expect(find.text('جارٍ التنزيل $percent٪'), findsOneWidget);
+        final indicators = t.widgetList<CircularProgressIndicator>(find.descendant(of: dialog, matching: find.byType(CircularProgressIndicator)));
+        expect(indicators.where((w) => w.value == percent / 100), hasLength(1));
+        expect(t.element(dialog), same(dialogElement));
+        expect(t.element(preview), same(previewElement));
+        expect(t.getRect(enable), enableRect);
+        expect(t.getRect(done), doneRect);
+        expect(FocusManager.instance.primaryFocus, same(focus));
+        final beforeDuplicate = (dialogBuilds, previewBuilds, chipBuilds, radioBuilds, switchBuilds);
+        callback((percent + 0.1) / 100);
+        await t.pumpAndSettle();
+        expect((dialogBuilds, previewBuilds, chipBuilds, radioBuilds, switchBuilds), beforeDuplicate);
+        if (i == 1 || i == 10 || i == 20) frames.add(await _transferFrame(t));
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = prior;
+    }
+    debugPrint('ANIME4K_TRANSFER_PROGRESS dialog=$dialogBuilds preview=$previewBuilds chips=$chipBuilds radios=$radioBuilds switch=$switchBuilds instances=${chipElements.length}/${radioElements.length} frames=${frames.join(",")}');
+    const baseline = bool.fromEnvironment('ANIME4K_TRANSFER_PROGRESS_BASELINE');
+    expect(dialogBuilds, baseline ? 20 : 0);
+    expect(previewBuilds, baseline ? 20 : 0);
+    expect(chipBuilds, baseline ? 20 * chipElements.length : 0);
+    expect(radioBuilds, baseline ? 20 * radioElements.length : 0);
+    expect(switchBuilds, baseline ? 20 : 0);
+    expect(frames.toSet(), hasLength(4));
+    expect(r.store.writes, isEmpty);
+    expect(r.package.calls, 1);
+    await _tap(t, _done);
+    callback(0.25);
+    r.package.pending!.complete(_result);
+    await t.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(r.store.writes, isEmpty);
+    expect(t.takeException(), isNull);
+  }, timeout: const Timeout(Duration(seconds: 60)));
+
+  testWidgets('failed shader transfer progress cannot mutate a retry', (t) async {
+    final r = _Setup();
+    final first = r.package.pending = Completer<Anime4kDownloadResult>();
+    await r.open(t);
+    _press(t, _get)!();
+    final retired = r.package.progress!;
+    retired(0.4);
+    await t.pumpAndSettle();
+    expect(find.text('جارٍ التنزيل 40٪'), findsOneWidget);
+    first.completeError(StateError('fixture-private-transfer-failure'));
+    await t.pumpAndSettle();
+    expect(find.text(_networkError), findsOneWidget);
+    expect(r.store.writes, isEmpty);
+    final second = r.package.pending = Completer<Anime4kDownloadResult>();
+    _press(t, _get)!();
+    final current = r.package.progress!;
+    await t.pump();
+    expect(find.text('جارٍ التنزيل…'), findsOneWidget);
+    retired(0.95);
+    await t.pump(const Duration(milliseconds: 16));
+    expect(find.text('جارٍ التنزيل…'), findsOneWidget);
+    expect(find.text('جارٍ التنزيل 95٪'), findsNothing);
+    current(0.22);
+    await t.pumpAndSettle();
+    expect(find.text('جارٍ التنزيل 22٪'), findsOneWidget);
+    retired(null);
+    await t.pump(const Duration(milliseconds: 16));
+    expect(find.text('جارٍ التنزيل 22٪'), findsOneWidget);
+    second.complete(_result);
+    await t.pumpAndSettle();
+    retired(0.9);
+    current(0.99);
+    await t.pumpAndSettle();
+    expect(find.text('تم تنزيل 17 ملفًا'), findsOneWidget);
+    expect(find.textContaining('جارٍ التنزيل'), findsNothing);
+    expect(r.package.calls, 2);
+    expect(r.store.writes, [_folderKey]);
+    expect(t.takeException(), isNull);
+  }, timeout: const Timeout(Duration(seconds: 60)));
 
   testWidgets(
     'A pending system folder chooser opens only once on repeated taps',

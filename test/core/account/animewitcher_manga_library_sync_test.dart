@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
@@ -10,8 +11,12 @@ import 'package:animewitcher/core/services/download_v2/download_v2_diagnostics.d
 import 'package:animewitcher/core/storage/library_category.dart';
 import 'package:animewitcher/core/storage/library_repository.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
+import 'package:animewitcher/core/storage/storage_service.dart';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../support/memory_storage_service.dart';
 
@@ -128,6 +133,31 @@ final class _SecureStorage extends SecureTokenStorage {
   @override
   Future<void> delete(String key) async {
     values.remove(key);
+  }
+}
+
+// First-page badge writes are deliberately unawaited by fetchLibraryPage.
+// Await their actual Hive futures before reopening or signing out.
+final class _HiveMangaFallbackStorage extends StorageService {
+  final countWrites = <Future<void>>[];
+
+  @override
+  Future<void> setCachedLibraryCounts({
+    required String providerKey,
+    required String accountKey,
+    required String mediaKindKey,
+    required Map<String, int> counts,
+    bool merge = true,
+  }) {
+    final write = super.setCachedLibraryCounts(
+      providerKey: providerKey,
+      accountKey: accountKey,
+      mediaKindKey: mediaKindKey,
+      counts: counts,
+      merge: merge,
+    );
+    countWrites.add(write);
+    return write;
   }
 }
 
@@ -374,22 +404,24 @@ final class _Firestore extends FirestoreRestClient {
 
 Future<AnimeWitcherAccountService> _signedInService(
   _Firestore firestore, {
-  _Storage? storage,
+  StorageService? storage,
   AppDiagnostics? diagnostics,
+  String uid = 'uid-1',
+  String profileId = 'profile-1',
 }) async {
   final backing = storage ?? _Storage();
   final secure = _SecureStorage(backing);
   final session = AnimeWitcherSession(
-    uid: 'uid-1',
+    uid: uid,
     idToken: 'token',
     refreshToken: 'refresh',
     expiresAt: DateTime.now().add(const Duration(hours: 1)),
     signInMethod: AnimeWitcherSignInMethod.email,
     email: 'reader@example.com',
   );
-  const profile = AnimeWitcherProfile(
-    documentId: 'profile-1',
-    uid: 'uid-1',
+  final profile = AnimeWitcherProfile(
+    documentId: profileId,
+    uid: uid,
     signInMethod: AnimeWitcherSignInMethod.email,
     email: 'reader@example.com',
     userName: 'Reader',
@@ -426,7 +458,463 @@ FirestoreDocument _remote({
   required Map<String, dynamic> fields,
 }) => FirestoreDocument(id: path.split('/').last, path: path, fields: fields);
 
+// Exact previous extraction of a selected Firestore reference. This is a
+// slash-delimited string, not a parsed URL. Keep the once-decoded last
+// nonempty segment (including raw fallback on malformed percent encoding).
+String _legacyReferenceLastSegment(String value) {
+  final parts = value.split('/').where((part) => part.isNotEmpty).toList();
+  if (parts.isEmpty) return value;
+  final raw = parts.last;
+  try {
+    return Uri.decodeComponent(raw);
+  } catch (_) {
+    return raw;
+  }
+}
+
+// Former implementation retained as an oracle, not used to obtain the
+// measured result. Public mutation and real shelf page reads exercise the
+// production helper independently.
+String? _legacyMangaId(String url) {
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.pathSegments.isEmpty) return null;
+  final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
+  if (segments.length < 2 || segments[segments.length - 2] != 'manga') {
+    return null;
+  }
+  final raw = segments.last.trim();
+  return raw.isEmpty ? null : raw;
+}
+
+String _fallbackMangaId(int i) => switch (i % 7) {
+  3 => 'book-$i%20',
+  5 => 'book/$i',
+  _ => 'book-$i',
+};
+
+String _fallbackMangaUrl(int i) {
+  final encoded = Uri.encodeComponent(_fallbackMangaId(i));
+  return switch (i % 7) {
+    1 => 'https://animewitcher.com/archive//manga//$encoded///?source=fixture',
+    2 => 'https://legacy.fixture.invalid/manga/$encoded',
+    4 => 'https://animewitcher.com/manga/%20$encoded%20/',
+    6 => 'archive/manga/$encoded',
+    _ => 'https://animewitcher.com/manga/$encoded',
+  };
+}
+
+String _fallbackDigest(Object? value) =>
+    sha256.convert(utf8.encode(jsonEncode(value))).toString();
+
 void main() {
+  test('all four library collections preserve exact legacy reference selection and decoding', () async {
+    final firestore = _Firestore();
+    final storage = _Storage();
+    final service = await _signedInService(firestore, storage: storage);
+    // These are synthetic unresolved reference rows. The masked catalog
+    // request exposes the exact decoded IDs before any card mapping or URL
+    // encoding can normalize them. Keep both duplicate order and each
+    // collection's original reference precedence observable.
+    final cases = <Map<String, dynamic>>[
+      {'doc_ref': 'direct-id'},
+      {'doc_ref': 'catalog/direct-id/'},
+      {'doc_ref': '//roots//tail///'},
+      {'doc_ref': '/'}, {'doc_ref': '///'},
+      {'doc_ref': ''}, {'doc_ref': '   '},
+      {'doc_ref': 'root/a%2Fb///'},
+      {'doc_ref': 'root/%2520/'},
+      {'doc_ref': 'root/bad%zz//'},
+      {'doc_ref': 'root/%FF/'},
+      {'doc_ref': '%E2%98%83'},
+      {'doc_ref': 'root/ عربي 🧙 /'},
+      {'doc_ref': 'root/last?query=#fragment'},
+      {'doc_ref': 'root/plus+value'},
+      {'doc_ref': 'root/x${String.fromCharCode(0xd800)}y/'},
+      {'doc_ref': 'root/../'},
+      {'doc_ref': ' root//end  /// '},
+      {'doc_ref': 7}, {'doc_ref': false},
+      {'doc_ref': 'root/primary-doc-ref',
+        'anime_doc_id': 'root/anime-priority',
+        'manga_doc_id': 'root/manga-priority', 'manga_id': 'root/manga-other'},
+      {'doc_ref': ' ', 'anime_doc_id': 'root/anime-fallback',
+        'manga_doc_id': 'root/manga-fallback', 'manga_id': 'root/manga-alternate'},
+      {'manga_doc_id': 'root/manga-only'},
+      {'manga_id': 'root/legacy-only'},
+      {'anime_doc_id': 'root/anime-only'},
+      {},
+      {'doc_ref': null, 'manga_doc_id': 'root/null-ref-manga',
+        'anime_doc_id': 'root/null-ref-anime'},
+      {'doc_ref': 'catalog/α'},
+      {'doc_ref': 'catalog/%2F'},
+    ];
+    expect(cases, hasLength(29));
+
+    // Mirror the old four *callers*, with their own nullable-field selection
+    // and once-trimmed reference. The old terminal-segment oracle is isolated
+    // above and never calls the production helper.
+    String expectedId(FirestoreDocument doc, bool manga, bool favorite) {
+      final fields = doc.fields;
+      final rawReference = switch ((manga, favorite)) {
+        (false, false) => fields['doc_ref'],
+        (false, true) => fields['anime_doc_id'] ?? fields['doc_ref'],
+        (true, false) => fields['doc_ref'] ?? fields['manga_doc_id'] ?? fields['manga_id'],
+        (true, true) => fields['manga_doc_id'] ?? fields['doc_ref'] ?? fields['manga_id'],
+      };
+      final reference = rawReference?.toString().trim() ?? '';
+      return reference.isEmpty ? doc.id : _legacyReferenceLastSegment(reference);
+    }
+
+    var requestedPages = 0;
+    for (final (manga, favorite) in [
+      (false, false), (false, true), (true, false), (true, true),
+    ]) {
+      final collection = '${favorite ? 'fav' : 'user'}_${manga ? 'manga' : 'anime'}';
+      final path = 'users/profile-1/$collection';
+      final docs = [for (var i = 0; i < cases.length; i++)
+        _remote(path: '$path/fixture-$i', fields: {'type': 'watching', ...cases[i]}),
+      ];
+      firestore.collections[path] = docs;
+      final expectedIds = <String>{
+        for (final doc in docs) expectedId(doc, manga, favorite),
+      }.toList(growable: false);
+      expect(expectedIds.first, 'direct-id');
+      expect(expectedIds.length, lessThan(docs.length));
+      expect(expectedIds, containsAll(['tail', '/', '///', 'a/b', '%20',
+        'bad%zz', '%FF', '☃', ' عربي 🧙 ', 'last?query=#fragment', 'plus+value']));
+      expect(expectedIds, contains(favorite
+          ? (manga ? 'manga-priority' : 'anime-priority')
+          : 'primary-doc-ref'));
+      expect(expectedIds, contains(favorite
+          ? (manga ? 'manga-fallback' : 'anime-fallback')
+          : 'fixture-21'));
+      expect(expectedIds, isNot(contains('manga-other')));
+      expect(expectedIds, isNot(contains('manga-alternate')));
+
+      final category = favorite ? LibraryCategory.favorite : LibraryCategory.watching;
+      final page = await service.fetchLibraryPage(category: category, manga: manga);
+      requestedPages++;
+      expect(firestore.pageRequests, hasLength(requestedPages));
+      expect(firestore.pageRequests.last,
+        (path: path, type: favorite ? null : 'watching', cursor: null));
+      expect(firestore.libraryBatchRequests, hasLength(requestedPages));
+      expect(firestore.libraryBatchRequests.last.manga, manga);
+      expect(firestore.libraryBatchRequests.last.ids, expectedIds);
+      expect(page.items, isEmpty);
+      expect(page.incomplete, isTrue);
+      expect(page.total, docs.length);
+      expect(page.hasMore, isFalse);
+      expect(page.nextCursor, isNull);
+      final counts = storage.getCachedLibraryCounts(providerKey: 'native',
+        accountKey: 'uid-1', mediaKindKey: manga ? 'manga' : 'anime');
+      expect(counts[category.storageKey], docs.length);
+    }
+    expect(firestore.countRequests, 4);
+    expect(firestore.detailRequests, isEmpty);
+    expect(firestore.posterBatchRequests, isEmpty);
+    expect(firestore.writes, isEmpty);
+    expect(firestore.deletes, isEmpty);
+    expect(storage.library, isEmpty);
+    expect(storage.categories, isEmpty);
+    expect(storage.favorites, isEmpty);
+  });
+
+  test('reopened native manga library projects ten locally resolved pages', () async {
+    final root = await Directory.systemTemp.createTemp('native-manga-fallback-');
+    Hive.init(root.path);
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    const rowCount = 1200;
+    const remoteCount = 300;
+    const pendingKey = 'animewitcher_account_pending_manga_library_deletes_v1';
+    const countsKeyA = 'library_cached_counts_v1:native:uid-1:manga';
+    const countsKeyB = 'library_cached_counts_v1:native:uid-2:manga';
+    final ids = List<String>.generate(remoteCount, _fallbackMangaId);
+    final pending = jsonEncode({
+      Uri.encodeComponent(ids[0]): {
+        'manga_id': ids[0],
+        'owner_uid': 'uid-1',
+        'keep_category': false,
+      },
+      Uri.encodeComponent(ids[31]): {
+        'manga_id': ids[31],
+        'owner_uid': 'uid-2',
+        'keep_category': false,
+      },
+    });
+    const aliasIndex = rowCount - 1;
+    const aliasedRemoteIndex = 17;
+    final rows = <String, Map<String, dynamic>>{
+      for (var i = 0; i < rowCount; i++)
+        'row-$i': {
+          'url': i == aliasIndex
+              ? 'https://legacy.fixture.invalid/archive//manga/${Uri.encodeComponent(ids[aliasedRemoteIndex])}/'
+              : i < remoteCount
+              ? _fallbackMangaUrl(i)
+              : 'https://animewitcher.com/archive/Manga/unrelated-$i/',
+          'title': 'Local manga $i',
+          'posterUrl': 'https://img.fixture.invalid/$i.webp',
+          'bannerUrl': 'https://img.fixture.invalid/$i-banner.webp',
+          'description': 'Fixture synopsis $i',
+          'type': 'manga',
+          'catalogType': 'Manga',
+          'provider': AnimeWitcherAccountService.animeWitcherProvider,
+          'year': 2000 + i % 20,
+          'isDubbed': i.isEven,
+          'status': i.isEven ? 'ongoing' : 'completed',
+          'category': i.isEven ? 'watching' : 'completed',
+          'favorite': i.isEven,
+          'updatedAt': i == aliasIndex ? 0 : i + 1,
+          // A local card is only display metadata. The remote reference
+          // determines the current shelf; don't reinterpret old owner fields.
+          'animeWitcherSyncedUid': i.isEven ? 'uid-1' : 'uid-2',
+        },
+    };
+    expect(ids.toSet(), hasLength(remoteCount));
+    for (var i = 0; i < remoteCount; i++) {
+      expect(_legacyMangaId(rows['row-$i']!['url'] as String), ids[i]);
+    }
+    expect(_legacyMangaId(rows['row-$aliasIndex']!['url'] as String),
+        ids[aliasedRemoteIndex]);
+    var library = await Hive.openBox<dynamic>('native_manga_fallback_library');
+    var settings = await Hive.openBox<dynamic>('native_manga_fallback_settings');
+    await library.putAll(rows);
+    await settings.put(pendingKey, pending);
+    await library.close();
+    await settings.close();
+    library = await Hive.openBox<dynamic>('native_manga_fallback_library');
+    settings = await Hive.openBox<dynamic>('native_manga_fallback_settings');
+    final storage = _HiveMangaFallbackStorage()
+      ..debugBindLibraryBox(library)
+      ..debugBindSettingsBox(settings);
+    final firestore = _Firestore();
+    const path = 'users/profile-1/user_manga';
+    final documents = List<FirestoreDocument>.generate(remoteCount, (i) => _remote(
+      path: '$path/remote-$i',
+      fields: {
+        'doc_ref': 'manga_list/${Uri.encodeComponent(ids[i])}',
+        'type': 'watching',
+      },
+    ));
+    firestore.collections[path] = documents;
+    final service = await _signedInService(firestore, storage: storage);
+    var hydrations = 0;
+    storage.debugLibraryHydrate = () => hydrations++;
+    final observed = <Map<String, dynamic>>[];
+    final heldPages = <AnimeWitcherLibraryPage>[];
+    AnimeWitcherLibraryCursor? cursor;
+
+    // MANGA_FALLBACK_SEGMENTS_TRACE_BEGIN
+    for (var pageIndex = 0; pageIndex < 10; pageIndex++) {
+      final page = await service.fetchLibraryPage(
+        category: LibraryCategory.watching,
+        manga: true,
+        cursor: cursor,
+      );
+      final expectedIndices = [
+        for (var i = pageIndex * 30; i < (pageIndex + 1) * 30; i++)
+          if (i != 0) i == aliasedRemoteIndex ? aliasIndex : i,
+      ];
+      expect(page.items, hasLength(expectedIndices.length));
+      expect(page.total, pageIndex == 0 ? remoteCount - 1 : remoteCount);
+      expect(page.incomplete, isFalse);
+      expect(page.hasMore, pageIndex < 9);
+      if (page.hasMore) {
+        expect(page.nextCursor!.loaded, (pageIndex + 1) * 30);
+        expect(page.nextCursor!.document, same(documents[(pageIndex + 1) * 30 - 1]));
+      }
+      for (var i = 0; i < expectedIndices.length; i++) {
+        final row = rows['row-${expectedIndices[i]}']!;
+        final expected = MultimediaItem(
+          title: row['title'] as String,
+          url: row['url'] as String,
+          posterUrl: row['posterUrl'] as String,
+          bannerUrl: row['bannerUrl'] as String,
+          description: row['description'] as String,
+          contentType: MultimediaContentType.manga,
+          catalogType: row['catalogType'] as String,
+          provider: row['provider'] as String,
+          year: row['year'] as int,
+          isDubbed: row['isDubbed'] as bool,
+          status: row['status'] == 'completed' ? ShowStatus.completed : ShowStatus.ongoing,
+        );
+        expect(page.items[i].toJson(), expected.toJson());
+        observed.add(page.items[i].toJson());
+      }
+      heldPages.add(page);
+      cursor = page.nextCursor;
+    }
+    // MANGA_FALLBACK_SEGMENTS_TRACE_END
+
+    expect(hydrations, remoteCount - 1);
+    expect(storage.countWrites, hasLength(1));
+    await Future.wait(storage.countWrites);
+    expect(settings.get(countsKeyA), jsonEncode({'watching': remoteCount - 1}));
+    expect(settings.get(countsKeyB), isNull);
+    expect(settings.get(pendingKey), pending);
+    expect(library.toMap(), rows);
+    expect(firestore.pageRequests, hasLength(10));
+    for (var i = 0; i < 10; i++) {
+      expect(firestore.pageRequests[i].path, path);
+      expect(firestore.pageRequests[i].type, 'watching');
+      expect(firestore.pageRequests[i].cursor, i == 0 ? isNull : same(documents[i * 30 - 1]));
+    }
+    expect(firestore.countRequests, 1);
+    expect(firestore.queries, isEmpty);
+    expect(firestore.libraryBatchRequests, isEmpty);
+    expect(firestore.detailRequests, isEmpty);
+    expect(firestore.posterBatchRequests, isEmpty);
+    expect(firestore.writes, isEmpty);
+    expect(firestore.deletes, isEmpty);
+    debugPrint('MANGA_FALLBACK_SEGMENTS_WIRE rows=$rowCount pages=${heldPages.length} '
+      'hydrations=$hydrations countWrites=${storage.countWrites.length} '
+      'requests=${firestore.pageRequests.length} counts=${firestore.countRequests} '
+      'details=${firestore.detailRequests.length} batches=${firestore.libraryBatchRequests.length} '
+      'cardsSha=${_fallbackDigest(observed)} librarySha=${_fallbackDigest(library.toMap())} '
+      'pendingSha=${_fallbackDigest(settings.get(pendingKey))} '
+      'countsSha=${_fallbackDigest(settings.get(countsKeyA))}');
+
+    // Direct changes must be visible without replacing the service. Already
+    // displayed pages remain independent snapshots.
+    final edited = {...rows['row-1']!, 'title': 'Edited local manga'};
+    await library.put('row-1', edited);
+    final updated = await service.fetchLibraryPage(
+      category: LibraryCategory.watching, manga: true,
+    );
+    expect(updated.items.first.title, 'Edited local manga');
+    expect(heldPages.first.items.first.title, 'Local manga 1');
+    await Future.wait(storage.countWrites);
+    await library.put('row-1', rows['row-1']!);
+    final oldCursor = heldPages.first.nextCursor!;
+    await service.signOut();
+    await expectLater(service.fetchLibraryPage(
+      category: LibraryCategory.watching, manga: true, cursor: oldCursor,
+    ), throwsA(isA<AnimeWitcherAccountException>().having(
+      (error) => error.code, 'code', 'not-signed-in',
+    )));
+
+    const pathB = 'users/profile-2/user_manga';
+    firestore.collections[pathB] = [
+      for (final i in [0, 31])
+        _remote(path: '$pathB/remote-$i', fields: documents[i].fields),
+    ];
+    final serviceB = await _signedInService(
+      firestore, storage: storage, uid: 'uid-2', profileId: 'profile-2',
+    );
+    await expectLater(serviceB.fetchLibraryPage(
+      category: LibraryCategory.watching, manga: true, cursor: oldCursor,
+    ), throwsArgumentError);
+    final pageB = await serviceB.fetchLibraryPage(
+      category: LibraryCategory.watching, manga: true,
+    );
+    expect(pageB.items.single.title, 'Local manga 0');
+    expect(pageB.total, 1);
+    expect(pageB.incomplete, isFalse);
+    await Future.wait(storage.countWrites);
+    expect(settings.get(countsKeyB), jsonEncode({'watching': 1}));
+    expect(settings.get(countsKeyA), jsonEncode({'watching': remoteCount - 1}));
+    expect(firestore.detailRequests, isEmpty);
+    expect(firestore.writes, isEmpty);
+    expect(firestore.deletes, isEmpty);
+    await serviceB.signOut();
+    await library.close();
+    await settings.close();
+    library = await Hive.openBox<dynamic>('native_manga_fallback_library');
+    settings = await Hive.openBox<dynamic>('native_manga_fallback_settings');
+    expect(library.toMap(), rows);
+    expect(settings.get(pendingKey), pending);
+    expect(settings.get(countsKeyA), jsonEncode({'watching': remoteCount - 1}));
+    expect(settings.get(countsKeyB), jsonEncode({'watching': 1}));
+  });
+
+  test('manga progress deletion preserves the old decoded URL lenience and errors', () async {
+    final firestore = _Firestore();
+    final storage = _Storage();
+    final service = await _signedInService(firestore, storage: storage);
+    const key = 'animewitcher_account_pending_last_watched_manga_deletes_v1';
+    final paths = <String>[
+      '', '/', '///', 'manga', 'manga/', 'https://animewitcher.com',
+      'https://[invalid/manga/book',
+      'https://animewitcher.com/manga/%FF',
+      'https://animewitcher.com/%FF/manga/book',
+      'https://animewitcher.com/manga/%ZZ',
+      'https://legacy.fixture.invalid/manga/book?query=/manga/other#fragment',
+      'https://animewitcher.com/archive/manga/book/extra',
+      'https://animewitcher.com/manga/%2F',
+      'manga/book',
+      ' //another.fixture.invalid/manga/book// ',
+      for (final prefix in ['', '/', 'https://legacy.fixture.invalid/archive/'])
+        for (final parent in ['manga', 'manga%2F', 'Manga', '%20manga', '%6Danga'])
+          for (final raw in ['book', '%2520', '%20', 'a%2Fb', '%E5%AD%97', 'book%25'])
+            '$prefix$parent//$raw///?q=x#tail',
+    ];
+    for (final url in paths) {
+      String? id;
+      Object? error;
+      try {
+        id = _legacyMangaId(url);
+      } catch (caught) {
+        error = caught;
+      }
+      final before = firestore.deletes.length;
+      if (error != null) {
+        final expectedType = error.runtimeType;
+        await expectLater(service.removeLastWatchedManga(url),
+          throwsA(predicate<Object>((caught) => caught.runtimeType == expectedType)),
+          reason: url,
+        );
+        expect(firestore.deletes, hasLength(before));
+      } else {
+        await service.removeLastWatchedManga(url);
+        if (id == null) {
+          expect(firestore.deletes, hasLength(before), reason: url);
+        } else {
+          expect(firestore.deletes, hasLength(before + 1), reason: url);
+          expect(firestore.deletes.last, 'users/profile-1/last_watched_manga/$id');
+        }
+      }
+      expect(storage.getString(key), isNull, reason: url);
+    }
+    expect(firestore.deletes, isNotEmpty);
+    expect(firestore.writes, isEmpty);
+  });
+
+  test('manga quick action fields and removal keep the literal document ID', () async {
+    final firestore = _Firestore();
+    final service = await _signedInService(firestore);
+    const id = 'book%20name';
+    const list = 'users/profile-1/user_manga';
+    const favorites = 'users/profile-1/fav_manga';
+    final manga = _manga().copyWith(
+      url: 'https://animewitcher.com/manga/${Uri.encodeComponent(id)}',
+      syncData: {'mangaId': id},
+    );
+    const membership = (category: LibraryCategory.watching, favorite: true);
+    await service.saveLibraryField(manga, membership, changeFavorite: true);
+    await service.saveLibraryField(manga, membership, changeFavorite: false);
+    expect(firestore.writes.map((write) => write.path), [
+      '$favorites/$id',
+      '$list/$id',
+    ]);
+    expect(firestore.deletes, isEmpty);
+
+    firestore.collections[list] = [
+      _remote(
+        path: '$list/$id',
+        fields: {'doc_ref': 'manga_list/$id', 'type': 'watching'},
+      ),
+      _remote(
+        path: '$list/book name',
+        fields: {'doc_ref': 'manga_list/book name', 'type': 'watching'},
+      ),
+    ];
+    await service.removeMangaLibraryItem(manga.url, keepFavorite: true);
+    expect(firestore.deletes, isNotEmpty);
+    expect(firestore.deletes, everyElement('$list/$id'));
+    expect(firestore.collections[list]!.single.id, 'book name');
+  });
+
   test('server-only manga removal stays hidden after restart and preserves favorites', () async {
     final storage = _Storage();
     final firestore = _Firestore();

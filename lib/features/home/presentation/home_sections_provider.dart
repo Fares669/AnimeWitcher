@@ -8,13 +8,22 @@ import '../../../core/extensions/extension_manager.dart';
 import '../../../core/extensions/providers/anime3rb_provider.dart';
 import '../../../core/extensions/providers/animewitcher_native_provider.dart';
 import '../../../core/extensions/providers/witanime_provider.dart';
+import 'home_rail_cache.dart';
 import 'home_section_preferences.dart';
+
+export 'home_section_preferences.dart' show upcomingEpisodesHomeSectionId;
 
 AnimeWitcherNativeProvider? originalHomeSource(AnimeWitcherProvider? source) =>
     source is AnimeWitcherNativeProvider &&
         source.packageName == animeWitcherNativeProviderId
     ? source
     : null;
+
+const _upcomingEpisodesSection = HomeSectionDescriptor(
+  id: upcomingEpisodesHomeSectionId,
+  title: 'حلقاتك القادمة',
+  englishTitle: 'Your upcoming episodes',
+);
 
 const _nativeDefaults = [
   HomeSectionDescriptor(
@@ -27,6 +36,7 @@ const _nativeDefaults = [
     title: 'أكمل المشاهدة',
     englishTitle: 'Continue watching',
   ),
+  _upcomingEpisodesSection,
   HomeSectionDescriptor(
     id: 'recent',
     title: 'حلقات جديدة',
@@ -99,20 +109,59 @@ class HomeSectionSlot {
   String get id => descriptor.id;
 }
 
+String _layoutKey(AnimeWitcherProvider source) =>
+    'home_layout_snapshot_v1:${source.packageName}';
+
 final originalHomeConfigurationProvider =
-    FutureProvider.autoDispose<List<AnimeWitcherHomeSection>>((ref) {
+    FutureProvider.autoDispose<List<AnimeWitcherHomeSection>>((ref) async {
       final source = originalHomeSource(ref.watch(activeProviderProvider));
-      return source?.getHomeLayoutSections() ??
-          Future.value(const <AnimeWitcherHomeSection>[]);
+      if (source == null) return const [];
+      final cache = ref.read(homeRailCacheProvider);
+      final fresh = await source.getHomeLayoutSections();
+      if (ref.mounted) {
+        cache.write(_layoutKey(source), [
+          for (final section in fresh) {
+            'title': section.title,
+            'type': section.type,
+            'variant': section.variant,
+            'indexName': section.indexName,
+            'searchText': section.searchText,
+            'hitsPerPage': section.hitsPerPage,
+            'order': section.order,
+            'enabled': section.enabled,
+            'autoScroll': section.autoScroll,
+          },
+        ]);
+      }
+      return fresh;
     }, retry: (_, _) => null);
+
+List<AnimeWitcherHomeSection>? _readLayout(Object? raw) {
+  if (raw is! List) return null;
+  return [
+    for (final row in raw)
+      if (row is Map)
+        AnimeWitcherHomeSection(
+          title: row['title'] as String,
+          type: row['type'] as String,
+          variant: row['variant'] as String,
+          indexName: row['indexName'] as String,
+          searchText: row['searchText'] as String,
+          hitsPerPage: row['hitsPerPage'] as int,
+          order: row['order'] as int,
+          enabled: row['enabled'] as bool,
+          autoScroll: row['autoScroll'] as bool,
+        ),
+  ];
+}
 
 final originalHomeSlotsProvider = Provider.autoDispose<List<HomeSectionSlot>>((
   ref,
 ) {
-  if (originalHomeSource(ref.watch(activeProviderProvider)) == null) {
-    return const [];
-  }
-  final remote = ref.watch(originalHomeConfigurationProvider).value;
+  final source = originalHomeSource(ref.watch(activeProviderProvider));
+  if (source == null) return const [];
+  final remote = ref.watch(originalHomeConfigurationProvider).value ??
+      ref.read(homeRailCacheProvider).read(_layoutKey(source), _readLayout);
   final installed = ref.watch(extensionManagerProvider);
   final extras = [
     for (final (sourceId, descriptor) in _episodeSources)
@@ -140,9 +189,18 @@ final originalHomeSlotsProvider = Provider.autoDispose<List<HomeSectionSlot>>((
     result.add(slot);
     if (slot.id == 'recent') result.addAll(extras);
   }
-  if (!ids.contains('recent')) {
+  if (!ids.contains(upcomingEpisodesHomeSectionId)) {
     final at = result.lastIndexWhere(
       (slot) => slot.id == 'featured' || slot.id == 'continue_watching',
+    );
+    result.insert(at + 1, const HomeSectionSlot(_upcomingEpisodesSection));
+  }
+  if (!ids.contains('recent')) {
+    final at = result.lastIndexWhere(
+      (slot) =>
+          slot.id == 'featured' ||
+          slot.id == 'continue_watching' ||
+          slot.id == upcomingEpisodesHomeSectionId,
     );
     result.insertAll(at + 1, extras);
   }
@@ -156,9 +214,38 @@ final homeSectionDescriptorsProvider =
       ),
     );
 
+String _charactersKey(AnimeWitcherProvider source) =>
+    'home_characters_snapshot_v1:${source.packageName}';
+
 final originalHomeCharactersProvider =
-    FutureProvider.autoDispose<List<AnimeWitcherCharacterHit>>((ref) {
+    FutureProvider.autoDispose<List<AnimeWitcherCharacterHit>>((ref) async {
       final source = originalHomeSource(ref.watch(activeProviderProvider));
-      return source?.getPopularHomeCharacters() ??
-          Future.value(const <AnimeWitcherCharacterHit>[]);
+      if (source == null) return const [];
+      final cache = ref.read(homeRailCacheProvider);
+      final fresh = await source.getPopularHomeCharacters();
+      if (ref.mounted) {
+        cache.write(_charactersKey(source), fresh.isEmpty ? null : [
+          for (final character in fresh) {
+            'objectID': character.id,
+            'name': character.name,
+            'main_picture': character.imageUrl,
+            'likes': character.likes,
+          },
+        ]);
+      }
+      return fresh;
     }, retry: (_, _) => null);
+
+final cachedOriginalHomeCharactersProvider =
+    Provider.autoDispose<AsyncValue<List<AnimeWitcherCharacterHit>>>((ref) {
+      final source = originalHomeSource(ref.watch(activeProviderProvider));
+      final result = ref.watch(originalHomeCharactersProvider);
+      if (source == null || result.hasValue) return result;
+      final kept = ref.read(homeRailCacheProvider).read(_charactersKey(source), (raw) {
+        if (raw is! List) return null;
+        return raw.map(AnimeWitcherCharacterHit.fromAlgolia).where(
+          (character) => character.id.isNotEmpty && character.name.isNotEmpty,
+        ).toList(growable: false);
+      });
+      return kept == null || kept.isEmpty ? result : AsyncData(kept);
+    });

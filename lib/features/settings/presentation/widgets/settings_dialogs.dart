@@ -1185,15 +1185,7 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
 
   // Every button the player can draw, each with its own switch. A button
   // that only exists on some devices is listed only there.
-  final rows =
-      <
-        ({
-          IconData icon,
-          String label,
-          bool value,
-          Future<void> Function(bool) set,
-        })
-      >[
+  final rows = <_PlayerControlPreference>[
         if (isTouch)
           (
             icon: Icons.lock_open_rounded,
@@ -1266,81 +1258,140 @@ void showPlayerControlsDialog(BuildContext context, WidgetRef ref) {
             set: notifier.setShowKeyHints,
           ),
       ];
-  final values = [for (final row in rows) row.value];
-  final pending = <int>{};
-  final failed = <int>{};
   showGlassDialog<void>(
     context: context,
-    builder: (_) => StatefulBuilder(
-      builder: (ctx, setState) {
-        final route = ModalRoute.of(ctx)!;
-        final compact =
-            MediaQuery.sizeOf(ctx).width < 380 ||
-            MediaQuery.textScalerOf(ctx).scale(16) > 20;
-        Future<void> apply(int index, bool value) async {
-          if (!ctx.mounted ||
-              !route.isCurrent ||
-              pending.contains(index) ||
-              values[index] == value) {
-            return;
-          }
-          final previous = values[index];
-          setState(() {
-            pending.add(index);
-            failed.remove(index);
-            values[index] = value;
-          });
-          try {
-            await rows[index].set(value);
-          } catch (_) {
-            values[index] = previous;
-            failed.add(index);
-          }
-          if (ctx.mounted) setState(() => pending.remove(index));
-        }
-
-        return PopScope<void>(
-          canPop: pending.isEmpty,
-          child: _buildSettingsOptionsDialog(
-            title: l10n.playerControls,
-            body: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < rows.length; i++)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    secondary: compact ? null : Icon(rows[i].icon),
-                    title: Text(rows[i].label),
-                    subtitle: failed.contains(i) || pending.contains(i)
-                        ? buildSettingsSaveFeedback(
-                            ctx,
-                            failed: failed.contains(i),
-                          )
-                        : null,
-                    value: values[i],
-                    onChanged: pending.contains(i)
-                        ? null
-                        : (val) => apply(i, val),
-                  ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: pending.isEmpty
-                    ? () {
-                        if (ctx.mounted && route.isCurrent && pending.isEmpty) {
-                          Navigator.pop<void>(ctx);
-                        }
-                      }
-                    : null,
-                child: Text(l10n.close),
-              ),
-            ],
-          ),
-        );
-      },
+    builder: (_) => _PlayerControlsDialog(
+      rows: rows,
+      title: l10n.playerControls,
+      closeLabel: l10n.close,
     ),
   );
+}
+
+typedef _PlayerControlPreference = ({
+  IconData icon,
+  String label,
+  bool value,
+  Future<void> Function(bool) set,
+});
+
+typedef _PlayerControlDraft = ({bool value, bool pending, bool failed});
+
+class _PlayerControlsDialog extends StatefulWidget {
+  const _PlayerControlsDialog({
+    required this.rows,
+    required this.title,
+    required this.closeLabel,
+  });
+
+  final List<_PlayerControlPreference> rows;
+  final String title;
+  final String closeLabel;
+
+  @override
+  State<_PlayerControlsDialog> createState() => _PlayerControlsDialogState();
+}
+
+class _PlayerControlsDialogState extends State<_PlayerControlsDialog> {
+  late final List<ValueNotifier<_PlayerControlDraft>> _drafts;
+  final _blocked = ValueNotifier(false);
+  var _pendingCount = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _drafts = [
+      for (final row in widget.rows)
+        ValueNotifier((value: row.value, pending: false, failed: false)),
+    ];
+  }
+
+  @override
+  void dispose() {
+    for (final draft in _drafts) {
+      draft.dispose();
+    }
+    _blocked.dispose();
+    super.dispose();
+  }
+
+  Future<void> _apply(int index, bool value, ModalRoute<dynamic> route) async {
+    if (!mounted || !route.isCurrent) return;
+    final draft = _drafts[index];
+    final previous = draft.value;
+    if (previous.pending || previous.value == value) return;
+    _pendingCount++;
+    draft.value = (value: value, pending: true, failed: false);
+    _blocked.value = true;
+    var failed = false;
+    try {
+      await widget.rows[index].set(value);
+    } catch (_) {
+      failed = true;
+    }
+    if (!mounted) return;
+    draft.value = (
+      value: failed ? previous.value : value,
+      pending: false,
+      failed: failed,
+    );
+    _pendingCount--;
+    _blocked.value = _pendingCount != 0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final route = ModalRoute.of(context)!;
+    final compact =
+        MediaQuery.sizeOf(context).width < 380 ||
+        MediaQuery.textScalerOf(context).scale(16) > 20;
+    // A pending write changes one switch. Keep its siblings as a stable
+    // child of the modal shell; only the first/last pending-write edges need
+    // to change the Close button and PopScope.
+    return ValueListenableBuilder<bool>(
+      valueListenable: _blocked,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < widget.rows.length; i++)
+            ValueListenableBuilder<_PlayerControlDraft>(
+              valueListenable: _drafts[i],
+              builder: (ctx, draft, _) => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: compact ? null : Icon(widget.rows[i].icon),
+                title: Text(widget.rows[i].label),
+                subtitle: draft.failed || draft.pending
+                    ? buildSettingsSaveFeedback(ctx, failed: draft.failed)
+                    : null,
+                value: draft.value,
+                onChanged: draft.pending
+                    ? null
+                    : (value) => _apply(i, value, route),
+              ),
+            ),
+        ],
+      ),
+      builder: (ctx, blocked, body) => PopScope<void>(
+        canPop: !blocked,
+        child: _buildSettingsOptionsDialog(
+          title: widget.title,
+          body: body!,
+          actions: [
+            TextButton(
+              onPressed: blocked
+                  ? null
+                  : () {
+                      if (mounted && route.isCurrent && _pendingCount == 0) {
+                        Navigator.pop<void>(context);
+                      }
+                    },
+              child: Text(widget.closeLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Picks what playback does when the next episode is filler.

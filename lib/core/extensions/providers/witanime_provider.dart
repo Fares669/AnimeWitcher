@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
@@ -29,6 +30,46 @@ class WitanimeProvider extends AnimeWitcherProvider {
   final Future<String> Function(Uri, {CancelToken? cancelToken}) _fetchHtml;
   final WitanimeTransport? _transport;
   final WitanimePlaybackResolver? _playback;
+
+  int _debugCatalogMaterializations = 0;
+
+  @visibleForTesting
+  int get debugCatalogMaterializations => _debugCatalogMaterializations;
+
+  int _debugSecondaryCatalogChildVisits = 0;
+
+  @visibleForTesting
+  int get debugSecondaryCatalogChildVisits => _debugSecondaryCatalogChildVisits;
+
+  int _debugShelfHeadingQueries = 0;
+  int _debugShelfHeadingReads = 0;
+
+  @visibleForTesting
+  int get debugShelfHeadingQueries => _debugShelfHeadingQueries;
+
+  @visibleForTesting
+  int get debugShelfHeadingReads => _debugShelfHeadingReads;
+
+  int _debugShelfCardMaterializations = 0;
+
+  @visibleForTesting
+  int get debugShelfCardMaterializations => _debugShelfCardMaterializations;
+
+  List<Element> _shelfHeadings(Element main) {
+    assert(() {
+      _debugShelfHeadingQueries++;
+      return true;
+    }());
+    return main.querySelectorAll('h2, h3');
+  }
+
+  String? _shelfHeadingText(Element heading) {
+    assert(() {
+      _debugShelfHeadingReads++;
+      return true;
+    }());
+    return _text(heading);
+  }
 
   static const id = 'witanime';
   static const watchUrlKey = 'witanimeWatchUrl';
@@ -148,20 +189,49 @@ class WitanimeProvider extends AnimeWitcherProvider {
   }
 
   @override
-  Future<Map<String, List<MultimediaItem>>> getHome() async {
-    final main = await _main(_origin);
+  Future<Map<String, List<MultimediaItem>>> getHome() async =>
+      _homeFromMain(await _main(_origin));
+
+  Map<String, List<MultimediaItem>> _homeFromMain(Element main) {
     final hero = main.querySelector('[aria-roledescription="carousel"]');
     final items = <String, List<MultimediaItem>>{
       if (hero != null) 'Trending': _cards(hero, _origin),
     };
+    // Every named shelf uses the same Home document. Group exact heading
+    // matches in DOM order while keeping the configured shelf order.
+    final headingsByTitle = <String, List<Element>>{
+      for (final title in _homeShelves) title: <Element>[],
+    };
+    for (final heading in _shelfHeadings(main)) {
+      headingsByTitle[_shelfHeadingText(heading)]?.add(heading);
+    }
     for (final title in _homeShelves) {
-      final cards = _namedCards(main, title, _origin);
+      final cards = _cardsForHeadings(main, headingsByTitle[title]!, _origin);
       if (cards.isNotEmpty) items[title] = cards;
     }
     if (items.values.every((shelf) => shelf.isEmpty)) {
       throw const FormatException('Witanime home sections missing');
     }
     return items;
+  }
+
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>?> getLatestHomeEpisodes() async {
+    // Preserve virtual getHome implementations supplied by subclasses.
+    if (runtimeType != WitanimeProvider) return super.getLatestHomeEpisodes();
+    const section = 'أحدث الحلقات';
+    final main = await _main(_origin);
+    final latest = _namedCards(main, section, _origin);
+    if (latest.isNotEmpty) {
+      // The secondary shelf never displays hero, movies or the other
+      // catalogue rails. Do not materialize those cards just to discard them.
+      return MapEntry(section, latest);
+    }
+    // A missing shelf is legitimate only when the rest of Home is valid.
+    // Reuse the exact same HTML and original full parser for that distinction.
+    final home = _homeFromMain(main);
+    final items = home[section];
+    return items == null ? null : MapEntry(section, items);
   }
 
   Future<ProviderMediaPage> getMoviesPage({int offset = 0, int limit = 30}) =>
@@ -347,22 +417,14 @@ class WitanimeProvider extends AnimeWitcherProvider {
     final seenPages = <Uri>{};
     final seenItems = <String>{};
     final items = <MultimediaItem>[];
-    final upcomingWindow = upcoming
-        ? (start: start, end: start + size, seen: seenItems)
-        : null;
+    final window = (start: start, end: start + size, seen: seenItems);
     Uri? page = first;
     while (page != null &&
         seenItems.length < start + size &&
         seenPages.add(page)) {
       final main = await _main(page, cancelToken: cancelToken);
       final grid = main.querySelector('[data-catalog-results]') ?? main;
-      if (upcomingWindow == null) {
-        for (final item in _cards(grid, page, catalogResults: true)) {
-          if (seenItems.add(item.url)) items.add(item);
-        }
-      } else {
-        items.addAll(_upcomingWindowCards(grid, page, upcomingWindow));
-      }
+      items.addAll(_catalogWindowCards(grid, page, window, upcoming: upcoming));
       final next = _siteUri(
         main.querySelector('a[rel="next"]')?.attributes['href'],
         page,
@@ -385,16 +447,13 @@ class WitanimeProvider extends AnimeWitcherProvider {
           : null;
     }
     final hasNext = page != null && !seenPages.contains(page);
-    if (upcomingWindow != null) {
-      final count = seenItems.length;
-      final end = (start + size).clamp(0, count);
-      return ProviderMediaPage(
-        items: items,
-        nextOffset: start > count ? start : end,
-        hasMore: end < count || hasNext,
-      );
-    }
-    return _slice(items, start, size, hasNext: hasNext);
+    final count = seenItems.length;
+    final end = (start + size).clamp(0, count);
+    return ProviderMediaPage(
+      items: items,
+      nextOffset: start > count ? start : end,
+      hasMore: end < count || hasNext,
+    );
   }
 
   static ProviderMediaPage _slice(
@@ -443,23 +502,65 @@ class WitanimeProvider extends AnimeWitcherProvider {
       final String value => value.split(','),
       _ => main.querySelectorAll('a[href*="genre"]').map((e) => e.text),
     };
-    final status = switch (main
+    final explicitStatus = switch (main
         .querySelector('span[data-status]')
         ?.attributes['data-status']) {
       'completed' => ShowStatus.completed,
       'upcoming' => ShowStatus.upcoming,
       'ongoing' => ShowStatus.ongoing,
-      _ when _hasLabel(main, {'قادم', 'لم يعرض بعد'}) => ShowStatus.upcoming,
-      _ when _hasLabel(main, {'مكتمل', 'منتهي'}) => ShowStatus.completed,
-      _ => ShowStatus.ongoing,
+      _ => null,
     };
+    const detailKeys = <String>{
+      'المدة',
+      'السنة',
+      'التصنيف العمري',
+      'المصدر',
+      'الاستديو',
+      'الاستوديو',
+      'البلد',
+    };
+    var hasUpcomingLabel = false;
+    var hasCompletedLabel = false;
+    double? score;
     final fields = <String, String>{};
     for (final label in main.querySelectorAll('p, dt, span')) {
       final key = _text(label);
-      if (key == null || label.children.isNotEmpty) continue;
+      // The metadata union already visits every span in document order.
+      // Reuse its text and skip linked badges before probing for an SVG.
+      // An eligible parent span may still contain an SVG inside a child link.
+      if (score == null &&
+          label.localName == 'span' &&
+          !_hasAncestorTag(label, main, 'a') &&
+          label.querySelector('svg') != null) {
+        score = _scoreFromText(key);
+      }
+      // The fallback status previously scanned every span again (possibly
+      // twice). Include nested labels before the leaf-only metadata check.
+      if (explicitStatus == null && label.localName == 'span') {
+        if (key == 'قادم' || key == 'لم يعرض بعد') {
+          hasUpcomingLabel = true;
+        }
+        if (key == 'مكتمل' || key == 'منتهي') {
+          hasCompletedLabel = true;
+        }
+      }
+      // Only these metadata keys are consumed below. Unrelated episode
+      // labels must not read and retain every adjacent sibling's text.
+      if (key == null ||
+          !detailKeys.contains(key) ||
+          label.children.isNotEmpty ||
+          fields.containsKey(key)) {
+        continue;
+      }
       final value = _text(label.nextElementSibling);
-      if (value != null) fields.putIfAbsent(key, () => value);
+      if (value != null) fields[key] = value;
     }
+    final status = explicitStatus ??
+        (hasUpcomingLabel
+            ? ShowStatus.upcoming
+            : hasCompletedLabel
+                ? ShowStatus.completed
+                : ShowStatus.ongoing);
     final duration = RegExp(r'[0-9]+')
         .stringMatch(normalizeLocalizedDigits(fields['المدة'] ?? ''));
     return MultimediaItem(
@@ -487,7 +588,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
         'awEnglishTitle': ?_string(json['alternateName']),
       },
       trailers: _trailers(main, uri),
-      score: _extractScore(main, skipLinks: true) ?? _rating(json['aggregateRating']),
+      score: score ?? _rating(json['aggregateRating']),
       tags: genres
           .map((value) => value.trim())
           .where((value) => value.isNotEmpty)
@@ -565,9 +666,19 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return main;
   }
 
-  static List<MultimediaItem> _namedCards(Element main, String title, Uri uri) {
-    for (final heading in main.querySelectorAll('h2, h3')) {
-      if (_text(heading) != title) continue;
+  List<MultimediaItem> _namedCards(Element main, String title, Uri uri) =>
+      _cardsForHeadings(
+        main,
+        _shelfHeadings(main).where((heading) => _shelfHeadingText(heading) == title),
+        uri,
+      );
+
+  List<MultimediaItem> _cardsForHeadings(
+    Element main,
+    Iterable<Element> candidates,
+    Uri uri,
+  ) {
+    for (final heading in candidates) {
       for (
         var block = heading.parent;
         block != null && block != main;
@@ -582,16 +693,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return const [];
   }
 
-  static List<MultimediaItem> _cards(
-    Element scope,
-    Uri uri, {
-    bool catalogResults = false,
-  }) {
+  List<MultimediaItem> _cards(Element scope, Uri uri) {
     final items = <String, MultimediaItem>{};
     for (final anchor in scope.querySelectorAll('a[href]')) {
-      if (catalogResults && _insideSecondarySection(anchor, scope)) continue;
       final link = _reference(anchor.attributes['href'], uri);
-      if (link == null || (catalogResults && link.watch != null)) continue;
+      if (link == null) continue;
       final image = anchor.querySelector('img');
       final title =
           _text(anchor.querySelector('h3, h2')) ??
@@ -602,6 +708,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
       final poster = _image(image, uri) ?? '';
       final key = (link.watch ?? link.work).toString();
       if (items[key]?.posterUrl.isNotEmpty == true) continue;
+      assert(() { _debugShelfCardMaterializations++; return true; }());
       items[key] = MultimediaItem(
         title: title,
         url: work,
@@ -622,16 +729,18 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return items.values.toList();
   }
 
-  // Upcoming pagination needs the ordering of the fresh prefix, but only the
-  // selected window needs score extraction, artwork resolution or card models.
-  static List<MultimediaItem> _upcomingWindowCards(
+  // Catalogue pagination needs the ordering of the fresh prefix, but only
+  // the selected window needs score extraction, artwork or card models.
+  List<MultimediaItem> _catalogWindowCards(
     Element scope,
     Uri uri,
-    ({int start, int end, Set<String> seen}) window,
-  ) {
+    ({int start, int end, Set<String> seen}) window, {
+    required bool upcoming,
+  }) {
     final items = <String, MultimediaItem>{};
+    final secondaryContainers = Map<Element, bool>.identity();
     for (final anchor in scope.querySelectorAll('a[href]')) {
-      if (_insideSecondarySection(anchor, scope)) continue;
+      if (_insideSecondarySection(anchor, scope, secondaryContainers)) continue;
       final link = _reference(anchor.attributes['href'], uri);
       if (link == null || link.watch != null) continue;
       final image = anchor.querySelector('img');
@@ -649,7 +758,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
       } else if (previous.posterUrl.isNotEmpty) {
         continue;
       }
-      items[work] = MultimediaItem(
+      final item = MultimediaItem(
         title: title,
         url: work,
         posterUrl: _image(image, uri) ?? '',
@@ -657,29 +766,45 @@ class WitanimeProvider extends AnimeWitcherProvider {
         contentType: link.movie
             ? MultimediaContentType.movie
             : MultimediaContentType.anime,
-        status: ShowStatus.upcoming,
+        status: upcoming ? ShowStatus.upcoming : ShowStatus.ongoing,
         score: _extractScore(anchor),
       );
+      assert(() {
+        _debugCatalogMaterializations++;
+        return true;
+      }());
+      items[work] = item;
     }
     return items.values.toList();
   }
 
-  static bool _insideSecondarySection(Element anchor, Element scope) {
+  bool _insideSecondarySection(
+    Element anchor,
+    Element scope,
+    Map<Element, bool> secondaryContainers,
+  ) {
     for (
       var parent = anchor.parent;
       parent != null && parent != scope;
       parent = parent.parent
     ) {
-      if (parent.localName == 'aside' || parent.localName == 'nav') return true;
-      if (parent.children.any(
-        (child) =>
-            child.localName == 'h2' &&
-            const {'الأعلى تقييمًا', 'قد يعجبك أيضًا'}.contains(_text(child)),
-      )) {
-        return true;
-      }
+      final secondary = secondaryContainers[parent] ??=
+          _isSecondaryCatalogContainer(parent);
+      if (secondary) return true;
     }
     return false;
+  }
+
+  bool _isSecondaryCatalogContainer(Element parent) {
+    if (parent.localName == 'aside' || parent.localName == 'nav') return true;
+    return parent.children.any((child) {
+      assert(() {
+        _debugSecondaryCatalogChildVisits++;
+        return true;
+      }());
+      return child.localName == 'h2' &&
+          const {'الأعلى تقييمًا', 'قد يعجبك أيضًا'}.contains(_text(child));
+    });
   }
 
   static List<Trailer> _trailers(Element main, Uri base) {
@@ -766,23 +891,28 @@ class WitanimeProvider extends AnimeWitcherProvider {
   ) {
     final uri = _siteUri(raw, base);
     if (uri == null) return null;
-    final parts = uri.pathSegments.toList();
-    if (parts.isNotEmpty && parts.last.isEmpty) parts.removeLast();
-    if (parts.any(
-      (segment) =>
-          segment.isEmpty ||
+    // Uri already owns the decoded list. Ignore exactly one final empty
+    // segment without copying or changing validation of the remaining path.
+    final parts = uri.pathSegments;
+    final length = parts.isNotEmpty && parts.last.isEmpty
+        ? parts.length - 1
+        : parts.length;
+    for (var index = 0; index < length; index++) {
+      final segment = parts[index];
+      if (segment.isEmpty ||
           segment.contains('/') ||
           segment.contains(r'\') ||
           segment == '.' ||
-          segment == '..',
-    )) {
-      return null;
+          segment == '..') {
+        return null;
+      }
     }
-    final (movie, slug, watch) = switch (parts) {
-      ['anime', final slug] => (false, slug, false),
-      ['movie', final slug] => (true, slug, false),
-      ['watch', 'movie', final slug] => (true, slug, true),
-      ['watch', final slug, _] => (false, slug, true),
+    final (movie, slug, watch) = switch (length) {
+      2 when parts[0] == 'anime' => (false, parts[1], false),
+      2 when parts[0] == 'movie' => (true, parts[1], false),
+      3 when parts[0] == 'watch' && parts[1] == 'movie' =>
+        (true, parts[2], true),
+      3 when parts[0] == 'watch' => (false, parts[1], true),
       _ => (false, '', false),
     };
     if (slug.isEmpty) return null;
@@ -793,7 +923,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
         pathSegments: [movie ? 'movie' : 'anime', slug],
       ),
       watch: watch
-          ? Uri(scheme: 'https', host: _origin.host, pathSegments: parts)
+          ? Uri(
+              scheme: 'https',
+              host: _origin.host,
+              pathSegments: length == parts.length ? parts : parts.take(length),
+            )
           : null,
       movie: movie,
     );
@@ -831,9 +965,6 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return text.isEmpty ? null : text;
   }
 
-  static bool _hasLabel(Element root, Set<String> labels) =>
-      root.querySelectorAll('span').any((span) => labels.contains(_text(span)));
-
   static String? _extractDescription(Element main, Map<String, dynamic> json) {
     final first = main.querySelector('p.leading-relaxed');
     if (first != null) {
@@ -852,14 +983,18 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return score != null && score >= 0 && score <= 10 ? score : null;
   }
 
-  static double? _extractScore(Element scope, {bool skipLinks = false}) {
+  static double? _scoreFromText(String? text) {
+    final normalized = normalizeLocalizedDigits(text ?? '');
+    final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)$').firstMatch(normalized);
+    final score = double.tryParse(match?.group(1) ?? '');
+    return score != null && score > 0 && score <= 10 ? score : null;
+  }
+
+  static double? _extractScore(Element scope) {
     for (final span in scope.querySelectorAll('span')) {
       if (span.querySelector('svg') == null) continue;
-      if (skipLinks && _hasAncestorTag(span, scope, 'a')) continue;
-      final normalized = normalizeLocalizedDigits(_text(span) ?? '');
-      final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)$').firstMatch(normalized);
-      final score = double.tryParse(match?.group(1) ?? '');
-      if (score != null && score > 0 && score <= 10) return score;
+      final score = _scoreFromText(_text(span));
+      if (score != null) return score;
     }
     return null;
   }

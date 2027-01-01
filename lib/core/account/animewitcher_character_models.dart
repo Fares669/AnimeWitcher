@@ -169,8 +169,30 @@ class AnimeWitcherCharacterHit {
 
   String get documentPath => animeWitcherCharactersListPath(id);
 
+  static final _plainAlgoliaHitMapType = <String, dynamic>{}.runtimeType;
+
+  static bool _textOrNull(dynamic value) =>
+      value == null || value is String;
+
+  static bool _likesScalar(dynamic value) =>
+      _textOrNull(value) || value is int;
+
   factory AnimeWitcherCharacterHit.fromAlgolia(dynamic raw) {
-    final hit = decode.stringMap(raw);
+    // Ordinary decoded string-key hits with scalar consumed fields already
+    // have the same values as a shallow normalization. Keep that snapshot
+    // for custom maps and unusual values whose stringification might mutate
+    // later fields, including every legacy alias and numeric coercion.
+    final Map<String, dynamic> hit;
+    if (raw is Map<String, dynamic> &&
+        raw.runtimeType == _plainAlgoliaHitMapType &&
+        _textOrNull(raw['objectID'] ?? raw['objectId'] ?? raw['id']) &&
+        _textOrNull(raw['name']) &&
+        _textOrNull(raw['main_picture']) &&
+        _likesScalar(raw['likes'])) {
+      hit = raw;
+    } else {
+      hit = decode.stringMap(raw);
+    }
     final id = decode.text(hit['objectID'] ?? hit['objectId'] ?? hit['id']);
     return AnimeWitcherCharacterHit(
       id: id,

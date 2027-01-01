@@ -3,6 +3,7 @@ import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -30,11 +31,18 @@ import 'package:animewitcher/features/library/presentation/downloads_screen.dart
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_episode_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/completed_download_chapter_card.dart';
 import 'package:animewitcher/features/library/presentation/widgets/downloads_tab.dart';
+import 'package:animewitcher/features/library/presentation/widgets/segmented_download_progress.dart';
 import 'package:animewitcher/shared/widgets/underline_segment_tabs.dart';
+import 'package:animewitcher/shared/widgets/thumbnail_error_placeholder.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:file/file.dart' as artwork_fs;
+import 'package:flutter/foundation.dart' show debugPrintSynchronously, listEquals;
+import 'package:image/image.dart' as artwork_image;
+import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -54,6 +62,16 @@ import '../../../support/widget_completion.dart';
 part 'downloads_interaction_cases.dart';
 part 'downloads_job_guard_cases.dart';
 part 'downloads_identity_guard_cases.dart';
+part 'downloads_poster_native_copy_cases.dart';
+part 'downloads_completed_episode_native_copy_cases.dart';
+
+String? _downloadPosterLeafUrl(Widget widget) {
+  if (widget is! OctoImage) return null;
+  final image = widget.image;
+  final source = image is ResizeImage ? image.imageProvider : image;
+  return source is CachedNetworkImageProvider ? source.url : null;
+}
+
 
 class _ArtworkPaths extends PathProviderPlatform {
   _ArtworkPaths(this.root);
@@ -436,6 +454,7 @@ Widget _downloadsApp(
   Map<String, DownloadProgressData>? progressData,
   DownloadManagerV2? manager,
   bool openDownloadsScreen = false,
+  double? artworkDpr,
 }) {
   Widget home = openDownloadsScreen
       ? const DownloadsScreen()
@@ -479,6 +498,10 @@ Widget _downloadsApp(
     ],
     child: MaterialApp(
       debugShowCheckedModeBanner: theme == null,
+      builder: artworkDpr == null ? null : (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(devicePixelRatio: artworkDpr),
+        child: child!,
+      ),
       locale: const Locale('ar'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -908,7 +931,7 @@ void main() {
       media: _blackTorch().copyWith(posterUrl: url),
     );
     final remote = find.byWidgetPredicate(
-      (widget) => widget is CachedNetworkImage && widget.imageUrl == url,
+      (widget) => _downloadPosterLeafUrl(widget) == url,
     );
     await tester.pumpWidget(
       _downloadsApp([
@@ -1047,9 +1070,7 @@ void main() {
       final remote = find.descendant(
         of: headerDecode,
         matching: find.byWidgetPredicate(
-          (w) =>
-              w is CachedNetworkImage &&
-              (w.imageUrl == originalUrl || w.imageUrl == replacementUrl),
+          (w) => _downloadPosterLeafUrl(w) == originalUrl || _downloadPosterLeafUrl(w) == replacementUrl,
         ),
       );
       final posterImage = find.descendant(
@@ -1318,7 +1339,7 @@ void main() {
     expect(rowCards, findsNWidgets(rows.length));
     final fallbacks = find.descendant(
       of: rowCards,
-      matching: find.byType(CachedNetworkImage),
+      matching: find.byWidgetPredicate((w) => _downloadPosterLeafUrl(w) != null),
     );
     expect(fallbacks, findsNothing);
     hold.complete();
@@ -1339,8 +1360,8 @@ void main() {
           List.generate(rows.length, decoded).every((image) => image != null),
     );
     final actualUrls = tester
-        .widgetList<CachedNetworkImage>(fallbacks)
-        .map((widget) => widget.imageUrl);
+        .widgetList<OctoImage>(fallbacks)
+        .map(_downloadPosterLeafUrl);
     expect(actualUrls, unorderedEquals([url(retained), url(retained + 1)]));
     for (var i = 0; i < rows.length; i++) {
       final image = decoded(i)!;
@@ -1395,7 +1416,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     final fallback = find.byWidgetPredicate(
-      (widget) => widget is CachedNetworkImage && widget.imageUrl == url,
+      (widget) => _downloadPosterLeafUrl(widget) == url,
     );
     await tester.pump(const Duration(milliseconds: 59));
     expect(fallback, findsNothing);
@@ -1529,6 +1550,7 @@ void main() {
         double progress, {
         TaskStatus status = TaskStatus.running,
         MultimediaItem? media,
+        int connections = 2,
       }) {
         final id = ids[index];
         return DownloadItem(
@@ -1543,7 +1565,7 @@ void main() {
           episode: _episode9(),
           timestamp: 24 - index,
           logicalId: 'logical-$id',
-          activeConnections: 2,
+          activeConnections: connections,
         );
       }
 
@@ -1610,17 +1632,54 @@ void main() {
         for (var i = 0; i < ids.length; i++) tester.getRect(tile(i)),
       ];
       reads.fillRange(0, reads.length, 0);
-      for (var tick = 0; tick < 8; tick++) {
-        notifier.publish([row(0, (25 + (tick + 1) * 5) / 100), ...peers]);
-        await tester.pump(const Duration(milliseconds: 16));
-      }
-      debugPrint(
-        'C24_ACTIVE_TILE_BUILDS hot=${reads[0]} peers=${reads.sublist(1).join(",")}',
+      // Count the actual mounted metric widgets, not simulated operations.
+      // The first OverflowBar holds the byte count and percentage.
+      final amountTexts = find.descendant(
+        of: within(0, find.byType(OverflowBar)).first,
+        matching: find.byType(Text),
       );
-      expect(reads, [8, 0, 0, 0]);
-      // Rapid progress ticks stay throttled until the 1-second card tick fires.
-      expect(within(0, find.text('2×  20%')), findsOneWidget);
-      await tester.pump(const Duration(seconds: 1));
+      expect(amountTexts, findsNWidgets(2));
+      final metricElements = [
+        ...amountTexts.evaluate(),
+        tester.element(within(0, find.byType(SegmentedDownloadProgress))),
+        tester.element(within(0, find.byKey(const ValueKey('download-card-speed')))),
+        tester.element(within(0, find.byKey(const ValueKey('download-card-eta')))),
+      ];
+      final metricBuilds = List<int>.filled(metricElements.length, 0);
+      final previousBuildHook = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousBuildHook?.call(element, builtOnce);
+        final index = metricElements.indexOf(element);
+        if (index >= 0) metricBuilds[index]++;
+      };
+      late final List<int> heldBuilds;
+      late final List<int> elapsedBuilds;
+      try {
+        for (var tick = 0; tick < 8; tick++) {
+          notifier.publish([row(0, (25 + (tick + 1) * 5) / 100), ...peers]);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        heldBuilds = List<int>.of(metricBuilds);
+        debugPrint(
+          'C24_ACTIVE_TILE_BUILDS hot=${reads[0]} peers=${reads.sublist(1).join(",")}',
+        );
+        expect(reads, [8, 0, 0, 0]);
+        // Rapid progress ticks stay throttled until the 1-second card tick
+        // fires, including both localized metric labels.
+        expect(within(0, find.text('2×  20%')), findsOneWidget);
+        await capture();
+        metricBuilds.fillRange(0, metricBuilds.length, 0);
+        await tester.pump(const Duration(seconds: 1));
+        elapsedBuilds = List<int>.of(metricBuilds);
+      } finally {
+        debugOnRebuildDirtyWidget = previousBuildHook;
+      }
+      // Keep the established C24 frame sequence, with a separate held hash
+      // for the new paired render measurement.
+      final heldFrame = frames.removeLast();
+      debugPrint(
+        'DOWNLOAD_METRIC_CHILD_BUILDS held=$heldBuilds elapsed=$elapsedBuilds',
+      );
       expect(within(0, find.text('2×  65%')), findsOneWidget);
       for (var i = 1; i < ids.length; i++) {
         expect(within(i, find.text('2×  25%')), findsOneWidget);
@@ -1630,6 +1689,27 @@ void main() {
       ], geometry);
       expect(FocusManager.instance.primaryFocus, same(focus));
       await capture();
+      debugPrint(
+        'DOWNLOAD_METRIC_CHILD_FRAMES=${frames.first},$heldFrame,${frames.last}',
+      );
+      const baseline = bool.fromEnvironment('DOWNLOAD_METRIC_CHILD_BASELINE');
+      expect(
+        heldBuilds,
+        List<int>.filled(metricElements.length, baseline ? 8 : 0),
+      );
+      expect(elapsedBuilds, List<int>.filled(metricElements.length, 1));
+      expect(heldFrame, frames.first);
+      expect(frames.last, isNot(heldFrame));
+
+      // A current connection-count change is not a sampled metric, and
+      // must appear immediately without waiting for the next timer tick.
+      notifier.publish([row(0, .70, connections: 3), ...peers]);
+      await tester.pump();
+      expect(within(0, find.text('3×  65%')), findsOneWidget);
+      notifier.publish([row(0, .65), ...peers]);
+      await tester.pump();
+      expect(within(0, find.text('2×  65%')), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus, same(focus));
 
       await tester.tap(button(1, Icons.pause_rounded));
       await tester.pumpAndSettle();
@@ -1848,12 +1928,11 @@ void main() {
       await tester.pumpAndSettle();
       final live = find.byKey(const ValueKey('browse-live'));
       final retainedNetwork = find.byWidgetPredicate(
-        (widget) =>
-            widget is CachedNetworkImage && widget.imageUrl == posterUrl,
+        (widget) => _downloadPosterLeafUrl(widget) == posterUrl,
       );
 
       expect(
-        find.descendant(of: live, matching: find.byType(CachedNetworkImage)),
+        find.descendant(of: live, matching: find.byType(OctoImage)),
         findsNothing,
         reason: 'a download without a poster must not query an empty URL',
       );
@@ -4369,4 +4448,6 @@ void main() {
     expect(find.text('274KB/s'), findsNothing);
     expect(find.text('274 KB/s'), findsNothing);
   });
+  downloadsPosterNativeCopyCases();
+  downloadsCompletedEpisodeNativeCopyCases();
 }

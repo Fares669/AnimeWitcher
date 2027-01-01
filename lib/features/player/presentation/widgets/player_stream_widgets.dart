@@ -391,7 +391,10 @@ class _PlayerProgressBarState extends ConsumerState<PlayerProgressBar> {
           skipSegments: skipSegments,
           onChanged: canScrub
               ? (val) {
-                  if (_dragValue == null) return;
+                  // The pointer can keep moving beyond either endpoint.
+                  // The seek bar still tracks its raw X; the parent clock
+                  // and track configuration need no identical target update.
+                  if (_dragValue == null || _dragValue == val) return;
                   setState(() => _dragValue = val);
                 }
               : null,

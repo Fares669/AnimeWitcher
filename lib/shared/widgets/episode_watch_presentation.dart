@@ -10,6 +10,32 @@ typedef EpisodeWatchPresentation = ({
   String? statusBadge,
 });
 
+enum EpisodeWatchBadge { watched, watching, lastWatched }
+
+/// The rendered watch data without its language-dependent label. Comparing
+/// this value lets a row ignore history refreshes that do not change it.
+typedef EpisodeWatchSnapshot = ({
+  bool isWatched,
+  double progress,
+  EpisodeWatchBadge? badge,
+});
+
+extension LocalizedEpisodeWatchSnapshot on EpisodeWatchSnapshot {
+  EpisodeWatchPresentation localized(AppLocalizations l10n) {
+    final label = switch (badge) {
+      EpisodeWatchBadge.watched => l10n.watched,
+      EpisodeWatchBadge.watching => l10n.watching,
+      EpisodeWatchBadge.lastWatched => l10n.lastWatched,
+      null => null,
+    };
+    return (
+      isWatched: isWatched,
+      progress: progress,
+      statusBadge: label?.toUpperCase(),
+    );
+  }
+}
+
 const noEpisodeWatch = (isWatched: false, progress: 0.0, statusBadge: null);
 
 /// Paints a positive watch-progress value at the foot of the artwork.
@@ -85,22 +111,34 @@ extension EpisodeWatchProjection on Episode {
     double progress, {
     required bool isWatched,
     required bool? explicitWatchState,
+  }) => watchSnapshot(
+    historyItem,
+    progress,
+    isWatched: isWatched,
+    explicitWatchState: explicitWatchState,
+  ).localized(l10n);
+
+  EpisodeWatchSnapshot watchSnapshot(
+    HistoryItem? historyItem,
+    double progress, {
+    required bool isWatched,
+    required bool? explicitWatchState,
   }) {
-    String? badge;
+    EpisodeWatchBadge? badge;
     if (isWatched) {
-      badge = l10n.watched;
+      badge = EpisodeWatchBadge.watched;
     } else if (progress > 0.02) {
-      badge = l10n.watching;
+      badge = EpisodeWatchBadge.watching;
     } else if (historyItem != null &&
         explicitWatchState != false &&
         season == (historyItem.season ?? 1) &&
         episode == (historyItem.episode ?? 1)) {
-      badge = l10n.lastWatched;
+      badge = EpisodeWatchBadge.lastWatched;
     }
     return (
       isWatched: isWatched,
       progress: isWatched ? 1.0 : progress,
-      statusBadge: badge?.toUpperCase(),
+      badge: badge,
     );
   }
 }

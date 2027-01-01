@@ -703,10 +703,81 @@ class _AnimeWitcherProfileEditScreenState
   }
 }
 
+/// Credential forms reached from real account settings must not be reusable
+/// after a sign-out or account switch. Standalone fixtures can remain unbound.
+mixin _CredentialFormOwner<T extends ConsumerStatefulWidget>
+    on ConsumerState<T> {
+  AnimeWitcherProfile get _formOwner;
+  bool get _bindToCurrentAccount;
+  bool _formRetired = false;
+
+  bool _sameFormOwner(AnimeWitcherProfile? profile) =>
+      profile?.uid == _formOwner.uid &&
+      profile?.documentId == _formOwner.documentId;
+
+  AnimeWitcherAccountSnapshot? get _currentAccount =>
+      ref.read(animeWitcherAccountControllerProvider).asData?.value;
+
+  bool get _ownsCredentialForm =>
+      mounted &&
+      (!_bindToCurrentAccount ||
+          (!_formRetired && _sameFormOwner(_currentAccount?.profile)));
+
+  bool get _canSubmitCredentials =>
+      _ownsCredentialForm && ModalRoute.isCurrentOf(context) != false;
+
+  Widget? _blockedCredentialForm(String title) {
+    if (!_bindToCurrentAccount) return null;
+    ref.listen(animeWitcherAccountControllerProvider, (_, next) {
+      if (!_formRetired &&
+          next.asData != null &&
+          !_sameFormOwner(next.asData?.value.profile)) {
+        setState(() => _formRetired = true);
+      }
+    });
+    if (_ownsCredentialForm) return null;
+    return _AccountFormScaffold(
+      title: title,
+      isSubmitting: false,
+      children: [
+        _AccountInfoCard(
+          icon: Icons.lock_outline_rounded,
+          text: appText(
+            context,
+            english: 'Your account changed. Reopen this setting to continue.',
+            arabic: 'تغيّر الحساب. افتح هذا الإعداد من جديد للمتابعة.',
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _finishCredentials(
+    ModalRoute<dynamic>? route, {
+    bool maySignOut = false,
+  }) {
+    if (!mounted || route == null || !route.isActive) return;
+    if (!_ownsCredentialForm &&
+        !(maySignOut && _currentAccount?.isSignedIn == false)) {
+      return;
+    }
+    if (route.isCurrent) {
+      route.navigator?.pop(true);
+    } else {
+      route.navigator?.removeRoute(route, true);
+    }
+  }
+}
+
 class AnimeWitcherChangeEmailScreen extends ConsumerStatefulWidget {
-  const AnimeWitcherChangeEmailScreen({super.key, required this.profile});
+  const AnimeWitcherChangeEmailScreen({
+    super.key,
+    required this.profile,
+    this.bindToCurrentAccount = false,
+  });
 
   final AnimeWitcherProfile profile;
+  final bool bindToCurrentAccount;
 
   @override
   ConsumerState<AnimeWitcherChangeEmailScreen> createState() =>
@@ -714,11 +785,18 @@ class AnimeWitcherChangeEmailScreen extends ConsumerStatefulWidget {
 }
 
 class _AnimeWitcherChangeEmailScreenState
-    extends ConsumerState<AnimeWitcherChangeEmailScreen> {
+    extends ConsumerState<AnimeWitcherChangeEmailScreen>
+    with _CredentialFormOwner<AnimeWitcherChangeEmailScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _submitting = false;
   String? _failure;
+
+  @override
+  AnimeWitcherProfile get _formOwner => widget.profile;
+
+  @override
+  bool get _bindToCurrentAccount => widget.bindToCurrentAccount;
 
   void _reportFailure(String message) => setState(() => _failure = message);
   void _clearFailure(String _) {
@@ -734,13 +812,16 @@ class _AnimeWitcherChangeEmailScreenState
 
   @override
   Widget build(BuildContext context) {
+    final title = appText(
+      context,
+      english: 'Change email',
+      arabic: 'تغيير البريد الإلكتروني',
+    );
+    final blocked = _blockedCredentialForm(title);
+    if (blocked != null) return blocked;
     return _AccountFormScaffold(
       isSubmitting: _submitting,
-      title: appText(
-        context,
-        english: 'Change email',
-        arabic: 'تغيير البريد الإلكتروني',
-      ),
+      title: title,
       children: [
         _AccountInfoCard(
           icon: Icons.mark_email_read_rounded,
@@ -816,7 +897,8 @@ class _AnimeWitcherChangeEmailScreenState
   }
 
   Future<void> _submit() async {
-    if (_submitting) return;
+    if (_submitting || !_canSubmitCredentials) return;
+    final route = ModalRoute.of(context);
     final email = _emailController.text.trim();
     String? inputError;
     if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
@@ -856,9 +938,9 @@ class _AnimeWitcherChangeEmailScreenState
             newEmail: email,
             currentPassword: _passwordController.text,
           );
-      if (mounted) Navigator.of(context).pop(true);
+      _finishCredentials(route, maySignOut: true);
     } catch (error) {
-      if (mounted) {
+      if (_ownsCredentialForm) {
         _reportFailure(localizedAnimeWitcherAccountError(context, error));
       }
     } finally {
@@ -868,9 +950,14 @@ class _AnimeWitcherChangeEmailScreenState
 }
 
 class AnimeWitcherChangePasswordScreen extends ConsumerStatefulWidget {
-  const AnimeWitcherChangePasswordScreen({super.key, required this.profile});
+  const AnimeWitcherChangePasswordScreen({
+    super.key,
+    required this.profile,
+    this.bindToCurrentAccount = false,
+  });
 
   final AnimeWitcherProfile profile;
+  final bool bindToCurrentAccount;
 
   @override
   ConsumerState<AnimeWitcherChangePasswordScreen> createState() =>
@@ -878,12 +965,19 @@ class AnimeWitcherChangePasswordScreen extends ConsumerStatefulWidget {
 }
 
 class _AnimeWitcherChangePasswordScreenState
-    extends ConsumerState<AnimeWitcherChangePasswordScreen> {
+    extends ConsumerState<AnimeWitcherChangePasswordScreen>
+    with _CredentialFormOwner<AnimeWitcherChangePasswordScreen> {
   final _currentController = TextEditingController();
   final _newController = TextEditingController();
   final _confirmController = TextEditingController();
   bool _submitting = false;
   String? _failure;
+
+  @override
+  AnimeWitcherProfile get _formOwner => widget.profile;
+
+  @override
+  bool get _bindToCurrentAccount => widget.bindToCurrentAccount;
 
   void _reportFailure(String message) => setState(() => _failure = message);
   void _clearFailure(String _) {
@@ -900,13 +994,16 @@ class _AnimeWitcherChangePasswordScreenState
 
   @override
   Widget build(BuildContext context) {
+    final title = appText(
+      context,
+      english: 'Change password',
+      arabic: 'تغيير كلمة المرور',
+    );
+    final blocked = _blockedCredentialForm(title);
+    if (blocked != null) return blocked;
     return _AccountFormScaffold(
       isSubmitting: _submitting,
-      title: appText(
-        context,
-        english: 'Change password',
-        arabic: 'تغيير كلمة المرور',
-      ),
+      title: title,
       children: [
         _AccountInfoCard(
           icon: Icons.lock_reset_rounded,
@@ -1009,7 +1106,8 @@ class _AnimeWitcherChangePasswordScreenState
   }
 
   Future<void> _submit() async {
-    if (_submitting) return;
+    if (_submitting || !_canSubmitCredentials) return;
+    final route = ModalRoute.of(context);
     if (_currentController.text.isEmpty) {
       _reportFailure(
         appText(
@@ -1053,9 +1151,9 @@ class _AnimeWitcherChangePasswordScreenState
             currentPassword: _currentController.text,
             newPassword: _newController.text,
           );
-      if (mounted) Navigator.of(context).pop(true);
+      _finishCredentials(route);
     } catch (error) {
-      if (mounted) {
+      if (_ownsCredentialForm) {
         _reportFailure(localizedAnimeWitcherAccountError(context, error));
       }
     } finally {

@@ -12,6 +12,7 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_presentation.dart';
 import 'package:animewitcher/core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -278,7 +279,12 @@ void main() {
         expect(cache.currentSize, 1);
         expect(cache.currentSizeBytes, 384 * 216 * 4);
         expect(
-          find.byType(CachedNetworkImage),
+          find.byWidgetPredicate((widget) {
+            if (widget is! OctoImage) return false;
+            final image = widget.image;
+            final source = image is ResizeImage ? image.imageProvider : image;
+            return source is CachedNetworkImageProvider && source.url == bannerUrl;
+          }),
           local ? findsNothing : findsOneWidget,
         );
         expect(tester.takeException(), isNull);

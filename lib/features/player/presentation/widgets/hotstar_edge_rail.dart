@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../../shared/widgets/app_back_button.dart';
 import 'hotstar_player_style.dart';
 
-class HotstarEdgeRail extends StatelessWidget {
+class HotstarEdgeRail extends StatefulWidget {
   final bool inlinePortrait;
   final IconData icon;
   final double value;
@@ -22,10 +22,61 @@ class HotstarEdgeRail extends StatelessWidget {
   });
 
   @override
+  State<HotstarEdgeRail> createState() => _HotstarEdgeRailState();
+}
+
+class _HotstarEdgeRailState extends State<HotstarEdgeRail> {
+  ({int percent, bool compact, Widget child})? _readout;
+  ({IconData icon, double size, Widget child})? _glyph;
+
+  // Gesture/device samples must keep their exact fractional paint, but the
+  // displayed percentage and glyph usually stay unchanged for several of
+  // those samples. Reuse only these immutable leaves, not the fill or rail.
+  // Text and Icon still respond to their own inherited theme/text scaling.
+  Widget _readoutFor(int percent, bool compact) {
+    final cached = _readout;
+    if (cached != null &&
+        cached.percent == percent &&
+        cached.compact == compact) {
+      return cached.child;
+    }
+    final child = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        '$percent%',
+        maxLines: 1,
+        textDirection: TextDirection.ltr,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: compact ? 13 : 16,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+    _readout = (percent: percent, compact: compact, child: child);
+    return child;
+  }
+
+  Widget _glyphFor(IconData icon, double size) {
+    final cached = _glyph;
+    if (cached != null && cached.icon == icon && cached.size == size) {
+      return cached.child;
+    }
+    final child = Icon(icon, color: Colors.white, size: size);
+    _glyph = (icon: icon, size: size, child: child);
+    return child;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final isBrightness = label == "Brightness" || label == "Auto";
+    final value = widget.value;
+    final inlinePortrait = widget.inlinePortrait;
+    final icon = widget.icon;
+    final isBoosted = widget.isBoosted;
+    final isBrightness = widget.label == "Brightness" || widget.label == "Auto";
     final level = value.isFinite
-        ? value.clamp(0.0, isBrightness || !supportsVolumeBoost ? 1.0 : 2.0)
+        ? value.clamp(0.0, isBrightness || !widget.supportsVolumeBoost ? 1.0 : 2.0)
         : 0.0;
     final railValue = level.clamp(0.0, 1.0);
     final size = MediaQuery.sizeOf(context);
@@ -59,26 +110,13 @@ class HotstarEdgeRail extends StatelessWidget {
               : const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final percent = FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  '${(level * 100).round()}%',
-                  maxLines: 1,
-                  textDirection: TextDirection.ltr,
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: isCompact ? 13 : 16,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              );
+              final percent = _readoutFor((level * 100).round(), isCompact);
               if (constraints.maxHeight < (inlinePortrait ? 64 : 92)) {
                 return Center(child: percent);
               }
               return Column(
                 children: [
-                  Icon(icon, color: Colors.white, size: iconSize),
+                  _glyphFor(icon, iconSize),
                   SizedBox(height: gap),
                   Expanded(
                     child: Center(

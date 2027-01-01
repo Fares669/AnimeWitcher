@@ -9,6 +9,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter_test/flutter_test.dart';
 
+import 'firestore_wire_fixture.dart';
+
 class _TestStorageService extends StorageService {
   @override
   bool isHighQualityPostersEnabled() => false;
@@ -197,6 +199,129 @@ Map<String, String> _queryParams(RequestOptions options) {
 }
 
 void main() {
+  test('anime Search and Home request no unused match envelopes', () async {
+    final requests = <RequestOptions>[];
+    final responseBytes = <int>[];
+    var returnLegacyHighlights = false;
+    int settingsReads = 0;
+    int homeLayoutReads = 0;
+    final adapter = FirestoreWireAdapter((request) {
+      final path = request.uri.path;
+      final Object payload;
+      if (path.contains('Settings/constants')) {
+        settingsReads++;
+        payload = _settingsDocument();
+      } else if (path.contains('Settings/home_sections')) {
+        homeLayoutReads++;
+        payload = _homeSectionsDocument();
+      } else {
+        expect(_isAlgolia(request.uri), isTrue);
+        expect(request.method, 'POST');
+        requests.add(request);
+        final params = _queryParams(request);
+        final count = int.parse(params['hitsPerPage']!);
+        final page = int.parse(params['page']!);
+        // Model Algolia's documented opt-out. Some older adapters may still
+        // return match metadata; those must not alter catalog projections.
+        final highlight = returnLegacyHighlights ||
+            params['attributesToHighlight'] != '[]';
+        payload = {
+          'page': page,
+          'nbPages': 3,
+          'queryID': 'fixture-query-$page',
+          'hits': [
+            for (var index = 0; index < count; index++) {
+              'objectID': 'work-$page-$index',
+              'name': '<i>Anime & title</i> $index',
+              'type': 'مسلسل',
+              'poster_uri': 'https://fixture.invalid/poster/$index.webp',
+              'details': {
+                'year': 2026,
+                'state': 'مستمر',
+                'english_title': 'Anime and title number $index',
+                'mal_mean': 8.5,
+              },
+              'tags': ['اكشن', if (index == 1) 'إيتشي'],
+              if (highlight) '_highlightResult': {
+                'name': {
+                  'value': 'Different display: <em>Anime</em> number $index',
+                  'matchLevel': 'full', 'fullyHighlighted': false,
+                  'matchedWords': ['anime'],
+                },
+                'details': {'english_title': {
+                  'value': '<em>Anime</em> and title number $index',
+                  'matchLevel': 'partial', 'fullyHighlighted': false,
+                  'matchedWords': ['anime'],
+                }},
+              },
+            },
+          ],
+        };
+      }
+      final body = jsonEncode(payload);
+      if (_isAlgolia(request.uri)) responseBytes.add(utf8.encode(body).length);
+      return ResponseBody.fromString(body, 200,
+        headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final provider = AnimeWitcherNativeProvider(
+      dio, SettingsRepository(_TestStorageService()), isEcchiHidden: () => true,
+    );
+    const filters = ProviderSearchFilters(statuses: {'مستمر'}, genres: {'اكشن'}, sort: 'name_asc');
+    final search = await provider.searchPage('  Anime & title  ', filters, offset: 30, limit: 30);
+    returnLegacyHighlights = true;
+    final legacySearch = await provider.searchPage('  Anime & title  ', filters, offset: 30, limit: 30);
+    returnLegacyHighlights = false;
+    final home = await provider.getHomeSectionPage('Latest', offset: 10, limit: 10);
+    returnLegacyHighlights = true;
+    final legacyHome = await provider.getHomeSectionPage('Latest', offset: 10, limit: 10);
+    expect(settingsReads, 1);
+    expect(homeLayoutReads, 1);
+    expect(requests, hasLength(4));
+    for (final request in requests) {
+      expect(request.headers['X-Algolia-Application-Id'], 'SRCAPP');
+      expect(request.headers['X-Algolia-API-Key'], 'search-key');
+      expect(request.headers['X-Algolia-Agent'], 'Algolia for Android (3.27.0); Android (13)');
+      final params = _queryParams(request);
+      expect(params['attributesToHighlight'], '[]');
+      expect(params.containsKey('clickAnalytics'), isFalse);
+      expect(params['page'], '1');
+      final attrs = jsonDecode(params['attributesToRetrieve']!);
+      expect(attrs, containsAll(['objectID', 'name', 'details', 'tags', 'poster_uri']));
+    }
+    for (final request in requests.take(2)) {
+      expect(request.uri.path, endsWith('/indexes/series_name_asc/query'));
+      final params = _queryParams(request);
+      expect(params['query'], 'Anime & title');
+      expect(params['hitsPerPage'], '30');
+      expect(params['filters'], 'details.state:"مستمر" AND tags:"اكشن"');
+    }
+    for (final request in requests.skip(2)) {
+      expect(request.uri.path, endsWith('/indexes/series/query'));
+      final params = _queryParams(request);
+      expect(params['query'], '');
+      expect(params['hitsPerPage'], '10');
+      expect(params.containsKey('filters'), isFalse);
+    }
+    expect(search.items, hasLength(29));
+    expect(home.items, hasLength(9));
+    expect(search.items.first.title, '<i>Anime & title</i> 0');
+    expect(home.items.first.title, '<i>Anime & title</i> 0');
+    expect(search.nextOffset, 60);
+    expect(home.nextOffset, 20);
+    expect(search.hasMore && home.hasMore, isTrue);
+    expect(legacySearch.nextOffset, search.nextOffset);
+    expect(legacySearch.hasMore, search.hasMore);
+    expect(legacyHome.nextOffset, home.nextOffset);
+    expect(legacyHome.hasMore, home.hasMore);
+    expect(search.items.map((item) => item.toJson()), legacySearch.items.map((item) => item.toJson()));
+    expect(home.items.map((item) => item.toJson()), legacyHome.items.map((item) => item.toJson()));
+    expect(responseBytes[0], lessThan(responseBytes[1]));
+    expect(responseBytes[2], lessThan(responseBytes[3]));
+    debugPrintSynchronously('Synthetic search bytes ${responseBytes[1]} -> ${responseBytes[0]}; Home ${responseBytes[3]} -> ${responseBytes[2]}');
+  });
+
   test('warm native season archive reuses its immutable ordered snapshot',
       () async {
     const baseline = bool.fromEnvironment('NAV_MEASURE_0784_BASELINE');

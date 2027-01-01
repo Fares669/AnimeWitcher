@@ -69,6 +69,83 @@ void main() {
     await fixture.unmount();
   });
 
+  testWidgets('clamped pointer scrubs keep the clock configuration stable', (
+    tester,
+  ) async {
+    final fixture = await _mount(tester);
+    // Exercise both endpoints. The raw pointer moves on every sample, but
+    // the fixed seek target, painted time and tooltip remain the same.
+    for (final right in [true, false]) {
+      final rect = tester.getRect(fixture.track);
+      final outward = right ? 1.0 : -1.0;
+      final edge = right ? rect.right : rect.left;
+      final endpoint = right ? '2:00' : '0:00';
+      final drag = await tester.startGesture(rect.center);
+      await drag.moveBy(Offset(40 * outward, 0));
+      await tester.pump();
+      await drag.moveTo(Offset(edge + 30 * outward, rect.center.dy));
+      await tester.pumpAndSettle();
+      expect(find.text('$endpoint / 2:00'), findsOneWidget);
+      final tooltip = find.text(endpoint);
+      expect(tooltip, findsOneWidget);
+      final tooltipRect = tester.getRect(tooltip);
+      // _ProgressClock is constructed directly in PlayerProgressBar.build.
+      // Count actual config replacements, independent of debug callback flags.
+      final clockConfig = find.ancestor(
+        of: fixture.track,
+        matching: find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == '_ProgressClock',
+        ),
+      );
+      expect(clockConfig, findsOneWidget);
+      var clock = tester.widget(clockConfig);
+      var parentConfigs = 0;
+      var rawUpdates = 0;
+      var track = tester.widget(fixture.track);
+      final seeksBefore = fixture.controller.seeks.length;
+      final endsBefore = fixture.ends;
+      for (var i = 0; i < 12; i++) {
+        await drag.moveTo(Offset(
+          edge + (34 + i * 3) * outward,
+          rect.center.dy,
+        ));
+        await tester.pump(const Duration(milliseconds: 16));
+        final next = tester.widget(fixture.track);
+        if (!identical(track, next)) rawUpdates++;
+        track = next;
+        final nextClock = tester.widget(clockConfig);
+        if (!identical(clock, nextClock)) parentConfigs++;
+        clock = nextClock;
+        expect(find.text('$endpoint / 2:00'), findsOneWidget);
+        expect(tester.getRect(tooltip), tooltipRect);
+      }
+      // ignore: avoid_print
+      print('clamped ${right ? 'right' : 'left'} scrub: '
+          'parent_configs=$parentConfigs raw_updates=$rawUpdates');
+      expect(parentConfigs,
+          const bool.fromEnvironment('CYCLE15_CLAMPED_SCRUB_BASELINE') ? 12 : 0);
+      expect(rawUpdates, 12);
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+      expect(fixture.ends, endsBefore);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+
+      // Reversal updates the exact preview; final seek commits only that target.
+      await drag.moveTo(rect.center);
+      await tester.pump();
+      expect(find.text('1:00 / 2:00'), findsOneWidget);
+      expect(tester.widget(clockConfig), isNot(same(clock)));
+      expect(fixture.controller.seeks, hasLength(seeksBefore));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(fixture.controller.seeks, hasLength(seeksBefore + 1));
+      expect(fixture.controller.seeks.last, const Duration(minutes: 1));
+      expect(fixture.ends, endsBefore + 1);
+    }
+    expect(tester.takeException(), isNull);
+    await fixture.unmount();
+  });
+
   testWidgets('905 canceled pointer scrub restores live time without seeking', (
     tester,
   ) async {

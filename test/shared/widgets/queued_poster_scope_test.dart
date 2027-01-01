@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/utils/artwork_host_fallback.dart';
 import 'package:animewitcher/core/utils/artwork_quality.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
@@ -85,6 +86,50 @@ Widget _app(Widget child) => ProviderScope(
   ),
 );
 
+class _RetryArtwork implements ArtworkFallbackService {
+  _RetryArtwork({this.cachedResolution});
+  final String? cachedResolution;
+  final result = Completer<String?>();
+  int lookups = 0;
+  @override
+  String? cachedAnimeResolution(int malId, {required bool preferBanner}) => cachedResolution;
+  @override
+  String? cachedTitleResolution(String title) => null;
+  @override
+  Future<String?> posterFor(int malId) {
+    lookups++;
+    return result.future;
+  }
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Completer<ImageInfo> _pendingPosterFailure(String url) {
+  final key = CachedNetworkImageProvider(url, cacheManager: posterCacheManager);
+  final frame = Completer<ImageInfo>();
+  PaintingBinding.instance.imageCache.putIfAbsent(key, () => OneFrameImageStreamCompleter(frame.future), onError: (_, _) {});
+  return frame;
+}
+
+Widget _retryPosterApp(_RetryArtwork service, ValueNotifier<String> source) => ProviderScope(
+  overrides: [artworkFallbackServiceProvider.overrideWithValue(service)],
+  child: MaterialApp(home: Scaffold(body: Center(child: ValueListenableBuilder<String>(
+    valueListenable: source,
+    builder: (_, url, _) => FallbackPosterImage(
+      imageUrl: url, malId: 987651, width: 100, height: 100,
+      placeholder: (_) => const SizedBox.shrink(),
+      errorWidget: (_) => const Text('Failed artwork fixture'),
+    ),
+  )))),
+);
+
+Future<void> _showPosterFailure(WidgetTester tester, Completer<ImageInfo> failure) async {
+  failure.completeError(StateError('fixture no media'));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 150));
+  expect(find.text('Failed artwork fixture'), findsOneWidget);
+}
+
 Widget _card() => SizedBox(
   height: 360,
   child: MultimediaCard(
@@ -105,6 +150,7 @@ CachedNetworkImageProvider _source(OctoImage image) {
 void _expectImagePath(
   WidgetTester tester, {
   required bool queued,
+  bool quiet = false,
   required int? decodeWidth,
   String url = _url,
 }) {
@@ -112,13 +158,14 @@ void _expectImagePath(
   final source = _source(octo);
   expect(source.url, url);
   expect(source.cacheManager, same(posterCacheManager));
-  expect(source is QueuedPosterImageProvider, queued);
+  expect(queued && quiet, isFalse);
+  expect(source is QueuedPosterImageProvider, queued || quiet);
   if (source is QueuedPosterImageProvider) {
     expect(source.reportProgress, decodeWidth == null);
   }
   expect(
     find.byType(CachedNetworkImage),
-    queued ? findsNothing : findsOneWidget,
+    queued || quiet ? findsNothing : findsOneWidget,
   );
   expect(find.byKey(ValueKey<String>('$url#0')), findsOneWidget);
   if (decodeWidth == null) {
@@ -240,6 +287,133 @@ void main() {
     },
   );
 
+  testWidgets('successful fallback retains its mounted image past the retired primary retry', (tester) async {
+    _configure(tester);
+    artworkFallbackEnabled.value = true;
+    const primary = 'https://fixture.invalid/retired-primary.png';
+    const fallback = 'https://fixture.invalid/healthy-fallback.png';
+    final failure = _pendingPosterFailure(primary);
+    await _seedDecodedPoster(fallback);
+    final lookup = _RetryArtwork();
+    final source = ValueNotifier(primary);
+    addTearDown(source.dispose);
+    await tester.pumpWidget(_retryPosterApp(lookup, source));
+    await _showPosterFailure(tester, failure);
+    expect(lookup.lookups, 1);
+    lookup.result.complete(fallback);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    final art = find.byKey(const ValueKey<String>('$fallback#0'));
+    expect(art, findsOneWidget);
+    final mounted = tester.element(art);
+    expect(find.byWidgetPredicate((w) => w is RawImage && w.image != null), findsWidgets);
+    await tester.pump(const Duration(seconds: 2));
+    expect(art, findsOneWidget);
+    expect(tester.element(art), same(mounted));
+    expect(find.byKey(const ValueKey<String>('$fallback#1')), findsNothing);
+    expect(find.text('Failed artwork fixture'), findsNothing);
+    expect(lookup.lookups, 1);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('disabling and re-enabling fallback retires its old failed-source timer', (tester) async {
+    _configure(tester);
+    artworkFallbackEnabled.value = true;
+    const primary = 'https://fixture.invalid/healthy-catalog.png';
+    const fallback = 'https://fixture.invalid/retired-alternate.png';
+    final failure = _pendingPosterFailure(fallback);
+    await _seedDecodedPoster(primary);
+    final lookup = _RetryArtwork(cachedResolution: fallback);
+    final source = ValueNotifier(primary);
+    addTearDown(source.dispose);
+    await tester.pumpWidget(_retryPosterApp(lookup, source));
+    await _showPosterFailure(tester, failure);
+    artworkFallbackEnabled.value = false;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    final primaryArt = find.byKey(const ValueKey<String>('$primary#0'));
+    expect(primaryArt, findsOneWidget);
+    final primaryElement = tester.element(primaryArt);
+    await tester.pump(const Duration(seconds: 2));
+    expect(primaryArt, findsOneWidget);
+    expect(tester.element(primaryArt), same(primaryElement));
+    // The alternate can become healthy again without reviving its old timer.
+    PaintingBinding.instance.imageCache.evict(CachedNetworkImageProvider(fallback, cacheManager: posterCacheManager));
+    await _seedDecodedPoster(fallback);
+    artworkFallbackEnabled.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    final fallbackArt = find.byKey(const ValueKey<String>('$fallback#0'));
+    expect(fallbackArt, findsOneWidget);
+    final fallbackElement = tester.element(fallbackArt);
+    await tester.pump(const Duration(seconds: 2));
+    expect(fallbackArt, findsOneWidget);
+    expect(tester.element(fallbackArt), same(fallbackElement));
+    expect(find.text('Failed artwork fixture'), findsNothing);
+    expect(lookup.lookups, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('recycled poster ignores both the delayed old lookup and its retry', (tester) async {
+    _configure(tester);
+    artworkFallbackEnabled.value = true;
+    const primary = 'https://fixture.invalid/recycled-primary.png';
+    const replacement = 'https://fixture.invalid/recycled-replacement.png';
+    const late = 'https://fixture.invalid/recycled-late.png';
+    final failure = _pendingPosterFailure(primary);
+    await _seedDecodedPoster(replacement);
+    await _seedDecodedPoster(late);
+    final lookup = _RetryArtwork();
+    final source = ValueNotifier(primary);
+    addTearDown(source.dispose);
+    await tester.pumpWidget(_retryPosterApp(lookup, source));
+    await _showPosterFailure(tester, failure);
+    expect(lookup.lookups, 1);
+    source.value = replacement;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    final art = find.byKey(const ValueKey<String>('$replacement#0'));
+    expect(art, findsOneWidget);
+    final mounted = tester.element(art);
+    lookup.result.complete(late);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(art, findsOneWidget);
+    expect(tester.element(art), same(mounted));
+    expect(find.byKey(const ValueKey<String>('$late#0')), findsNothing);
+    expect(find.text('Failed artwork fixture'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('same-URL fallback retains the normal 1.2 second retry', (tester) async {
+    _configure(tester);
+    artworkFallbackEnabled.value = true;
+    const url = 'https://fixture.invalid/same-retry-source.png';
+    final failure = _pendingPosterFailure(url);
+    final lookup = _RetryArtwork();
+    final source = ValueNotifier(url);
+    addTearDown(source.dispose);
+    await tester.pumpWidget(_retryPosterApp(lookup, source));
+    await _showPosterFailure(tester, failure);
+    lookup.result.complete(url);
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('$url#0')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(find.byKey(const ValueKey<String>('$url#0')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.byKey(const ValueKey<String>('$url#1')), findsOneWidget);
+    expect(lookup.lookups, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Let any real cache-manager disk task settle; the widget already removed
+    // its retry timer. Widget tests' HTTP override never fetches real network.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+    await tester.pump(const Duration(seconds: 11));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('unchanged poster rows retain equal providers and frames', (
     tester,
   ) async {
@@ -346,13 +520,13 @@ void main() {
       );
       expect(poster.queueStaticPosterDecode, isFalse);
       expect(poster.memCacheWidth, 512);
-      _expectImagePath(tester, queued: false, decodeWidth: 512);
+      _expectImagePath(tester, queued: false, quiet: defaultTargetPlatform != TargetPlatform.windows, decodeWidth: 512);
     },
     variant: TargetPlatformVariant.desktop(),
   );
 
   testWidgets(
-    'standard handset cards keep the original resized provider',
+    'standard handset cards keep the original resized key via quiet native disk',
     (tester) async {
       _configure(tester, size: const Size(400, 600));
       await _seedDecodedPoster(_url, width: 260);
@@ -363,7 +537,7 @@ void main() {
       );
       expect(poster.queueStaticPosterDecode, isFalse);
       expect(poster.memCacheWidth, 260);
-      _expectImagePath(tester, queued: false, decodeWidth: 260);
+      _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 260);
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.android,
@@ -377,7 +551,7 @@ void main() {
     _configure(tester);
     await _seedDecodedPoster(_url, width: 400);
     await tester.pumpWidget(_app(_card()));
-    _expectImagePath(tester, queued: false, decodeWidth: 400);
+    _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 400);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('changing artwork quality switches the mounted card path', (
@@ -391,7 +565,7 @@ void main() {
 
     highQualityArtwork.value = true;
     await tester.pump();
-    _expectImagePath(tester, queued: false, decodeWidth: 512);
+    _expectImagePath(tester, queued: false, quiet: true, decodeWidth: 512);
 
     highQualityArtwork.value = false;
     await tester.pump();

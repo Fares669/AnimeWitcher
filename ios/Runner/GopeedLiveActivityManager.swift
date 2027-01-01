@@ -297,9 +297,7 @@ final class GopeedLiveActivityManager: NSObject {
         case .start:
             cancelGroupCloseTimer(groupID: groupID)
             memberToGroup[memberID] = groupID
-            var active = groupActiveMembers[groupID] ?? []
-            active.insert(memberID)
-            groupActiveMembers[groupID] = active
+            groupActiveMembers[groupID, default: []].insert(memberID)
             groupFailedMembers[groupID]?.remove(memberID)
 
             let generation = generationForProgress(taskID: groupID) ?? startGeneration(taskID: groupID)
@@ -311,9 +309,7 @@ final class GopeedLiveActivityManager: NSObject {
             }
             cancelGroupCloseTimer(groupID: groupID)
             memberToGroup[memberID] = groupID
-            var active = groupActiveMembers[groupID] ?? []
-            active.insert(memberID)
-            groupActiveMembers[groupID] = active
+            groupActiveMembers[groupID, default: []].insert(memberID)
             guard let generation = generationForProgress(taskID: groupID) else {
                 return
             }
@@ -321,17 +317,13 @@ final class GopeedLiveActivityManager: NSObject {
 
         case .done:
             groupActiveMembers[groupID]?.remove(memberID)
-            var completed = groupCompletedMembers[groupID] ?? []
-            completed.insert(memberID)
-            groupCompletedMembers[groupID] = completed
+            groupCompletedMembers[groupID, default: []].insert(memberID)
             groupFailedMembers[groupID]?.remove(memberID)
             evaluateGroupCompletion(groupID: groupID, title: title, lastEvent: .done)
 
         case .error:
             groupActiveMembers[groupID]?.remove(memberID)
-            var failed = groupFailedMembers[groupID] ?? []
-            failed.insert(memberID)
-            groupFailedMembers[groupID] = failed
+            groupFailedMembers[groupID, default: []].insert(memberID)
             evaluateGroupCompletion(groupID: groupID, title: title, lastEvent: .error)
 
         case .pause:
@@ -568,7 +560,11 @@ final class GopeedLiveActivityManager: NSObject {
     @available(iOS 16.2, *)
     private func findActivities(taskID: String, generation: UUID) -> [Activity<GopeedDownloadAttributes>] {
         let generationID = generation.uuidString
-        return findActivities(taskID: taskID).filter { $0.attributes.generation == generationID }
+        // Activity attributes are immutable. Select both fields from the
+        // same ActivityKit snapshot without a task-only intermediate array.
+        return Activity<GopeedDownloadAttributes>.activities.filter {
+            $0.attributes.taskId == taskID && $0.attributes.generation == generationID
+        }
     }
 
     @available(iOS 16.2, *)

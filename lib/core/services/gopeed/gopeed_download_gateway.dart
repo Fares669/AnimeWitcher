@@ -2,16 +2,27 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../platform/platform_capabilities.dart';
+import '../../storage/application_support.dart';
 import '../download_v2/download_transport_v2.dart';
 import '../download_v2/download_v2_models.dart';
 import '../download_v2/manga_chapter_manifest_v2.dart';
 import '../download_v2/manga_chapter_transport_v2.dart';
 import 'gopeed_client.dart';
 import 'gopeed_models.dart';
+
+/// The app's startup already resolved this container before building its
+/// download provider. Reuse that session path; standalone gateways retain
+/// their ordinary fresh path-provider lookup and custom resolver.
+Future<String> appGopeedStorageDirectory() async {
+  final support = await localApplicationSupport();
+  return p.join(support.path, 'gopeed');
+}
 
 typedef ActiveTaskCountCallback = void Function(int count, double bytesPerSec);
 
@@ -60,12 +71,26 @@ final class GopeedDownloadGateway
   final Map<String, List<GopeedTaskEvent>> _pendingEarlyEvents =
       <String, List<GopeedTaskEvent>>{};
   static const int _maxPendingEarlyEventTasks = 64;
+  int _pendingTaskCreates = 0;
+
+  @visibleForTesting
+  int get debugPendingEarlyEventCount => _pendingEarlyEvents.values.fold(
+    0,
+    (count, events) => count + events.length,
+  );
 
   StreamSubscription<GopeedTaskEvent>? _eventSub;
   Future<void>? _initialization;
   int _lastActiveCount = -1;
   double _lastBytesPerSec = -1;
   DateTime? _lastActiveNotifyAt;
+  bool _activeSummaryMembershipDirty = true;
+  List<_GopeedDownloadTransportHandle>? _activeSummaryHandles;
+  int _debugActiveSummaryHandleVisits = 0;
+
+  @visibleForTesting
+  int get debugActiveSummaryHandleVisits => _debugActiveSummaryHandleVisits;
+
   bool _disposed = false;
 
   bool get _isSupportedPlatform {
@@ -160,34 +185,46 @@ final class GopeedDownloadGateway
       if (displayName.isNotEmpty) kGopeedAwDisplayNameLabel: displayName,
       ...?extraLabels,
     };
-    final gopeedTaskId = await client.createTask(
-      url: spec.url,
-      path: dir,
-      name: fileName,
-      headers: spec.headers,
-      labels: labels,
-      connections: configuredConnections,
-      skipAutoCategorize: true,
-      size: spec.expectedBytes,
-    );
+    // The native engine assigns a fresh ID and can publish start/done
+    // before its create response gets back to Dart. Only during that
+    // window can an unmapped ID belong to a handle we will register.
+    _pendingTaskCreates++;
+    try {
+      final gopeedTaskId = await client.createTask(
+        url: spec.url,
+        path: dir,
+        name: fileName,
+        headers: spec.headers,
+        labels: labels,
+        connections: configuredConnections,
+        skipAutoCategorize: true,
+        size: spec.expectedBytes,
+      );
 
-    final handle = _registerHandle(
-      awTaskId: spec.taskId,
-      gopeedTaskId: gopeedTaskId,
-      configuredConnections: configuredConnections,
-      initialSnapshot: DownloadTransportSnapshot(
-        taskId: spec.taskId,
-        status: DownloadTransportStatus.queued,
-        progress: 0,
-        totalBytes: spec.expectedBytes,
+      final handle = _registerHandle(
+        awTaskId: spec.taskId,
+        gopeedTaskId: gopeedTaskId,
         configuredConnections: configuredConnections,
-        activeConnections: 0,
-      ),
-    );
+        initialSnapshot: DownloadTransportSnapshot(
+          taskId: spec.taskId,
+          status: DownloadTransportStatus.queued,
+          progress: 0,
+          totalBytes: spec.expectedBytes,
+          configuredConnections: configuredConnections,
+          activeConnections: 0,
+        ),
+      );
 
-    _replayEarlyEvents(gopeedTaskId, handle);
-    _notifyActiveTaskCount(force: true);
-    return handle;
+      _replayEarlyEvents(gopeedTaskId, handle);
+      _notifyActiveTaskCount(force: true);
+      return handle;
+    } finally {
+      _pendingTaskCreates--;
+      // Overlapping creates may finish out of order. Keep their early
+      // events until each can replay its own ID. Unresolved events cannot
+      // belong to a later create (fresh IDs) or be replayed by rehydrate.
+      if (_pendingTaskCreates == 0) _pendingEarlyEvents.clear();
+    }
   }
 
   @override
@@ -208,15 +245,9 @@ final class GopeedDownloadGateway
       return null;
     }
 
-    final tasks = await client.listTasks();
-    for (final task in tasks) {
-      final awId = task.awTaskId;
-      if (awId == null) continue;
-      if (awId == taskId) {
-        return _recoverHandleFromTask(task);
-      }
-    }
-    return null;
+    final task = await client.findTaskByAwId(taskId);
+    if (task == null) return null;
+    return _recoverHandleFromTask(task);
   }
 
   @override
@@ -406,7 +437,10 @@ final class GopeedDownloadGateway
     GopeedTaskRuntimeStatus? runtimeStatus;
     if (!task.status.isTerminal) {
       try {
-        runtimeStatus = await client.getTaskStatus(task.id);
+        runtimeStatus = await client.getTaskStatus(
+          task.id,
+          includeFiles: false,
+        );
       } catch (_) {
         runtimeStatus = null;
       }
@@ -448,6 +482,7 @@ final class GopeedDownloadGateway
     _awToGopeed[awTaskId] = gopeedTaskId;
     _gopeedToAw[gopeedTaskId] = awTaskId;
     _handles[awTaskId] = handle;
+    _invalidateActiveSummaryMembership();
     return handle;
   }
 
@@ -456,6 +491,7 @@ final class GopeedDownloadGateway
     _gopeedToAw.remove(gopeedTaskId);
     final handle = _handles.remove(awTaskId);
     if (handle != null) {
+      _invalidateActiveSummaryMembership();
       handle.disposeTimers();
     }
   }
@@ -463,6 +499,10 @@ final class GopeedDownloadGateway
   void _handleTaskEvent(GopeedTaskEvent event) {
     final awTaskId = _gopeedToAw[event.taskId];
     if (awTaskId == null) {
+      // Unknown IDs outside an actual create window have no consumer.
+      // In particular, don't keep progress for an untracked native task
+      // or late events from removed tasks for the entire gateway lifetime.
+      if (_pendingTaskCreates == 0 || _disposed) return;
       // Buffer events arriving before createTask's response returns the ID.
       if (_pendingEarlyEvents.length >= _maxPendingEarlyEventTasks &&
           !_pendingEarlyEvents.containsKey(event.taskId)) {
@@ -489,17 +529,60 @@ final class GopeedDownloadGateway
     }
   }
 
+  void _invalidateActiveSummaryMembership() {
+    _activeSummaryMembershipDirty = true;
+    _activeSummaryHandles = null;
+  }
+
   void _notifyActiveTaskCount({bool force = false}) {
     final callback = onActiveTaskCountChanged;
     if (callback == null) return;
 
+    // A steady sample cannot change the active count if neither the handle
+    // set nor the statuses that contribute to it have changed. Inside the
+    // existing summary throttle there is no consumer for an updated speed.
+    // In particular, don't scan every archived page on each native progress
+    // callback just to discard the summary. Dirty or forced transitions
+    // still sample the whole set, even inside the throttle.
+    final last = _lastActiveNotifyAt;
+    if (!force &&
+        !_activeSummaryMembershipDirty &&
+        last != null &&
+        clock.now().difference(last) < const Duration(milliseconds: 500)) {
+      return;
+    }
+
+    // Keep only a small active minority of an archive-rich inventory.
+    // Rebuild in the original map order on a dirty scan, preserving both
+    // membership and floating-point summation order. Forced observations
+    // still scan the whole map; a clean accepted sample needs only the
+    // current snapshots of the same running/queued handles.
+    final rebuild = _activeSummaryMembershipDirty;
+    final maxCachedHandles = _handles.length ~/ 2;
+    var collected = rebuild && !_disposed && _handles.length >= 64
+        ? <_GopeedDownloadTransportHandle>[]
+        : null;
+    final Iterable<_GopeedDownloadTransportHandle> handles = !force && !rebuild
+        ? _activeSummaryHandles ?? _handles.values
+        : _handles.values;
     var activeCount = 0;
     var totalBytesPerSec = 0.0;
-    for (final handle in _handles.values) {
+    for (final handle in handles) {
+      assert(() {
+        _debugActiveSummaryHandleVisits++;
+        return true;
+      }());
       final snapshot = handle.current;
-      if (snapshot.status == DownloadTransportStatus.running ||
-          snapshot.status == DownloadTransportStatus.queued) {
+      if (_countsAsActiveSummary(snapshot.status)) {
         activeCount++;
+        if (collected != null) {
+          if (activeCount <= maxCachedHandles) {
+            collected.add(handle);
+          } else {
+            // Dense active sets don't benefit from a second inventory.
+            collected = null;
+          }
+        }
         if (snapshot.status == DownloadTransportStatus.running &&
             snapshot.networkSpeedMBps > 0) {
           totalBytesPerSec += snapshot.networkSpeedMBps * 1024 * 1024;
@@ -507,7 +590,9 @@ final class GopeedDownloadGateway
       }
     }
 
-    final now = DateTime.now();
+    if (rebuild) _activeSummaryHandles = collected;
+    _activeSummaryMembershipDirty = false;
+    final now = clock.now();
     final countChanged = activeCount != _lastActiveCount;
     final throttleElapsed =
         _lastActiveNotifyAt == null ||
@@ -529,12 +614,14 @@ final class GopeedDownloadGateway
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _activeSummaryHandles = null;
     await _eventSub?.cancel();
     _eventSub = null;
     for (final handle in _handles.values) {
       await handle.dispose();
     }
     _handles.clear();
+    _invalidateActiveSummaryMembership();
     _awToGopeed.clear();
     _gopeedToAw.clear();
     _pendingEarlyEvents.clear();
@@ -616,6 +703,10 @@ final class GopeedDownloadGateway
   }
 }
 
+bool _countsAsActiveSummary(DownloadTransportStatus status) =>
+    status == DownloadTransportStatus.running ||
+    status == DownloadTransportStatus.queued;
+
 DownloadTransportStatus _mapStatus(GopeedTaskStatus status) => switch (status) {
   GopeedTaskStatus.ready || GopeedTaskStatus.wait =>
     DownloadTransportStatus.queued,
@@ -682,6 +773,8 @@ final class _GopeedDownloadTransportHandle
   bool _renewalInterrupted = false;
   bool _awaitingContinueAfterPatch = false;
   bool _pollInFlight = false;
+  // Null means no trailing demand; true preserves a forced lifecycle poll.
+  bool? _pendingPollForce;
   int _eventGeneration = 0;
   DateTime? _lastPollAt;
   Timer? _trailingPollTimer;
@@ -697,6 +790,13 @@ final class _GopeedDownloadTransportHandle
 
   void _emit(DownloadTransportSnapshot next) {
     if (_disposed) return;
+    final enteredRunning =
+        _current.status != DownloadTransportStatus.running &&
+        next.status == DownloadTransportStatus.running;
+    if (_countsAsActiveSummary(_current.status) !=
+        _countsAsActiveSummary(next.status)) {
+      _gateway._invalidateActiveSummaryMembership();
+    }
     _current = next;
     if (next.isFinal && !_completionCompleter.isCompleted) {
       _completionCompleter.complete();
@@ -705,10 +805,14 @@ final class _GopeedDownloadTransportHandle
       _controller.add(next);
     }
     _gateway._notifyActiveTaskCount(
+      // A transition can start/stop native background work, but steady
+      // progress only needs to refresh the shared notification and tray
+      // summary at the gateway's throttled cadence. Task listeners above
+      // still receive every snapshot.
       force:
           next.isFinal ||
           next.status == DownloadTransportStatus.paused ||
-          next.status == DownloadTransportStatus.running,
+          enteredRunning,
     );
   }
 
@@ -798,7 +902,10 @@ final class _GopeedDownloadTransportHandle
     int? downloaded = _current.transferredBytes;
     int? total = _current.totalBytes;
     try {
-      final status = await _gateway.client.getTaskStatus(gopeedTaskId);
+      final status = await _gateway.client.getTaskStatus(
+        gopeedTaskId,
+        includeFiles: false,
+      );
       if (status != null) {
         if (status.total > 0) total = status.total;
         if (status.downloaded > 0) {
@@ -873,7 +980,14 @@ final class _GopeedDownloadTransportHandle
 
   void _scheduleStatusPoll({bool force = false}) {
     if (_disposed || _canceling) return;
-    final now = DateTime.now();
+    if (_pollInFlight) {
+      // A native status read can take longer than the throttle. Merge the
+      // demand until it completes instead of repeatedly arming timers that
+      // cannot issue another read while it is in flight.
+      _pendingPollForce = force || (_pendingPollForce ?? false);
+      return;
+    }
+    final now = clock.now();
     if (!force && _lastPollAt != null) {
       final elapsed = now.difference(_lastPollAt!);
       if (elapsed < statusPollThrottle) {
@@ -884,13 +998,9 @@ final class _GopeedDownloadTransportHandle
         return;
       }
     }
-    if (_pollInFlight) {
-      _trailingPollTimer ??= Timer(statusPollThrottle, () {
-        _trailingPollTimer = null;
-        _scheduleStatusPoll(force: true);
-      });
-      return;
-    }
+    // This fresh read also satisfies a poll already waiting for its throttle.
+    _trailingPollTimer?.cancel();
+    _trailingPollTimer = null;
     _pollInFlight = true;
     _lastPollAt = now;
     unawaited(_pollStatus(_eventGeneration));
@@ -898,7 +1008,10 @@ final class _GopeedDownloadTransportHandle
 
   Future<void> _pollStatus(int generation) async {
     try {
-      final runtime = await _gateway.client.getTaskStatus(gopeedTaskId);
+      final runtime = await _gateway.client.getTaskStatus(
+        gopeedTaskId,
+        includeFiles: false,
+      );
       if (_disposed ||
           _canceling ||
           generation != _eventGeneration ||
@@ -952,6 +1065,9 @@ final class _GopeedDownloadTransportHandle
       // Transient status polling errors must never kill the download handle.
     } finally {
       _pollInFlight = false;
+      final pendingForce = _pendingPollForce;
+      _pendingPollForce = null;
+      if (pendingForce != null) _scheduleStatusPoll(force: pendingForce);
     }
   }
 
@@ -1098,6 +1214,7 @@ final class _GopeedDownloadTransportHandle
   void disposeTimers() {
     _trailingPollTimer?.cancel();
     _trailingPollTimer = null;
+    _pendingPollForce = null;
   }
 
   Future<void> dispose() async {

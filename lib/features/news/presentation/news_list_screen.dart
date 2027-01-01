@@ -50,11 +50,25 @@ class _PendingFirstNewsPage {
   final Future<ProviderNewsPage> future;
 }
 
+typedef _NewsCardConfig = ({
+  NewsItem item,
+  int source,
+  bool expandToFill,
+  (int, int)? galleryCoverSize,
+  bool customOpen,
+  bool animeEnabled,
+  Object? timeBucket,
+  NewsCard child,
+});
+
 class _NewsListScreenState extends State<NewsListScreen> {
   static const _sideInset = 12.0;
   static const _columnGap = 12.0;
+  static const _nearbyCardLimit = 24;
+  final _nearbyCards = <int, _NewsCardConfig>{};
 
   late final ScrollController _scrollController;
+  bool _observingScroll = false;
   final _newsArticleOpener = NewsArticleOpener();
   late AppPageAppBar _appBar;
 
@@ -84,7 +98,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController()..addListener(_onScroll);
+    _scrollController = ScrollController();
     _installPreview();
   }
 
@@ -93,6 +107,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
     _items = List<NewsItem>.from(widget.initialItems);
     _nextOffset = widget.initialNextOffset;
     _hasMore = widget.initialHasMore;
+    _syncScrollObservation();
     if (_items.isEmpty && _hasMore) {
       _scheduleLoad();
     }
@@ -101,6 +116,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _nearbyCards.clear();
     // Refresh on theme, locale or text-scale changes, not on article appends.
     _appBar = _makeAppBar();
   }
@@ -131,6 +147,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
   void _retireRequests() {
     _sourceGeneration++;
+    _nearbyCards.clear();
     _pendingFirstPage = null;
     _pendingSnapshotAppend = null;
     _firstWindow.cancel();
@@ -150,18 +167,37 @@ class _NewsListScreenState extends State<NewsListScreen> {
   @override
   void dispose() {
     _retireRequests();
-    _scrollController
-      ..removeListener(_onScroll)
-      ..dispose();
+    if (_observingScroll) _scrollController.removeListener(_onScroll);
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  // When the current cursor cannot admit an automatic page, do not inspect
+  // scroll metrics for every offset change. Re-arm on the existing state
+  // transitions, without synthesizing a scroll or changing explicit retries.
+  void _syncScrollObservation() {
+    final observe = _canLoadMore();
+    if (_observingScroll == observe) return;
+    _observingScroll = observe;
+    if (observe) {
+      _scrollController.addListener(_onScroll);
+    } else {
+      _scrollController.removeListener(_onScroll);
+    }
   }
 
   void _onScroll() {
     if (!_scrollController.hasClients) return;
-    if (_scrollController.position.extentAfter < 500) {
+    if (_scrollController.position.extentAfter < 500 && _canLoadMore()) {
       _loadMore();
     }
   }
+
+  // Near the end, a fling can notify on every frame even when the current
+  // cursor is held, exhausted or waiting for an explicit retry. Reject those
+  // events before entering the async loader, using its same admission rule.
+  bool _canLoadMore({bool retry = false}) =>
+      mounted && !_isLoading && _hasMore && (!_pageLoadFailed || retry);
 
   Future<ProviderNewsPage> _requestPage(int offset) async {
     final loadPage = widget.loadPage;
@@ -191,9 +227,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
   Future<void> _loadMore({bool retry = false}) async {
     // A scroll notification can fire again when the footer changes size.
     // After an error only an explicit retry or refresh may issue another call.
-    if (!mounted || _isLoading || !_hasMore || (_pageLoadFailed && !retry)) {
-      return;
-    }
+    if (!_canLoadMore(retry: retry)) return;
     final generation = _sourceGeneration;
     final offset = _nextOffset;
     final snapshotAppend = widget.refreshReplacesPagination && offset > 0;
@@ -201,6 +235,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
       _pageLoadFailed = false;
       _isLoading = true;
     });
+    _syncScrollObservation();
     final request = _requestPage(offset);
     if (snapshotAppend) _pendingSnapshotAppend = request;
     bool isCurrent() =>
@@ -217,6 +252,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
           if (page.items.isNotEmpty) _appendItems(page.items);
           _pageLoadFailed = true;
         });
+        _syncScrollObservation();
         return;
       }
       setState(() {
@@ -224,14 +260,19 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
+      _syncScrollObservation();
     } catch (_) {
-      if (isCurrent()) setState(() => _pageLoadFailed = true);
+      if (isCurrent()) {
+        setState(() => _pageLoadFailed = true);
+        _syncScrollObservation();
+      }
     } finally {
       if (isCurrent()) {
         setState(() {
           if (snapshotAppend) _pendingSnapshotAppend = null;
           _isLoading = false;
         });
+        _syncScrollObservation();
       }
     }
   }
@@ -288,6 +329,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
           _appendWindow.cancel();
           _isLoading = false;
         }
+        _nearbyCards.clear();
         _items = page.items;
         _pageLoadFailed = false;
         _refreshFailed = false;
@@ -295,6 +337,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _nextOffset = page.nextOffset;
         _hasMore = page.hasMore;
       });
+      _syncScrollObservation();
     } catch (_) {
       if (!mounted || generation != _sourceGeneration) return;
       if (_items.isNotEmpty) {
@@ -308,6 +351,7 @@ class _NewsListScreenState extends State<NewsListScreen> {
         _hasMore = true;
         _pageLoadFailed = true;
       });
+      _syncScrollObservation();
     }
   }
 
@@ -517,6 +561,23 @@ class _NewsListScreenState extends State<NewsListScreen> {
 
     final item = _items[index];
     final source = _sourceGeneration;
+    final cacheable = item.runtimeType == NewsItem;
+    final customOpen = widget.onOpen != null;
+    final animeEnabled = widget.onAnimeTap != null;
+    final timeBucket = cacheable ? newsCardTimeBucket(item.publishedAt) : null;
+    final previous = _nearbyCards.remove(index);
+    if (cacheable &&
+        previous != null &&
+        identical(previous.item, item) &&
+        previous.source == source &&
+        previous.expandToFill == expandToFill &&
+        previous.galleryCoverSize == galleryCoverSize &&
+        previous.customOpen == customOpen &&
+        previous.animeEnabled == animeEnabled &&
+        previous.timeBucket == timeBucket) {
+      _nearbyCards[index] = previous;
+      return previous.child;
+    }
     // Delayed pointer/assistive activation must still refer to the same
     // currently visible edition, including in-place duplicate corrections.
     bool isCurrent() =>
@@ -535,20 +596,34 @@ class _NewsListScreenState extends State<NewsListScreen> {
       }
     }
 
-    return NewsCard(
+    final card = NewsCard(
       item: item,
       compact: false,
       expandToFill: expandToFill,
       galleryCoverSize: galleryCoverSize,
-      onOpen: widget.onOpen != null || newsArticleUri(item) != null
-          ? open
-          : null,
-      onAnimeTap: widget.onAnimeTap == null
+      onOpen: customOpen || newsArticleUri(item) != null ? open : null,
+      onAnimeTap: !animeEnabled
           ? null
           : () {
               if (isCurrent()) widget.onAnimeTap?.call(item);
             },
     );
+    if (cacheable) {
+      if (_nearbyCards.length >= _nearbyCardLimit) {
+        _nearbyCards.remove(_nearbyCards.keys.first);
+      }
+      _nearbyCards[index] = (
+        item: item,
+        source: source,
+        expandToFill: expandToFill,
+        galleryCoverSize: galleryCoverSize,
+        customOpen: customOpen,
+        animeEnabled: animeEnabled,
+        timeBucket: timeBucket,
+        child: card,
+      );
+    }
+    return card;
   }
 }
 

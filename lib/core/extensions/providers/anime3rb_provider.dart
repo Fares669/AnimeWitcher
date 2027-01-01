@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/dom.dart';
 import 'package:html/parser.dart' as html;
 
@@ -302,8 +303,12 @@ class Anime3rbProvider extends AnimeWitcherProvider {
   }
 
   @override
-  Future<Map<String, List<MultimediaItem>>> getHome() async {
-    final homeFuture = _document(_origin);
+  Future<Map<String, List<MultimediaItem>>> getHome() =>
+      _loadHome(_document(_origin));
+
+  Future<Map<String, List<MultimediaItem>>> _loadHome(
+    Future<Document> homeFuture,
+  ) async {
     final topRatedFuture = _safeCatalogFirstPage(
       _origin.replace(
         path: '/titles/list',
@@ -326,7 +331,11 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (latest.isNotEmpty) sections[_homeLatestEpisodesSection] = latest;
 
-    final pinnedContainer = _findSectionByHeading(doc, _homePinnedSection);
+    final (pinnedContainer, recentContainer) = _findSectionsByHeadings(
+      doc,
+      _homePinnedSection,
+      _homeRecentlyAddedSection,
+    );
     final pinned = _parseVideoCards(
       pinnedContainer,
       _origin,
@@ -334,10 +343,6 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (pinned.isNotEmpty) sections[_homePinnedSection] = pinned;
 
-    final recentContainer = _findSectionByHeading(
-      doc,
-      _homeRecentlyAddedSection,
-    );
     final recent = _parseTitleCards(
       recentContainer,
       _origin,
@@ -345,16 +350,39 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
     if (recent.isNotEmpty) sections[_homeRecentlyAddedSection] = recent;
 
-    if (topRated.isNotEmpty) sections[_homeTopRatedSection] = topRated;
-    if (movies.isNotEmpty) sections[_homeMoviesSection] = movies;
+    if (topRated != null && topRated.isNotEmpty) sections[_homeTopRatedSection] = topRated;
+    if (movies != null && movies.isNotEmpty) sections[_homeMoviesSection] = movies;
 
     if (sections.isEmpty) {
       throw const FormatException('Anime3rb home sections missing');
     }
-    return sections;
+    return ProviderHomeFeed(sections, failedRows: {
+      if (topRated == null) _homeTopRatedSection,
+      if (movies == null) _homeMoviesSection,
+    });
   }
 
-  Future<List<MultimediaItem>> _safeCatalogFirstPage(Uri uri) async {
+  @override
+  Future<MapEntry<String, List<MultimediaItem>>?>
+  getLatestHomeEpisodes() async {
+    // Preserve virtual getHome implementations supplied by subclasses.
+    if (runtimeType != Anime3rbProvider) return super.getLatestHomeEpisodes();
+    final doc = await _document(_origin);
+    final latest = _parseVideoCards(doc.querySelector('#videos'), _origin);
+    if (latest.isNotEmpty) {
+      // The secondary Home shelf never uses Top Rated or Movies. Their
+      // separate catalogue requests must not delay this available rail.
+      return MapEntry(_homeLatestEpisodesSection, latest);
+    }
+    // A missing latest rail may be legitimate or a malformed home page.
+    // Validate using the original complete-feed contract, reusing this
+    // same document (no additional home request).
+    final home = await _loadHome(Future<Document>.value(doc));
+    final items = home[_homeLatestEpisodesSection];
+    return items == null ? null : MapEntry(_homeLatestEpisodesSection, items);
+  }
+
+  Future<List<MultimediaItem>?> _safeCatalogFirstPage(Uri uri) async {
     try {
       final doc = await _document(uri);
       return _parseTitleCards(
@@ -362,7 +390,7 @@ class Anime3rbProvider extends AnimeWitcherProvider {
         uri,
       );
     } catch (_) {
-      return const <MultimediaItem>[];
+      return null;
     }
   }
 
@@ -587,32 +615,39 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       tableFields['إصدار'] ?? json['datePublished']?.toString() ?? '',
     );
 
-    final score =
-        _extractScore(doc) ?? _rating(json['aggregateRating']);
-    final ageRating =
-        _extractSummaryCardValue(doc, 'التصنيف العمري') ??
+    final durationFromTable = tableFields['المدة'] ?? tableFields['مدة الحلقة'];
+    final summaryValues = _extractSummaryCardValues(doc, [
+      'التقييم',
+      'التصنيف العمري',
+      if (durationFromTable == null) 'المدة',
+    ]);
+    final score = _extractScore(summaryValues['التقييم']) ??
+        _rating(json['aggregateRating']);
+    final ageRating = summaryValues['التصنيف العمري'] ??
         _string(json['contentRating']);
 
     final studio = _text(doc.querySelector('a[href*="/c/studio/"]')) ??
         tableFields['الاستديو'] ??
         tableFields['الاستوديو'];
     final durationMinutes = _extractDurationMinutes(
-      tableFields['المدة'] ??
-          tableFields['مدة الحلقة'] ??
-          _extractSummaryCardValue(doc, 'المدة') ??
-          json['duration']?.toString(),
+      durationFromTable ?? summaryValues['المدة'] ?? json['duration']?.toString(),
     );
 
     final trailers = _trailers(doc, uri);
     final episodes = _episodes(doc, uri, title);
     final externalIds = _extractExternalIds(doc, json);
+    final (relatedContainer, recommendationsContainer) = _findSectionsByHeadings(
+      doc,
+      'أعمال ذات صلة',
+      'أنميات مشابهة مقترحة',
+    );
     final related = _parseTitleCards(
-      _findSectionByHeading(doc, 'أعمال ذات صلة'),
+      relatedContainer,
       uri,
       excludeClones: true,
     );
     final recommendations = _parseTitleCards(
-      _findSectionByHeading(doc, 'أنميات مشابهة مقترحة'),
+      recommendationsContainer,
       uri,
       excludeClones: true,
     );
@@ -780,21 +815,34 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     await _fetchHtml(uri, headers: headers, cancelToken: cancelToken),
   );
 
-  static Element? _findSectionByHeading(Document doc, String headingText) {
+  // Both independent section lookups read the same immutable DOM. Keep
+  // the first qualifying ancestor for each label in document order.
+  static (Element?, Element?) _findSectionsByHeadings(
+    Document doc,
+    String firstText,
+    String secondText,
+  ) {
+    Element? first;
+    Element? second;
     for (final heading in doc.querySelectorAll('h2, h3')) {
       final txt = _text(heading) ?? '';
-      if (!txt.contains(headingText)) continue;
+      final matchesFirst = first == null && txt.contains(firstText);
+      final matchesSecond = second == null && txt.contains(secondText);
+      if (!matchesFirst && !matchesSecond) continue;
       for (
         var cur = heading.parent;
         cur != null && cur.localName != 'body';
         cur = cur.parent
       ) {
         if (cur.querySelector('.video-card, .title-card') != null) {
-          return cur;
+          if (matchesFirst) first = cur;
+          if (matchesSecond) second = cur;
+          break;
         }
       }
+      if (first != null && second != null) break;
     }
-    return null;
+    return (first, second);
   }
 
   static List<MultimediaItem> _parseVideoCards(
@@ -963,6 +1011,26 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     );
   }
 
+  int _debugLivewireClonedElements = 0;
+
+  @visibleForTesting
+  int get debugLivewireClonedElements => _debugLivewireClonedElements;
+
+  static Set<Element> _searchElementIdentities(Iterable<Element> roots) {
+    final elements = Set<Element>.identity();
+    for (final root in roots) {
+      elements.add(root);
+      elements.addAll(root.querySelectorAll('*'));
+    }
+    return elements;
+  }
+
+  void _recordSearchFragmentCopies(Set<Element> original, Element container) {
+    for (final element in container.querySelectorAll('*')) {
+      if (!original.contains(element)) _debugLivewireClonedElements++;
+    }
+  }
+
   Future<List<MultimediaItem>?> _livewireSearch(
     String query, {
     CancelToken? cancelToken,
@@ -1095,36 +1163,79 @@ class Anime3rbProvider extends AnimeWitcherProvider {
         return const <MultimediaItem>[];
       }
       final fragmentDoc = html.parseFragment(htmlFragment);
-      final simpleCards = _parseSimpleTitleCards(fragmentDoc.children, _origin);
+      Set<Element>? originalElements;
+      assert(() {
+        originalElements = _searchElementIdentities(fragmentDoc.children);
+        return true;
+      }());
+      // The parsed fragment has no other consumer. Transfer its top-level
+      // nodes once, retaining descendants, attributes, and original order.
+      final wrapper = Element.tag('div')
+        ..nodes.addAll(fragmentDoc.nodes.toList(growable: false));
+      assert(() {
+        _recordSearchFragmentCopies(originalElements!, wrapper);
+        return true;
+      }());
+      final simpleCards = _parseSimpleTitleCards(wrapper, _origin);
       if (simpleCards.isNotEmpty) return simpleCards;
-      final wrapper = Element.tag('div')..nodes.addAll(fragmentDoc.nodes);
       return _parseTitleCards(wrapper, _origin);
     }
     return null;
   }
 
-  static List<MultimediaItem> _parseSimpleTitleCards(
-    List<Element> roots,
-    Uri base,
-  ) {
-    final container = Element.tag('div');
-    for (final root in roots) {
-      container.append(root.clone(true));
+  static ({
+    Element? heading,
+    Element? altHeading,
+    Element? image,
+    List<Element> badges,
+  }) _simpleTitleCardNodes(Element anchor) {
+    Element? heading;
+    Element? altHeading;
+    Element? image;
+    List<Element>? badges;
+
+    // The original selectors independently pick their first descendant in
+    // document order, even when that element's text or artwork is empty.
+    void visit(Element parent) {
+      for (final node in parent.nodes) {
+        if (node is! Element) continue;
+        switch (node.localName) {
+          case 'h4' || 'h3' || 'h2':
+            heading ??= node;
+          case 'h5':
+            altHeading ??= node;
+          case 'img':
+            image ??= node;
+        }
+        // ".badge, span.badge" matches every badge-class element once.
+        if (node.classes.contains('badge')) (badges ??= []).add(node);
+        if (node.nodes.isNotEmpty) visit(node);
+      }
     }
+
+    visit(anchor);
+    return (
+      heading: heading,
+      altHeading: altHeading,
+      image: image,
+      badges: badges ?? const [],
+    );
+  }
+
+  static List<MultimediaItem> _parseSimpleTitleCards(Element container, Uri base) {
     final items = <String, MultimediaItem>{};
     for (final anchor in container.querySelectorAll('a.simple-title-card[href]')) {
       final link = _reference(anchor.attributes['href'], base);
       if (link == null) continue;
-      final title =
-          _text(anchor.querySelector('h4, h3, h2')) ??
-          _string(anchor.querySelector('img')?.attributes['alt']);
+      final nodes = _simpleTitleCardNodes(anchor);
+      final title = _text(nodes.heading) ?? _string(nodes.image?.attributes['alt']);
       if (title == null || title.isEmpty) continue;
-      final altTitle = _text(anchor.querySelector('h5'));
-      final poster = _image(anchor.querySelector('img'), base) ?? '';
+      final altTitle = _text(nodes.altHeading);
+      final poster = _image(nodes.image, base) ?? '';
       double? score;
       String? badge;
       int? year;
-      for (final b in anchor.querySelectorAll('.badge, span.badge')) {
+      for (final b in nodes.badges) {
         final txt = normalizeLocalizedDigits(_text(b) ?? '');
         if (txt.isEmpty) continue;
         if (txt.contains('حلقة') || txt.contains('حلقات')) {
@@ -1202,6 +1313,46 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return false;
   }
 
+  static ({Element? label, Element? title, Element? image}) _episodeCardNodes(
+    Element anchor,
+  ) {
+    Element? label;
+    Element? title;
+    Element? image;
+    var inVideoData = false;
+    // CSS descendant selectors can match an ancestor at or outside the
+    // scoped anchor. Preserve that context, including a class on the anchor.
+    for (Element? node = anchor; node != null; node = node.parent) {
+      if (node.classes.contains('video-data')) {
+        inVideoData = true;
+        break;
+      }
+    }
+
+    // Find the first match of each original selector independently in
+    // document order. A node's own class cannot satisfy its own descendant
+    // selector, and an empty/invalid first match must not use a later node.
+    bool visit(Element parent, bool inVideoData) {
+      for (final node in parent.nodes) {
+        if (node is! Element) continue;
+        if (node.localName == 'img') image ??= node;
+        if (inVideoData) {
+          if (node.localName == 'span') label ??= node;
+          if (node.localName == 'p') title ??= node;
+        }
+        if (label != null && title != null && image != null) return true;
+        if (node.nodes.isNotEmpty &&
+            visit(node, inVideoData || node.classes.contains('video-data'))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    visit(anchor, inVideoData);
+    return (label: label, title: title, image: image);
+  }
+
   static List<Episode> _episodes(Document doc, Uri work, String animeTitle) {
     final container = doc.querySelector('.video-list');
     final anchors = container?.querySelectorAll('a[href*="/episode/"]') ??
@@ -1219,11 +1370,11 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       final epNum = int.tryParse(numberStr) ??
           int.tryParse(_episodeNumberDigits.stringMatch(numberStr) ?? '') ??
           0;
-      final epLabel =
-          _text(anchor.querySelector('.video-data span')) ?? 'الحلقة $epNum';
-      final epTitle = _text(anchor.querySelector('.video-data p'));
+      final nodes = _episodeCardNodes(anchor);
+      final epLabel = _text(nodes.label) ?? 'الحلقة $epNum';
+      final epTitle = _text(nodes.title);
       final name = (epTitle != null && epTitle.isNotEmpty) ? epTitle : epLabel;
-      final poster = _image(anchor.querySelector('img'), work);
+      final poster = _image(nodes.image, work);
 
       episodes[key] = Episode(
         name: name,
@@ -1274,8 +1425,7 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return map;
   }
 
-  static double? _extractScore(Document doc) {
-    final raw = _extractSummaryCardValue(doc, 'التقييم');
+  static double? _extractScore(String? raw) {
     if (raw == null) return null;
     final match = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(
       normalizeLocalizedDigits(raw),
@@ -1284,14 +1434,50 @@ class Anime3rbProvider extends AnimeWitcherProvider {
     return score != null && score >= 0 && score <= 10 ? score : null;
   }
 
-  static String? _extractSummaryCardValue(Document doc, String label) {
-    for (final card in doc.querySelectorAll('div, section')) {
-      final text = _text(card);
-      if (text == null || !text.startsWith(label)) continue;
-      final rest = text.substring(label.length).trim();
-      if (rest.isNotEmpty && rest.length < 80) return rest;
+  int _debugSummaryCardQueries = 0;
+  int _debugSummaryCardTextReads = 0;
+
+  @visibleForTesting
+  int get debugSummaryCardQueries => _debugSummaryCardQueries;
+
+  @visibleForTesting
+  int get debugSummaryCardTextReads => _debugSummaryCardTextReads;
+
+  Iterable<Element> _summaryCards(Document doc) {
+    assert(() {
+      _debugSummaryCardQueries++;
+      return true;
+    }());
+    return doc.querySelectorAll('div, section');
+  }
+
+  String? _summaryCardText(Element card) {
+    assert(() {
+      _debugSummaryCardTextReads++;
+      return true;
+    }());
+    return _text(card);
+  }
+
+  Map<String, String> _extractSummaryCardValues(
+    Document doc,
+    List<String> labels,
+  ) {
+    final values = <String, String>{};
+    // Each text read recursively walks the card's subtree. Find the same
+    // first admissible value for each label without rereading large episode
+    // containers or scanning the whole document once per label.
+    for (final card in _summaryCards(doc)) {
+      final text = _summaryCardText(card);
+      if (text == null) continue;
+      for (final label in labels) {
+        if (values.containsKey(label) || !text.startsWith(label)) continue;
+        final rest = text.substring(label.length).trim();
+        if (rest.isNotEmpty && rest.length < 80) values[label] = rest;
+      }
+      if (values.length == labels.length) break;
     }
-    return null;
+    return values;
   }
 
   static ShowStatus _parseShowStatus(String raw) {
@@ -1465,10 +1651,24 @@ class Anime3rbProvider extends AnimeWitcherProvider {
       anidbId ??= _anidbAnimeIdRegex.firstMatch(raw)?.group(1);
     }
 
-    for (final anchor in doc.querySelectorAll('a[href]')) {
-      inspectUrl(anchor.attributes['href']?.trim());
-      if (malId != null && anidbId != null) break;
+    // The IDs are normally near the title metadata, before the episode list.
+    // Walk the same descendant elements in selector order without collecting
+    // every link in the document after both first matches have been found.
+    bool visit(Node parent) {
+      for (final element in parent.nodes.whereType<Element>()) {
+        if (element.localName == 'a') {
+          final href = element.attributes['href'];
+          if (href != null) {
+            inspectUrl(href.trim());
+            if (malId != null && anidbId != null) return true;
+          }
+        }
+        if (visit(element)) return true;
+      }
+      return false;
     }
+
+    visit(doc);
 
     final sameAs = json['sameAs'];
     if (sameAs is String) {

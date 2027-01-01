@@ -1,9 +1,9 @@
 import 'dart:async';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
+import '../../platform/android_sdk_info.dart';
 import '../../platform/platform_capabilities.dart';
 
 /// Abstraction over `FlutterForegroundTask` static calls for unit testing.
@@ -111,6 +111,8 @@ final class GopeedAndroidForegroundService {
   bool _initialized = false;
   int _lastActiveCount = 0;
   DateTime? _lastUpdateAt;
+  String? _lastNotificationText;
+  double? _lastNotificationBytesPerSec;
   Future<void> _serial = Future<void>.value();
 
   bool get _isAndroid {
@@ -122,8 +124,7 @@ final class GopeedAndroidForegroundService {
 
   static Future<int> _defaultReadAndroidSdkInt() async {
     try {
-      final info = await DeviceInfoPlugin().androidInfo;
-      return info.version.sdkInt;
+      return await readAndroidSdkInt();
     } catch (_) {
       // Fail closed to API 35 semantics so autoRunOnBoot stays disabled when
       // SDK version cannot be verified.
@@ -183,6 +184,8 @@ final class GopeedAndroidForegroundService {
         if (normalizedCount == 0) {
           _lastActiveCount = 0;
           _lastUpdateAt = null;
+          _lastNotificationText = null;
+          _lastNotificationBytesPerSec = null;
           if (running) {
             await _adapter.stopService();
           }
@@ -190,13 +193,13 @@ final class GopeedAndroidForegroundService {
         }
 
         await _ensureInitialized();
-        final text = formatNotificationText(
-          normalizedCount,
-          bytesPerSec: bytesPerSec,
-        );
-        final now = _now();
         if (!running) {
-          await _adapter.startService(
+          final text = formatNotificationText(
+            normalizedCount,
+            bytesPerSec: bytesPerSec,
+          );
+          final now = _now();
+          final result = await _adapter.startService(
             serviceId: serviceId,
             serviceTypes: const <ForegroundServiceTypes>[
               ForegroundServiceTypes.dataSync,
@@ -206,9 +209,13 @@ final class GopeedAndroidForegroundService {
           );
           _lastActiveCount = normalizedCount;
           _lastUpdateAt = now;
+          _lastNotificationText = result is ServiceRequestSuccess ? text : null;
+          _lastNotificationBytesPerSec =
+              result is ServiceRequestSuccess ? bytesPerSec : null;
           return;
         }
 
+        final now = _now();
         final countChanged = normalizedCount != _lastActiveCount;
         final throttleElapsed =
             _lastUpdateAt == null ||
@@ -216,15 +223,42 @@ final class GopeedAndroidForegroundService {
         if (!countChanged && !throttleElapsed) {
           return;
         }
-        await _adapter.updateService(
+        // Progress events can carry identical displayed text (for example
+        // with speed hidden or rounded to the same value). Avoid republishing
+        // it, but keep the native running-service check on every event so a
+        // stopped service is still restarted, even with unchanged text.
+        // A successfully published count and raw speed imply the same text.
+        // All nonpositive speeds omit the speed suffix. For changed raw
+        // speeds still use the original formatted-text equality (rounding).
+        final lastSpeed = _lastNotificationBytesPerSec;
+        if (!countChanged &&
+            _lastNotificationText != null &&
+            lastSpeed != null &&
+            (bytesPerSec == lastSpeed ||
+                (bytesPerSec <= 0 && lastSpeed <= 0))) {
+          return;
+        }
+        final text = formatNotificationText(
+          normalizedCount,
+          bytesPerSec: bytesPerSec,
+        );
+        if (text == _lastNotificationText) return;
+        final result = await _adapter.updateService(
           notificationTitle: notificationTitle,
           notificationText: text,
         );
         _lastActiveCount = normalizedCount;
         _lastUpdateAt = now;
+        _lastNotificationText = result is ServiceRequestSuccess ? text : null;
+        _lastNotificationBytesPerSec =
+            result is ServiceRequestSuccess ? bytesPerSec : null;
       } on MissingPluginException {
+        _lastNotificationText = null;
+        _lastNotificationBytesPerSec = null;
         // Ignore in headless/test hosts without Android plugin registration.
       } on PlatformException {
+        _lastNotificationText = null;
+        _lastNotificationBytesPerSec = null;
         // Never allow foreground-service quirks to break download execution.
       }
     });

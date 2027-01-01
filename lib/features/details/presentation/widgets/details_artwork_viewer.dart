@@ -1,7 +1,10 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
 
@@ -93,15 +96,40 @@ class _FullscreenDetailsArtwork extends StatelessWidget {
       ),
     );
 
+    Widget artwork({
+      required String url,
+      required FilterQuality quality,
+      required WidgetBuilder placeholder,
+      required WidgetBuilder unavailable,
+    }) {
+      if (kIsWeb || defaultTargetPlatform == TargetPlatform.windows) {
+        return CachedNetworkImage(
+          imageUrl: url,
+          fit: BoxFit.contain,
+          filterQuality: quality,
+          placeholder: (context, _) => placeholder(context),
+          errorWidget: (context, _, _) => unavailable(context),
+        );
+      }
+      // This is the existing full-source cache key and raw manager. Keep all
+      // byte-progress events: another observer may share this unbounded key.
+      return OctoImage(
+        image: QueuedPosterImageProvider.defaultCacheDisk(url),
+        fit: BoxFit.contain,
+        filterQuality: quality,
+        placeholderBuilder: placeholder,
+        errorBuilder: (context, _, _) => unavailable(context),
+      );
+    }
+
     Widget alternate({required bool primaryPending}) {
       final thumbnail = preview;
       if (thumbnail == null) return primaryPending ? _loading : error();
-      return CachedNetworkImage(
-        imageUrl: thumbnail,
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-        placeholder: (_, _) => _loading,
-        errorWidget: (_, _, _) => primaryPending ? _loading : error(),
+      return artwork(
+        url: thumbnail,
+        quality: FilterQuality.medium,
+        placeholder: (_) => _loading,
+        unavailable: (_) => primaryPending ? _loading : error(),
       );
     }
 
@@ -122,12 +150,11 @@ class _FullscreenDetailsArtwork extends StatelessWidget {
                 child: SizedBox(
                   width: size.width,
                   height: size.height,
-                  child: CachedNetworkImage(
-                    imageUrl: primary,
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.high,
-                    placeholder: (_, _) => alternate(primaryPending: true),
-                    errorWidget: (_, _, _) => alternate(primaryPending: false),
+                  child: artwork(
+                    url: primary,
+                    quality: FilterQuality.high,
+                    placeholder: (_) => alternate(primaryPending: true),
+                    unavailable: (_) => alternate(primaryPending: false),
                   ),
                 ),
               ),

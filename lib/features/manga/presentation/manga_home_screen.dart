@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
 import '../../../core/utils/localized_text.dart';
@@ -12,6 +13,7 @@ import '../../../core/domain/entity/multimedia_item.dart';
 import '../../../core/extensions/base_provider.dart';
 import '../../../core/extensions/extension_manager.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/utils/responsive_breakpoints.dart';
 import '../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../shared/widgets/app_side_menu.dart';
 import '../../../shared/widgets/catalog_direction.dart';
@@ -254,6 +256,16 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
     final padding = MultimediaCardLayout.catalogGridHorizontalPadding(context);
     final viewPadding = MediaQuery.paddingOf(context);
 
+    // The layout builder runs again for changes to the scroll offset, although
+    // the standard poster-grid delegate's column count depends only on the
+    // cross-axis extent and the existing viewport/platform spacing rules.
+    // Keep one configuration in this build's closure, not a render layout or
+    // a cache of children. The real sliver still lays out and retires its lazy
+    // rows using every new constraint. A fresh page build gets a fresh cache.
+    (double, Size, TargetPlatform, bool, List<MultimediaItem>, bool)?
+    previousPopularInputs;
+    SliverGrid? previousPopularSliver;
+
     return Scaffold(
       body: RefreshIndicator(
         onRefresh: _reload,
@@ -330,6 +342,18 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                   ? buildCatalogRetrySliver(context, onRetry: _reload)
                   : SliverLayoutBuilder(
                       builder: (context, constraints) {
+                        final inputs = (
+                          constraints.crossAxisExtent,
+                          MediaQuery.sizeOf(context),
+                          defaultTargetPlatform,
+                          ResponsiveBreakpoints.isDesktopPlatform(),
+                          _popular,
+                          _loading,
+                        );
+                        if (previousPopularInputs == inputs &&
+                            previousPopularSliver != null) {
+                          return previousPopularSliver!;
+                        }
                         final delegate = mangaPosterGridDelegate(context);
                         final layout = delegate.getLayout(constraints);
                         final columns = layout is SliverGridRegularTileLayout
@@ -339,7 +363,8 @@ class _MangaHomeScreenState extends ConsumerState<MangaHomeScreen> {
                         final count = _popular.isEmpty && _loading
                             ? shown
                             : _popular.length.clamp(0, shown);
-                        return SliverGrid(
+                        previousPopularInputs = inputs;
+                        return previousPopularSliver = SliverGrid(
                           gridDelegate: delegate,
                           delegate: _popularChildren(
                             count: count,

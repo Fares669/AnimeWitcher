@@ -27,6 +27,7 @@ final _sections = [
   for (final (id, ar, en) in const [
     ('featured', 'مميز هذا الموسم', 'Featured this season'),
     ('continue_watching', 'أكمل المشاهدة', 'Continue watching'),
+    (upcomingEpisodesHomeSectionId, 'حلقاتك القادمة', 'Your upcoming episodes'),
     ('recent', 'حلقات جديدة', 'New episodes'),
     (
       'latest_episodes:anime3rb',
@@ -171,7 +172,8 @@ class _Fixture {
   }
 }
 
-const _captures = String.fromEnvironment('AW_HOME_SETTINGS_CAPTURES');
+const _localCaptures = String.fromEnvironment('AW_HOME_SETTINGS_CAPTURES');
+final _captures = Platform.environment['AW_UPCOMING_SCREEN_DIR'] ?? _localCaptures;
 final _entry = find.byKey(const ValueKey<String>('settings-customize-home'));
 final _save = find.widgetWithText(FilledButton, 'حفظ');
 final _cancel = find.widgetWithText(TextButton, 'إلغاء');
@@ -265,6 +267,31 @@ void main() {
     );
     await f.open(t);
     expect(_shown(t, 'latest_episodes:witanime'), isFalse);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('Upcoming Episodes defaults on and supports hide and show', (
+    t,
+  ) async {
+    final f = _Fixture();
+    await f.settings(t);
+    await f.open(t);
+    await _reach(t, upcomingEpisodesHomeSectionId);
+    expect(_shown(t, upcomingEpisodesHomeSectionId), isTrue);
+    await f.screenshot(t, 'upcoming-episodes-settings-ar');
+    await t.tap(_switch(upcomingEpisodesHomeSectionId));
+    await t.pumpAndSettle();
+    await t.tap(_save);
+    await t.pumpAndSettle();
+    expect(f.preferences.isHidden(upcomingEpisodesHomeSectionId), isTrue);
+    await f.open(t);
+    await _reach(t, upcomingEpisodesHomeSectionId);
+    expect(_shown(t, upcomingEpisodesHomeSectionId), isFalse);
+    await t.tap(_switch(upcomingEpisodesHomeSectionId));
+    await t.pumpAndSettle();
+    await t.tap(_save);
+    await t.pumpAndSettle();
+    expect(f.preferences.isHidden(upcomingEpisodesHomeSectionId), isFalse);
     expect(t.takeException(), isNull);
   });
 

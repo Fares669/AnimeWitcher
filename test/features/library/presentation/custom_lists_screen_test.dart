@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/widgets/m3_toast_overlay.dart';
 import 'package:animewitcher/core/account/account_providers.dart';
@@ -6,6 +9,7 @@ import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
 import 'package:animewitcher/core/extensions/extension_manager.dart';
+import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
@@ -25,6 +29,8 @@ import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/app_back_button.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 // Match the compatibility Material import used by the app.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -32,9 +38,17 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:octo_image/octo_image.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../../../support/arabic_surface_capture.dart';
 import '../../../support/test_fonts.dart';
+import '../../../support/custom_cover_cache_fixture.dart';
+
+part 'custom_list_cover_native_copy_cases.dart';
 
 const _capture = ValueKey<String>('custom-library-fixture');
 const _listName = 'عطلة الأسبوع';
@@ -211,10 +225,11 @@ Future<({ProviderContainer container, _Memory memory})> _open(
   ThemeData? themeOverride,
   Future<void>? searchGate,
   VoidCallback? onMenu,
+  double dpr = 1,
 }) async {
   final memory = _Memory();
-  tester.view.physicalSize = size;
-  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size * dpr;
+  tester.view.devicePixelRatio = dpr;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     ProviderScope(
@@ -446,6 +461,7 @@ Future<void> _focusSelectionPoster(WidgetTester t, Finder target) async {
 }
 
 void main() {
+  customListCoverNativeCopyCases();
   testWidgets('Desktop custom list keyboard selection — Shift+F10', (t) async {
     final fx = await _open(
       t,
@@ -585,6 +601,80 @@ void main() {
       variant: _iphone,
     );
   }
+
+  testWidgets('library selection toggles rebuild only changed cards (custom list)', (
+    t,
+  ) async {
+    final fx = await _open(t);
+    await _tap(t, _action('open-custom-lists'));
+    await _newList(t, _listName);
+    final scope = fx.container.read(_ownerProvider);
+    final list = fx.container.read(customListsProvider).requireValue.single;
+    final notifier = fx.container.read(customListsProvider.notifier);
+    // Seed through the same authoritative custom-list persistence path.
+    expect(await notifier.addTitle(scope, list.id,
+        _fakeTitle(_animeName, 'watch/fictional-mountain')), isTrue);
+    expect(await notifier.addTitle(scope, list.id,
+        _fakeTitle(_secondAnimeName, 'watch/fictional-sea')), isTrue);
+    await t.pumpAndSettle();
+    await _tap(t, find.text(_listName));
+    final first = _posterCard(_animeName).hitTestable();
+    final second = _posterCard(_secondAnimeName).hitTestable();
+    await t.longPress(first);
+    await t.pumpAndSettle();
+    expect(find.text('1 محدد'), findsOneWidget);
+    final firstElement = t.element(first);
+    final secondElement = t.element(second);
+    final firstRect = t.getRect(first);
+    final secondRect = t.getRect(second);
+    final writes = fx.memory.writes;
+    var firstBuilds = 0;
+    var secondBuilds = 0;
+    final previous = debugOnRebuildDirtyWidget;
+    debugOnRebuildDirtyWidget = (element, builtOnce) {
+      previous?.call(element, builtOnce);
+      if (identical(element, firstElement)) firstBuilds++;
+      if (identical(element, secondElement)) secondBuilds++;
+    };
+    const toggles = 6;
+    const baseline = bool.fromEnvironment('LIBRARY_SELECTION_ROW_BASELINE');
+    try {
+      for (var i = 0; i < toggles; i++) {
+        await _tap(t, second);
+        expect(find.text('${i.isEven ? 2 : 1} محدد'), findsOneWidget);
+        expect(t.widget<MultimediaCard>(first).selection, isTrue);
+        expect(t.widget<MultimediaCard>(second).selection, i.isEven);
+        expect(t.element(first), same(firstElement));
+        expect(t.element(second), same(secondElement));
+        expect(t.getRect(first), firstRect);
+        expect(t.getRect(second), secondRect);
+        expect(_action('custom-list-add-title'), findsNothing);
+        expect(_action('custom-list-actions'), findsNothing);
+      }
+      debugPrint('LIBRARY_SELECTION_ROWS scope=custom toggles=$toggles '
+          'card_builds=${firstBuilds + secondBuilds} changed=$secondBuilds');
+      expect(firstBuilds, baseline ? toggles : 0);
+      expect(secondBuilds, toggles);
+    } finally {
+      debugOnRebuildDirtyWidget = previous;
+    }
+    await _tap(t, _action('library-select-all'));
+    expect(find.text('2 محدد'), findsOneWidget);
+    await _tap(t, _action('library-select-all'));
+    expect(_action('library-selection-bar'), findsNothing);
+    expect(_action('custom-list-add-title'), findsOneWidget);
+    expect(_action('custom-list-actions'), findsOneWidget);
+    await t.longPress(first);
+    await t.pumpAndSettle();
+    await _tap(t, second);
+    fx.container.read(_ownerProvider.notifier).switchForTest();
+    await t.pumpAndSettle();
+    expect(_action('library-selection-bar'), findsNothing);
+    expect(_posterCard(_animeName), findsNothing);
+    expect(_posterCard(_secondAnimeName), findsNothing);
+    expect(fx.memory.writes, writes);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'Custom lists Library flow creates, opens, adds, edits and safely removes',

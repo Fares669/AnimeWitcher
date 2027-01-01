@@ -43,6 +43,30 @@ class _Storage extends MemoryStorageService {
   }) => 0;
 }
 
+class _LiveWatchStorage extends _Storage {
+  List<Map<String, dynamic>> rows = const [];
+  final progress = <String, (int, int)>{};
+
+  @override
+  List<Map<String, dynamic>> getWatchHistory() => rows;
+
+  @override
+  int getEpisodePosition(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => progress[url]?.$1 ?? 0;
+
+  @override
+  int getEpisodeDuration(
+    String url, {
+    String? mainUrl,
+    int? season,
+    int? episode,
+  }) => progress[url]?.$2 ?? 0;
+}
+
 class _Files extends DownloadedFiles {
   int checks = 0;
   @override
@@ -114,6 +138,183 @@ class _CountedMarks extends EpisodeWatchRepository {
 }
 
 void main() {
+  testWidgets(
+    'history refresh rebuilds only episode rows with changed watch presentation',
+    (tester) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(1280, 720);
+      addTearDown(tester.view.reset);
+      final storage = _LiveWatchStorage();
+      final container = ProviderContainer(
+        overrides: [
+          storageServiceProvider.overrideWithValue(storage),
+          downloadsProvider.overrideWith(_Downloads.new),
+          watchHistoryProvider.overrideWith(_History.new),
+          downloadedFilesProvider.overrideWith(_Files.new),
+          detailsControllerProvider.overrideWith2((_) => _Details()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final item = MultimediaItem(
+        title: 'History projection fixture',
+        url: 'show://watch-projection',
+        posterUrl: '',
+        provider: 'fictional.extension',
+      );
+      final rows = [
+        for (var i = 1; i <= 6; i++)
+          Episode(
+            name: 'History row $i',
+            url: 'watch-projection-$i',
+            season: 1,
+            episode: i,
+          ),
+      ];
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            locale: const Locale('ar'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (final row in rows)
+                      EpisodeCard(
+                        key: ValueKey(row.url),
+                        episode: row,
+                        parentItem: item,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(EpisodeCard), findsNWidgets(rows.length));
+      final l10n = AppLocalizations.of(
+        tester.element(find.byKey(ValueKey(rows.first.url))),
+      )!;
+      Finder inRow(Episode row, Finder matching) =>
+          find.descendant(of: find.byKey(ValueKey(row.url)), matching: matching);
+      void verify(Episode row, double? progress, String? badge) {
+        final meter = inRow(row, find.byType(LinearProgressIndicator));
+        if (progress == null) {
+          expect(meter, findsNothing);
+        } else {
+          expect(
+            tester.widget<LinearProgressIndicator>(meter).value,
+            progress,
+          );
+        }
+        for (final label in [l10n.watching, l10n.lastWatched, l10n.watched]) {
+          expect(
+            inRow(row, find.text(label.toUpperCase())),
+            badge == label ? findsOneWidget : findsNothing,
+          );
+        }
+      }
+
+      Map<String, dynamic> historyRow({
+        required String url,
+        required int episode,
+        required int timestamp,
+      }) => {
+        'url': url,
+        'title': 'History entry',
+        'posterUrl': '',
+        'contentType': 'anime',
+        'provider': item.provider,
+        'season': 1,
+        'episode': episode,
+        'timestamp': timestamp,
+      };
+      Future<void> publish(Map<String, dynamic> value) async {
+        storage.rows = [value];
+        container.read(watchHistoryProvider.notifier).refresh();
+        await tester.pumpAndSettle();
+      }
+
+      final builds = <String>[];
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        final widget = element.widget;
+        if (widget is EpisodeCard) builds.add(widget.episode.url);
+      };
+      const baseline = bool.fromEnvironment('EPISODE_HISTORY_ROW_BASELINE');
+      try {
+        const refreshes = 8;
+        for (var i = 0; i < refreshes; i++) {
+          await publish(
+            historyRow(url: 'show://unrelated', episode: 1, timestamp: i),
+          );
+        }
+        debugPrint(
+          'EPISODE_HISTORY_ROWS unrelated_builds=${builds.length} '
+          'rows=${rows.length} refreshes=$refreshes',
+        );
+        expect(builds.length, baseline ? rows.length * refreshes : 0);
+        for (final row in rows) {
+          verify(row, null, null);
+        }
+        final partial = rows[1];
+        final last = rows[3];
+        builds.clear();
+        storage.progress[partial.url] = (50, 100);
+        await publish(
+          historyRow(url: item.url, episode: partial.episode, timestamp: 10),
+        );
+        debugPrint('EPISODE_HISTORY_ROWS partial_builds=${builds.length}');
+        expect(builds.length, baseline ? rows.length : 1);
+        expect(builds, contains(partial.url));
+        verify(partial, .5, l10n.watching);
+
+        builds.clear();
+        await publish(
+          historyRow(url: item.url, episode: last.episode, timestamp: 11),
+        );
+        debugPrint('EPISODE_HISTORY_ROWS last_badge_builds=${builds.length}');
+        expect(builds.length, baseline ? rows.length : 1);
+        expect(builds, contains(last.url));
+        verify(partial, .5, l10n.watching);
+        verify(last, null, l10n.lastWatched);
+
+        builds.clear();
+        storage.progress[partial.url] = (96, 100);
+        await publish(
+          historyRow(url: item.url, episode: last.episode, timestamp: 12),
+        );
+        debugPrint('EPISODE_HISTORY_ROWS watched_builds=${builds.length}');
+        expect(builds.length, baseline ? rows.length : 1);
+        expect(builds, contains(partial.url));
+        verify(partial, 1, l10n.watched);
+        verify(last, null, l10n.lastWatched);
+
+        // A new account's visible history must replace old badges/meter
+        // immediately, even when the history provider itself has not
+        // published a new snapshot yet.
+        storage.rows = const [];
+        storage.progress.clear();
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        for (final row in rows) {
+          verify(row, null, null);
+        }
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
   testWidgets('stable episode labels survive live watch updates and invalidate individually',
       (tester) async {
     final container = ProviderContainer(

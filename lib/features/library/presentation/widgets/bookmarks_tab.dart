@@ -13,7 +13,7 @@ import '../../../../shared/widgets/catalog_direction.dart';
 import '../../../../shared/widgets/anime_catalog_shimmer.dart';
 import '../../../../shared/widgets/multimedia_card.dart';
 import '../../../../shared/widgets/recoverable_network_state.dart';
-import '../../../settings/presentation/account_screen.dart';
+import '../../../../shared/widgets/account_avatar_button.dart';
 import '../library_auth.dart';
 import '../library_bulk_removal.dart';
 import '../library_lists.dart';
@@ -229,51 +229,55 @@ class LibraryItemsGrid extends StatelessWidget {
             final item = items[index];
             final key = ValueKey(item.url);
             final label = labels?[index];
-            final selection = controls?.stateFor(item);
-            final card = MultimediaCard.fromItem(
-              key: label == null ? key : null,
-              item: item,
-              heroTag: heroTagWithUrl(heroPrefix, item, index),
-              selection: selection,
-              enableKeyboardSelection: controls != null,
-              onTap: selection == null
-                  ? () => openLibraryItem(context, item)
-                  : () => controls!.toggle(item),
-              onLongPress: controls != null
-                  ? () => controls.toggle(item)
-                  : onLongPress == null
-                  ? null
-                  : () => onLongPress!(item),
-            );
-            if (label == null) return card;
-            return Stack(
-              key: key,
-              children: [
-                Positioned.fill(child: card),
-                PositionedDirectional(
-                  top: 6,
-                  start: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.surface.withValues(alpha: 0.86),
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: colors.primary,
+            Widget buildSlot(bool? selection) {
+              final card = MultimediaCard.fromItem(
+                key: label == null ? key : null,
+                item: item,
+                heroTag: heroTagWithUrl(heroPrefix, item, index),
+                selection: selection,
+                enableKeyboardSelection: controls != null,
+                onTap: selection == null
+                    ? () => openLibraryItem(context, item)
+                    : () => controls!.toggle(item),
+                onSelectionLongPress:
+                    controls == null ? null : () => controls.toggle(item),
+                onLongPress: controls != null || onLongPress == null
+                    ? null
+                    : () => onLongPress!(item),
+              );
+              if (label == null) return card;
+              return Stack(
+                key: key,
+                children: [
+                  Positioned.fill(child: card),
+                  PositionedDirectional(
+                    top: 6,
+                    start: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surface.withValues(alpha: 0.86),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                          color: colors.primary,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            );
+                ],
+              );
+            }
+            return controls == null
+                ? buildSlot(null)
+                : controls.project(item, key: item.url, builder: buildSlot);
           },
           childCount:
               items.length +
@@ -644,11 +648,7 @@ class _ShelfSignInButtonState extends ConsumerState<_ShelfSignInButton> {
     if (account?.isSignedIn == true) return;
     _opening = true;
     try {
-      await Navigator.of(context, rootNavigator: true).push(
-        MaterialPageRoute<void>(
-          builder: (_) => const AnimeWitcherAccountScreen(),
-        ),
-      );
+      await openAccountScreen(context);
     } finally {
       _opening = false;
     }

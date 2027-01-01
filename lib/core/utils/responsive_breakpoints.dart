@@ -83,12 +83,28 @@ class ResponsiveBreakpoints {
     return bestColumns;
   }
 
+  // A rail and each of its mounted cards use the same viewport and fixed
+  // reference spacing. Retain only the most recent width/result, never a
+  // context or an inventory of viewport sizes.
+  static double _lastReferenceWidth = double.nan;
+  static int _lastReferenceColumns = desktopAnimeMinColumns;
+
   static int desktopLandscapeColumnsForViewport(BuildContext context) {
-    return desktopLandscapeColumnsFor(
-      MediaQuery.sizeOf(context).width -
-          (desktopReferenceHorizontalPadding * 2),
+    // Always depend on the actual local MediaQuery, including nested pages
+    // and window resizes. Only the pure column calculation is memoized.
+    final width =
+        MediaQuery.sizeOf(context).width -
+        (desktopReferenceHorizontalPadding * 2);
+    if (width == _lastReferenceWidth) return _lastReferenceColumns;
+    final columns = desktopLandscapeColumnsFor(
+      width,
       spacing: desktopReferenceSpacing,
     );
+    if (width.isFinite && width > 0) {
+      _lastReferenceWidth = width;
+      _lastReferenceColumns = columns;
+    }
+    return columns;
   }
 
   static bool isHandset(BuildContext context) {
@@ -264,10 +280,12 @@ extension ResponsiveContext on BuildContext {
   bool get isHandset => ResponsiveBreakpoints.isHandset(this);
   bool get isHandsetLandscape => ResponsiveBreakpoints.isHandsetLandscape(this);
   bool get isDesktopLandscape => ResponsiveBreakpoints.isDesktopLandscape(this);
+  // The Android fallback uses only size and top padding. Do not subscribe
+  // portrait consumers to every keyboard-inset or unrelated metrics change.
   bool get isTv =>
       PlatformCapabilities.current.isTizen ||
       MediaQuery.maybeNavigationModeOf(this) == NavigationMode.directional ||
       (Platform.isAndroid &&
-          MediaQuery.of(this).size.aspectRatio > 1.0 &&
-          MediaQuery.of(this).padding.top == 0);
+          MediaQuery.sizeOf(this).aspectRatio > 1.0 &&
+          MediaQuery.paddingOf(this).top == 0);
 }

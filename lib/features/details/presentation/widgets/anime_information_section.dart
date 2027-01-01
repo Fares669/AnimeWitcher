@@ -10,6 +10,7 @@ import '../../../../core/extensions/providers/animewitcher_native_provider.dart'
 import '../../../../core/utils/digit_normalization.dart';
 import '../../../../shared/widgets/details_information_grid.dart';
 import '../../../home/presentation/view_all_screen.dart';
+import 'details_text_skeleton.dart';
 
 final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
@@ -66,15 +67,19 @@ List<String> normalizedAnimeStudios(String? raw) {
 
 class AnimeInformationSection extends StatelessWidget {
   final MultimediaItem item;
+  final bool isLoading;
 
   /// Optional override used by focused widget tests and embedders. The normal
   /// details screen uses AnimeWitcher's native studio browser automatically.
   final ValueChanged<String>? onStudioTap;
+  final Widget? empty;
 
   const AnimeInformationSection({
     super.key,
     required this.item,
+    this.isLoading = false,
     this.onStudioTap,
+    this.empty,
   });
 
   String? _read(Map<String, String> data, List<String> keys) {
@@ -122,6 +127,21 @@ class AnimeInformationSection extends StatelessWidget {
       return;
     }
 
+    final filters = ProviderSearchFilters(studios: <String>{studio});
+    // Keep the catalogue source stable across Navigator rebuilds.
+    final loadPage = (int offset) => nativeProvider != null
+        ? nativeProvider.getStudioPage(
+            studio,
+            offset: offset,
+            limit: nativeProvider.viewAllPageSize,
+          )
+        : provider.searchPage(
+            '',
+            filters,
+            offset: offset,
+            limit: provider.viewAllPageSize,
+          );
+
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => ViewAllScreen(
@@ -129,18 +149,7 @@ class AnimeInformationSection extends StatelessWidget {
           initialMediaList: const <MultimediaItem>[],
           category: ViewAllCategory.providerContent,
           forcePortrait: true,
-          loadPage: (offset) => nativeProvider != null
-              ? nativeProvider.getStudioPage(
-                  studio,
-                  offset: offset,
-                  limit: nativeProvider.viewAllPageSize,
-                )
-              : provider.searchPage(
-                  '',
-                  ProviderSearchFilters(studios: <String>{studio}),
-                  offset: offset,
-                  limit: provider.viewAllPageSize,
-                ),
+          loadPage: loadPage,
         ),
       ),
     );
@@ -153,14 +162,17 @@ class AnimeInformationSection extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
 
     _AnimeInfoEntry? entry(
+      String field,
       String ar,
       String en,
       dynamic value, {
       bool showFullValue = false,
+      bool reserveWhileLoading = true,
     }) {
       final cleaned = cleanAnimeInfoValue(value);
-      if (cleaned == null) return null;
+      if (cleaned == null && !(isLoading && reserveWhileLoading)) return null;
       return _AnimeInfoEntry(
+        field: field,
         label: appText(context, english: en, arabic: ar),
         value: cleaned,
         showFullValue: showFullValue,
@@ -187,6 +199,7 @@ class AnimeInformationSection extends StatelessWidget {
 
     final entries = <_AnimeInfoEntry?>[
       entry(
+        'source',
         'المصدر',
         'Source',
         source == null || !english
@@ -194,35 +207,48 @@ class AnimeInformationSection extends StatelessWidget {
             : catalogEnglishLabel('sources', source),
       ),
       entry(
+        'country',
         'البلد',
         'Country',
         country == null || !english
             ? country
             : catalogEnglishLabel('countries', country),
+        reserveWhileLoading: false,
       ),
-      entry('مدة الحلقة', 'Episode duration', _durationLabel(context, data)),
-      if (startDate != null || endDate != null) ...[
+      entry(
+        'duration',
+        'مدة الحلقة',
+        'Episode duration',
+        _durationLabel(context, data),
+      ),
+      if (isLoading || startDate != null || endDate != null) ...[
         _AnimeInfoEntry(
+          field: 'start',
           label: appText(context, english: 'Aired from', arabic: 'بداية العرض'),
-          value: startDate ?? '?',
+          value: startDate ?? (isLoading ? null : '?'),
         ),
         _AnimeInfoEntry(
-          label: appText(
-            context,
-            english: 'Aired until',
-            arabic: 'نهاية العرض',
-          ),
-          value: endDate ?? '?',
+          field: 'end',
+          label: appText(context, english: 'Aired until', arabic: 'نهاية العرض'),
+          value: endDate ?? (isLoading ? null : '?'),
         ),
       ],
       if (studios.isNotEmpty)
         _AnimeInfoEntry(
+          field: 'studio',
           label: appText(context, english: 'Studio', arabic: 'الاستديو'),
           value: studios.join(', '),
           actionValues: studios,
           onValueTap: (studio) => _openStudioResults(context, studio),
+        )
+      else if (isLoading)
+        _AnimeInfoEntry(
+          field: 'studio',
+          label: appText(context, english: 'Studio', arabic: 'الاستديو'),
+          value: null,
         ),
       entry(
+        'english-title',
         'العنوان الإنجليزي',
         'English title',
         _read(data, const ['awEnglishTitle']),
@@ -230,7 +256,7 @@ class AnimeInformationSection extends StatelessWidget {
       ),
     ].whereType<_AnimeInfoEntry>().toList(growable: false);
 
-    if (entries.isEmpty) return const SizedBox.shrink();
+    if (entries.isEmpty) return empty ?? const SizedBox.shrink();
 
     return buildDetailsInformationGrid(
       surface: colors.surfaceContainerHighest,
@@ -242,13 +268,15 @@ class AnimeInformationSection extends StatelessWidget {
 }
 
 class _AnimeInfoEntry {
+  final String field;
   final String label;
-  final String value;
+  final String? value;
   final bool showFullValue;
   final List<String> actionValues;
   final ValueChanged<String>? onValueTap;
 
   const _AnimeInfoEntry({
+    required this.field,
     required this.label,
     required this.value,
     this.showFullValue = false,
@@ -273,7 +301,9 @@ class _AnimeInfoValue extends StatelessWidget {
     return buildDetailsInformationCell(
       theme: theme,
       label: entry.label,
-      value: hasActions
+      value: entry.value == null
+          ? _AnimeInfoValueSkeleton(field: entry.field)
+          : hasActions
           ? Wrap(
               spacing: 7,
               runSpacing: 7,
@@ -307,9 +337,41 @@ class _AnimeInfoValue extends StatelessWidget {
             )
           : buildDetailsInformationValue(
               theme: theme,
-              value: entry.value,
+              value: entry.value!,
               wrapValue: entry.showFullValue,
             ),
+    );
+  }
+}
+
+/// Keep each unresolved value in its original metadata cell. The surrounding
+/// card, localized label, wrap layout and known values do not shimmer.
+class _AnimeInfoValueSkeleton extends StatelessWidget {
+  const _AnimeInfoValueSkeleton({required this.field});
+
+  final String field;
+
+  @override
+  Widget build(BuildContext context) {
+    final fontSize = Theme.of(context).textTheme.bodyMedium?.fontSize ?? 14;
+    final width = switch (field) {
+      'source' => 52.0,
+      'duration' => 66.0,
+      'start' => 76.0,
+      'end' => 70.0,
+      'studio' => 58.0,
+      _ => 112.0,
+    };
+
+    return Semantics(
+      key: ValueKey('anime-info-loading-$field'),
+      label: appText(context, english: 'Loading', arabic: 'جارٍ التحميل'),
+      excludeSemantics: true,
+      child: DetailsTextSkeleton(
+        maxWidth: width,
+        widthFactors: field == 'english-title' ? const [1, 0.64] : const [1],
+        fontSize: fontSize,
+      ),
     );
   }
 }

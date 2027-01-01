@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animewitcher/features/player/presentation/tizen_video_backend.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
@@ -31,6 +32,7 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   int initCount = 0;
   int _nextId = 1;
   Duration currentPosition = Duration.zero;
+  Future<Duration> Function(int playerId)? onGetPosition;
   bool throwOnSetSpeed = false;
   bool throwOnInit = false;
 
@@ -88,6 +90,8 @@ class _FakeVideoPlayerPlatform extends VideoPlayerPlatform {
   @override
   Future<Duration> getPosition(int playerId) async {
     calls.add('getPosition:$playerId');
+    final callback = onGetPosition;
+    if (callback != null) return callback(playerId);
     return currentPosition;
   }
 
@@ -157,6 +161,29 @@ Future<void> _flush() async {
   await Future<void>.delayed(Duration.zero);
 }
 
+const _positionInterval = Duration(milliseconds: 25);
+
+void _openPlaying(
+  FakeAsync clock,
+  TizenAvPlayVideoController controller,
+  _FakeVideoPlayerPlatform platform,
+  int id,
+) {
+  controller.setAutoPlay(true);
+  controller.open('https://cdn.example.com/video-$id.mp4');
+  clock.flushMicrotasks();
+  expect(controller.textureId.value, id);
+  platform.eventsFor(id).add(
+    VideoEvent(
+      eventType: VideoEventType.initialized,
+      duration: const Duration(seconds: 60),
+      size: const Size(1280, 720),
+    ),
+  );
+  clock.flushMicrotasks();
+  expect(controller.playbackState.value, vv.VideoControllerPlaybackState.playing);
+}
+
 void main() {
   late _FakeVideoPlayerPlatform platform;
   late List<(String, Map<String, String>)> proxyCalls;
@@ -182,7 +209,7 @@ void main() {
     proxyCalls = <(String, Map<String, String>)>[];
     controller = TizenAvPlayVideoController(
       platform: platform,
-      positionPollInterval: const Duration(milliseconds: 25),
+      positionPollInterval: _positionInterval,
       proxyUrlBuilder: (url, headers) async {
         proxyCalls.add((url, Map<String, String>.from(headers)));
         return 'http://127.0.0.1:43210/proxy?url=${Uri.encodeQueryComponent(url)}';
@@ -485,6 +512,103 @@ void main() {
       platform.calls.where((c) => c.startsWith('getPosition:')).length,
       pollsAfterClose,
     );
+  });
+
+  group('native position poll ownership', () {
+    test('pause and resume never overlap a pending poll for one source', () {
+      fakeAsync((clock) {
+        final samples = <Completer<Duration>>[];
+        platform.onGetPosition = (_) {
+          final sample = Completer<Duration>();
+          samples.add(sample);
+          return sample.future;
+        };
+        try {
+          _openPlaying(clock, controller, platform, 1);
+          clock.elapse(_positionInterval);
+          expect(samples, hasLength(1));
+
+          controller.pause();
+          clock.elapse(_positionInterval * 3);
+          expect(samples, hasLength(1));
+          controller.play();
+          clock.elapse(_positionInterval * 3);
+          expect(samples, hasLength(1));
+
+          samples.first.complete(const Duration(seconds: 1));
+          clock.flushMicrotasks();
+          // No late sample from the canceled playback clock.
+          expect(controller.position.value, 0);
+          clock.elapse(_positionInterval);
+          expect(samples, hasLength(2));
+          samples.last.complete(const Duration(seconds: 2));
+          clock.flushMicrotasks();
+          expect(controller.position.value, 2000);
+        } finally {
+          controller.close();
+          clock.flushMicrotasks();
+        }
+      });
+    });
+
+    test('an old source cannot release a newer pending native request', () {
+      fakeAsync((clock) {
+        final retired = Completer<Duration>();
+        final current = Completer<Duration>();
+        platform.onGetPosition = (id) => id == 1
+            ? retired.future
+            : current.future;
+        final polls = platform.calls.where((c) => c.startsWith('getPosition:'));
+        try {
+          _openPlaying(clock, controller, platform, 1);
+          clock.elapse(_positionInterval);
+          expect(polls, ['getPosition:1']);
+
+          _openPlaying(clock, controller, platform, 2);
+          clock.elapse(_positionInterval);
+          expect(polls, ['getPosition:1', 'getPosition:2']);
+
+          retired.complete(const Duration(seconds: 20));
+          clock.flushMicrotasks();
+          expect(controller.position.value, 0);
+          clock.elapse(_positionInterval * 3);
+          expect(polls, ['getPosition:1', 'getPosition:2']);
+
+          current.complete(const Duration(seconds: 3));
+          clock.flushMicrotasks();
+          expect(controller.position.value, 3000);
+          clock.elapse(_positionInterval);
+          expect(polls, ['getPosition:1', 'getPosition:2', 'getPosition:2']);
+        } finally {
+          controller.close();
+          clock.flushMicrotasks();
+        }
+      });
+    });
+
+    test('an in-flight poll cannot rewind a completed episode', () {
+      fakeAsync((clock) {
+        final pending = Completer<Duration>();
+        platform.onGetPosition = (_) => pending.future;
+        try {
+          _openPlaying(clock, controller, platform, 1);
+          clock.elapse(_positionInterval);
+          expect(platform.calls.where((c) => c == 'getPosition:1'), hasLength(1));
+
+          platform.eventsFor(1).add(VideoEvent(eventType: VideoEventType.completed));
+          clock.flushMicrotasks();
+          expect(controller.position.value, 60000);
+          pending.complete(const Duration(seconds: 59));
+          clock.flushMicrotasks();
+          clock.elapse(_positionInterval * 3);
+          expect(controller.position.value, 60000);
+          expect(platform.calls.where((c) => c == 'getPosition:1'), hasLength(1));
+        } finally {
+          controller.close();
+          clock.flushMicrotasks();
+        }
+      });
+    });
   });
 
   test('treats 1ms duration on HTTP/HTTPS sources as live and non-seekable', () async {

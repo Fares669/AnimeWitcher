@@ -104,8 +104,7 @@ class AniZipService {
     }
 
     return _updateEpisodes(sourceEpisodes, (source) {
-      final match = payload!.episodeFor(source.episode);
-      final image = match?.image?.trim();
+      final image = payload!.imageForEpisode(source.episode)?.trim();
       final nextPoster = image != null && image.isNotEmpty
           ? image
           : source.posterUrl;
@@ -175,22 +174,41 @@ class AniZipService {
       if (data == null) return null;
 
       final rawEpisodes = data['episodes'];
-      final byKey = <int, _AniZipEpisode>{};
-      final byEpisode = <int, _AniZipEpisode>{};
-      final byAbsolute = <int, _AniZipEpisode>{};
+      // A present artless row must still win its identity's lookup. Store a
+      // non-null empty string for absent artwork, not an absent map value.
+      final byKey = <int, String>{};
+      final byEpisode = <int, String>{};
+      final byAbsolute = <int, String>{};
 
       void addEpisode(Map<Object?, Object?> raw, {int? mapKey}) {
         final map = _episodeJson(raw);
-        final episode = _AniZipEpisode.fromJson(map);
+        // Keep all original conversions (including malformed-row errors) in
+        // their original order, even for a row whose aliases are shadowed.
+        final episodeNumber = (map['episodeNumber'] as num?)?.toInt() ?? 0;
+        final absolute = (map['absoluteEpisodeNumber'] as num?)?.toInt() ?? 0;
+        final image = map['image']?.toString() ?? '';
         final keyNum = mapKey ?? int.tryParse('${map['episode'] ?? ''}'.trim());
+
+        // Direct keys win, then episode numbers, then absolute numbers. An
+        // alias shadowed by a higher rank can never be returned, regardless
+        // of which source row arrived first.
         if (keyNum != null && keyNum > 0) {
-          byKey.putIfAbsent(keyNum, () => episode);
+          byKey.putIfAbsent(keyNum, () => image);
+          if (byEpisode.isNotEmpty) byEpisode.remove(keyNum);
+          if (byAbsolute.isNotEmpty) byAbsolute.remove(keyNum);
         }
-        if (episode.episodeNumber > 0) {
-          byEpisode.putIfAbsent(episode.episodeNumber, () => episode);
+        if (episodeNumber > 0 &&
+            episodeNumber != keyNum &&
+            !byKey.containsKey(episodeNumber)) {
+          byEpisode.putIfAbsent(episodeNumber, () => image);
+          if (byAbsolute.isNotEmpty) byAbsolute.remove(episodeNumber);
         }
-        if (episode.absoluteEpisodeNumber > 0) {
-          byAbsolute.putIfAbsent(episode.absoluteEpisodeNumber, () => episode);
+        if (absolute > 0 &&
+            absolute != keyNum &&
+            absolute != episodeNumber &&
+            !byKey.containsKey(absolute) &&
+            !byEpisode.containsKey(absolute)) {
+          byAbsolute.putIfAbsent(absolute, () => image);
         }
       }
 
@@ -356,9 +374,9 @@ AniZipMapping? _readSeasonEpisode(
 }
 
 class _AniZipPayload {
-  final Map<int, _AniZipEpisode> byKey;
-  final Map<int, _AniZipEpisode> byEpisode;
-  final Map<int, _AniZipEpisode> byAbsolute;
+  final Map<int, String> byKey;
+  final Map<int, String> byEpisode;
+  final Map<int, String> byAbsolute;
 
   const _AniZipPayload({
     required this.byKey,
@@ -368,7 +386,7 @@ class _AniZipPayload {
 
   bool get isEmpty => byKey.isEmpty && byEpisode.isEmpty && byAbsolute.isEmpty;
 
-  _AniZipEpisode? episodeFor(int number) {
+  String? imageForEpisode(int number) {
     if (number <= 0) return null;
     final direct = byKey[number];
     if (direct != null) return direct;
@@ -380,23 +398,4 @@ class _AniZipId {
   final String type;
   final String value;
   const _AniZipId(this.type, this.value);
-}
-
-class _AniZipEpisode {
-  final int episodeNumber;
-  final int absoluteEpisodeNumber;
-  final String? image;
-
-  const _AniZipEpisode({
-    required this.episodeNumber,
-    required this.absoluteEpisodeNumber,
-    this.image,
-  });
-
-  factory _AniZipEpisode.fromJson(Map<String, dynamic> json) => _AniZipEpisode(
-    episodeNumber: (json['episodeNumber'] as num?)?.toInt() ?? 0,
-    absoluteEpisodeNumber:
-        (json['absoluteEpisodeNumber'] as num?)?.toInt() ?? 0,
-    image: json['image']?.toString(),
-  );
 }

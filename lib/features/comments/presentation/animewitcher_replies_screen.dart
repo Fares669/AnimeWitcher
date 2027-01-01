@@ -18,6 +18,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
 import 'widgets/animewitcher_composer_field.dart';
+import 'widgets/animewitcher_discussion_report_action.dart';
 import 'widgets/comment_context_tag.dart';
 import 'widgets/comment_list_skeleton.dart';
 import 'widgets/comment_composer_layout.dart';
@@ -68,6 +69,7 @@ class _AnimeWitcherRepliesScreenState
   final Set<String> _revealedSpoilers = <String>{};
   bool _publishing = false;
   bool _parentRevealed = false;
+  // Mutation metadata only; the controller owns the visible draft and caret.
   String? _userTagId;
 
   @override
@@ -159,7 +161,7 @@ class _AnimeWitcherRepliesScreenState
       widget.onReplyPublished?.call();
       if (_replyController.text == draft && _userTagId == userTagId) {
         _replyController.clear();
-        setState(() => _userTagId = null);
+        _userTagId = null;
       }
       showCommentMessage(
         appText(context, english: 'Reply sent.', arabic: 'تم إرسال الرد.'),
@@ -181,7 +183,7 @@ class _AnimeWitcherRepliesScreenState
       currentUserTagId: _userTagId,
     );
     if (nextTagId == _userTagId) return;
-    setState(() => _userTagId = nextTagId);
+    _userTagId = nextTagId;
   }
 
   void _mentionReply(AnimeWitcherComment reply) {
@@ -221,7 +223,7 @@ class _AnimeWitcherRepliesScreenState
           text: outcome.text,
           selection: TextSelection.collapsed(offset: outcome.text.length),
         );
-        setState(() => _userTagId = outcome.userTagId);
+        _userTagId = outcome.userTagId;
         _replyFocusNode.requestFocus();
     }
   }
@@ -495,7 +497,12 @@ class _AnimeWitcherRepliesScreenState
     return buildAnimeWitcherThreadCard(
       colors: colors,
       children: [
-        buildAnimeWitcherCommentAuthorHeader(context, reply, theme: theme),
+        buildAnimeWitcherCommentAuthorHeader(
+          context,
+          reply,
+          theme: theme,
+          trailing: AnimeWitcherDiscussionReportAction(comment: reply),
+        ),
         const SizedBox(height: 10),
         if (hideBody)
           Align(

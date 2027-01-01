@@ -30,10 +30,11 @@ final class AniZipEnglishEpisodeTitles {
   static final _compareMarks = RegExp(r'[^a-z0-9]');
 
   /// Cheap presence check before building an index for a modern payload.
-  static bool containsEnglishField(Map<Object?, Object?> row) {
-    final titles = row['title'];
-    return titles is Map && titles['en'] is String;
-  }
+  static bool containsEnglishField(Map<Object?, Object?> row) =>
+      containsEnglishTitleMap(row['title']);
+
+  static bool containsEnglishTitleMap(Object? titles) =>
+      titles is Map && titles['en'] is String;
 
   static String? _read(Map<Object?, Object?> row) {
     final titles = row['title'];
@@ -43,8 +44,7 @@ final class AniZipEnglishEpisodeTitles {
         _nonLatinScript.hasMatch(value) ||
         _honorific.hasMatch(value) ||
         _placeholder.hasMatch(value) ||
-        isGenericEpisodeTitle(value) ||
-        isStandaloneEpisodeLabel(value)) {
+        isGenericOrStandaloneEpisodeLabel(value)) {
       return null;
     }
 

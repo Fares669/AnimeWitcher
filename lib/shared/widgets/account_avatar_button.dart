@@ -4,12 +4,38 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/account/account_providers.dart';
 import '../../core/utils/localized_text.dart';
 import '../../features/settings/presentation/account_screen.dart';
+import '../../features/settings/presentation/animewitcher_profile_screen.dart';
 
 /// Opens the AnimeWitcher account page over whatever is showing.
-void openAccountScreen(BuildContext context) {
-  Navigator.of(context, rootNavigator: true).push<void>(
-    MaterialPageRoute<void>(builder: (_) => const AnimeWitcherAccountScreen()),
+Future<void> openAccountScreen(
+  BuildContext context, {
+  bool showSettings = false,
+}) async {
+  await Navigator.of(context, rootNavigator: true).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => AnimeWitcherAccountEntry(showSettings: showSettings),
+    ),
   );
+}
+
+/// The same profile and sign-in entry works as a pushed page or a More pane.
+class AnimeWitcherAccountEntry extends ConsumerWidget {
+  const AnimeWitcherAccountEntry({super.key, this.showSettings = false});
+
+  final bool showSettings;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final signedIn = ref.watch(
+      animeWitcherAccountControllerProvider.select(
+        (state) => state.asData?.value.profile != null,
+      ),
+    );
+    if (!signedIn) return const AnimeWitcherAccountScreen();
+    return showSettings
+        ? const AnimeWitcherAccountSettingsScreen()
+        : const AnimeWitcherProfileScreen();
+  }
 }
 
 /// The account as a round picture, the way Harbor keeps it in the corner of

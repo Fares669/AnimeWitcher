@@ -1,0 +1,88 @@
+name: Cycle 50 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle50-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle50-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && 'cd00e2b6f302b30fbb1d933a17ef87e33db8f3b0' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 50 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/features/library/domain/custom_lists_storage_materialization_test.dart test/tools/cycle50_custom_list_route_probe.py test/core/extensions/providers/animewitcher_firestore_composite_work_test.dart test/core/extensions/providers/animewitcher_localized_title_map_work_test.dart test/features/details/presentation/widgets/details_episode_reveal_motion_work_test.dart test/tools/cycle50_episode_reveal_projection_probe.py test/features/library/presentation/downloads_active_index_work_test.dart test/tools/cycle50_active_queue_index_probe.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure actual custom-list route filtering
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle50_custom_list_route_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle50_custom_list_route_probe.py-$MODE.log"
+      - name: Measure active Downloads reconciliation
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle50_active_queue_index_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle50_active_queue_index_probe.py-$MODE.log"
+      - name: Measure actual episode reveal projection work
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--stock); fi
+          python3 test/tools/cycle50_episode_reveal_projection_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/cycle50_episode_reveal_projection_probe.py-$MODE.log"
+      - name: Measure localized episode title maps and raw wire parity
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          flags=()
+          if [[ "$MODE" == stock ]]; then flags+=(--dart-define=AW_EPISODE_LOCALIZED_TITLE_MAP_STOCK=true); fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${flags[@]}" test/core/extensions/providers/animewitcher_localized_title_map_work_test.dart test/core/extensions/providers/animewitcher_firestore_composite_work_test.dart --reporter expanded
+      - name: Verify adjacent candidate regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub test/features/library/domain/custom_lists_storage_materialization_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_episode_title_decode_test.dart test/core/extensions/providers/animewitcher_episode_map_copy_work_test.dart test/core/extensions/providers/animewitcher_anizip_direct_row_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub test/features/library/presentation/downloads_selection_projection_test.dart test/features/library/presentation/downloads_queue_selection_focus_test.dart test/features/library/presentation/downloads_short_queue_test.dart test/features/library/presentation/downloads_tab_test.dart --reporter expanded || rc=1
+          flutter test --no-pub test/features/details/presentation/widgets/details_episode_input_scope_test.dart test/features/details/presentation/widgets/episode_browse_test.dart test/features/details/presentation/widgets/episode_row_layout_performance_test.dart --reporter expanded || rc=1
+          exit "$rc"

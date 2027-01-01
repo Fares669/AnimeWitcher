@@ -233,7 +233,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final position = _resultsScrollController.position;
     _updateResultsUnderHeader(position);
     if (position.extentAfter < 600) {
-      ref.read(searchPagedResultsProvider.notifier).loadMore();
+      final pager = ref.read(searchPagedResultsProvider.notifier);
+      if (pager.canAutomaticallyLoadMore) pager.loadMore();
     }
   }
 
@@ -1596,9 +1597,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       return SizedBox(
         height: 120,
         child: Center(
-          child: AppLoadingIndicator(
-            color: Theme.of(context).colorScheme.primary,
-            constraints: BoxConstraints.tight(const Size(28, 28)),
+          // The indeterminate ring changes every frame, but the modal's
+          // surface, shadow and dimmed catalogue do not.
+          child: RepaintBoundary(
+            child: AppLoadingIndicator(
+              color: Theme.of(context).colorScheme.primary,
+              constraints: BoxConstraints.tight(const Size(28, 28)),
+            ),
           ),
         ),
       );

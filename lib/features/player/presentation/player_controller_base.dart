@@ -365,6 +365,7 @@ typedef _ContinueCheckpoint = ({
   String? streamUrl,
   String? episodeUrl,
   int accountRevision,
+  ({int session, int opening})? liveOwner,
 });
 
 class _PendingContinueCheckpoint {
@@ -644,6 +645,13 @@ class PlayerController extends Notifier<PlayerState> {
   int _bufferRecoveryStage = 0;
 
   Timer? _stallTimer;
+  ({
+    int source,
+    int opening,
+    bool buffering,
+    bool videoView,
+    bool confirmed,
+  })? _lastBufferingReport;
   // Hide-debounce for the buffering overlay. Without this, a 250-350 ms
   // network blip would show the overlay (300 ms past the show-debounce)
   // then immediately hide it the moment buffering ends — visible flicker
@@ -730,8 +738,11 @@ class PlayerController extends Notifier<PlayerState> {
   int _previousStreamIndex = -1;
   int? _manualOpenSession;
   _AutomaticEpisodeStartup? _automaticEpisodeStartup;
-  ({int session, String link, Future<List<StreamResult>> request})?
-  _sourceExtraction;
+  ({
+    int session,
+    AnimeWitcherProvider provider,
+    Map<String, Future<List<StreamResult>>> pending,
+  })? _sourceExtractions;
 
   // A quality change must not turn a deliberate pause (including one
   // received during asynchronous extraction or seeking) into autoplay.
@@ -860,6 +871,7 @@ class PlayerController extends Notifier<PlayerState> {
     _cancelAutoSubtitleSelection();
     _openingVideoView = null;
     _cancelBufferOverlayTimers();
+    _retireLiveCheckpoint();
     final nextSessionId = ++_sourceSessionSerial;
     // A replacement may open while the old renderer is still waiting for
     // duration or seek acknowledgement. It reads its own bookmark; it must
@@ -868,7 +880,7 @@ class PlayerController extends Notifier<PlayerState> {
     _isApplyingPendingResumeSeek = false;
     _pendingResumeSeekFuture = null;
     _automaticPreparationSession = null;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(automaticEpisode);
     automaticEpisode?.session = nextSessionId;
     _retireHealthProbeBatches();
@@ -987,6 +999,7 @@ class PlayerController extends Notifier<PlayerState> {
       _completedEpisodeLookup.clear();
       _externalSubtitleInventory.clear();
       _isDisposed = true;
+      _sourceExtractions = null;
       releaseOptionalUpscaling();
       _clearVideoViewListeners();
       _skipDuration.cancel();
@@ -1095,7 +1108,7 @@ class PlayerController extends Notifier<PlayerState> {
     // The provider survives routes. Never reuse a previous route's source ID.
     final initialSourceSessionId = ++_sourceSessionSerial;
     _automaticPreparationSession = null;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();
@@ -1824,8 +1837,8 @@ class PlayerController extends Notifier<PlayerState> {
 
       if (!isSkipCurrent()) return;
 
-      // 2b. IntroDB, reached through the ids ani.zip keeps against the
-      // MyAnimeList one. It is a separate database from AniSkip — where
+      // 2b. IntroDB, reached through exact local AniMap IDs or the ani.zip
+      // fallback for the MyAnimeList work. It is separate from AniSkip — where
       // AniSkip waits for a viewer to submit an episode, this one carries
       // the licensed catalogue — and anime never reached it before, because
       // no anime source hands out a TMDB or IMDb id.
@@ -1833,7 +1846,11 @@ class PlayerController extends Notifier<PlayerState> {
         try {
           final ids = await ref
               .read(animeIdMappingsProvider)
-              .byMalId(resolvedMalId);
+              .byMalId(
+                resolvedMalId,
+                aniListId: aniListId,
+                isMovie: isMovie,
+              );
           if (!isSkipCurrent()) return;
           if (ids != null && (ids.imdbId != null || ids.tmdbId != null)) {
             final durationSec = await lookupDuration();
@@ -1850,13 +1867,13 @@ class PlayerController extends Notifier<PlayerState> {
             if (!isSkipCurrent()) return;
             if (kDebugMode) {
               _debugPrint(
-                'IntroDB via ani.zip ($ids) returned '
+                'IntroDB via catalog mapping ($ids) returned '
                 '${introDbSegments.length} segments',
               );
             }
           }
         } catch (e) {
-          if (kDebugMode) _debugPrint('IntroDB via ani.zip error: $e');
+          if (kDebugMode) _debugPrint('IntroDB via catalog mapping error: $e');
         }
       }
     } else {
@@ -2290,7 +2307,8 @@ class PlayerController extends Notifier<PlayerState> {
     });
   }
 
-  void _cancelBufferOverlayTimers() {
+  void _cancelBufferOverlayTimers({bool clearReport = true}) {
+    if (clearReport) _lastBufferingReport = null;
     _stallTimer?.cancel();
     _stallTimer = null;
     _bufferingHideTimer?.cancel();
@@ -2298,10 +2316,37 @@ class PlayerController extends Notifier<PlayerState> {
   }
 
   void _rendererBuffering(bool buffering) {
+    // A resume/background transition can reset the watchdog independently
+    // of decoder events. Keep its recovery bookkeeping authoritative even
+    // when the overlay already handled this particular buffering signal.
     _onBufferingChanged(buffering);
+    final confirmed = _hasConfirmedPlaybackFrame;
+    final report = (
+      source: state.sourceSessionId,
+      opening: _rendererOpen,
+      buffering: buffering,
+      videoView: _videoViewOwnsEvents,
+      confirmed: buffering && confirmed,
+    );
+    final repeated = _lastBufferingReport == report;
+    if (repeated) {
+      if (buffering) {
+        final showing = confirmed
+            ? PlaybackUiPhaseKind.bufferingRuntime
+            : PlaybackUiPhaseKind.bufferingInitial;
+        if (_stallTimer != null || state.uiPhase.kind == showing) return;
+      } else if (_bufferingHideTimer != null ||
+          !confirmed ||
+          state.uiPhase.kind != PlaybackUiPhaseKind.bufferingRuntime) {
+        return;
+      }
+    }
     _cancelBufferOverlayTimers();
+    _lastBufferingReport = report;
     if (buffering) {
-      _handleBufferStall();
+      // A repeated true flag is still one depletion, not another stall.
+      // Counting it twice would double VOD demuxer buffering unnecessarily.
+      if (!repeated) _handleBufferStall();
       // Ignore short stalls and debounce the end to avoid overlay flicker.
       _stallTimer = Timer(const Duration(milliseconds: 400), () {
         _stallTimer = null;
@@ -2326,7 +2371,9 @@ class PlayerController extends Notifier<PlayerState> {
     saveProgress();
     // A deliberate pause is not a playback stall. The subsequent seek/play
     // can arm a new timer. Only a position/frame signal confirms startup.
-    _cancelBufferOverlayTimers();
+    // Keep the last report so resuming while the same buffer remains empty
+    // does not mistake the existing depletion for a second one.
+    _cancelBufferOverlayTimers(clearReport: false);
     if (state.uiPhase.kind == PlaybackUiPhaseKind.bufferingRuntime) {
       _setIdlePhase();
     }
@@ -3434,17 +3481,37 @@ class PlayerController extends Notifier<PlayerState> {
     String link,
     int session,
   ) async {
-    final pending = _sourceExtraction;
-    if (pending != null && pending.session == session && pending.link == link) {
-      return pending.request;
+    if (!_isCurrentSourceSession(session)) return const [];
+    final owner = _sourceExtractions;
+    final pending = owner != null &&
+            owner.session == session &&
+            identical(owner.provider, provider)
+        ? owner.pending
+        : <String, Future<List<StreamResult>>>{};
+    final existing = pending[link];
+    if (existing != null) return existing;
+
+    // Keep only exact pending work for this provider/source session.
+    // Each caller still owns its choice generation and decides what opens.
+    if (!identical(owner?.pending, pending)) {
+      _sourceExtractions = (session: session, provider: provider, pending: pending);
     }
-    final request = provider.loadStreams(link);
-    final extraction = (session: session, link: link, request: request);
-    _sourceExtraction = extraction;
+    // Register before the provider can synchronously publish another choice.
+    final completion = Completer<List<StreamResult>>();
+    final request = completion.future;
+    pending[link] = request;
     try {
+      try {
+        completion.complete(provider.loadStreams(link));
+      } catch (error, stack) {
+        completion.completeError(error, stack);
+      }
       return await request;
     } finally {
-      if (_sourceExtraction == extraction) _sourceExtraction = null;
+      if (identical(pending[link], request)) pending.remove(link);
+      if (pending.isEmpty && identical(_sourceExtractions?.pending, pending)) {
+        _sourceExtractions = null;
+      }
     }
   }
 
@@ -3648,6 +3715,7 @@ class PlayerController extends Notifier<PlayerState> {
 
     _awaitingEpisodeMedia = false;
     final opening = ++_rendererOpen;
+    _retireLiveCheckpoint();
     _userSeek = null;
     _cancelBufferOverlayTimers();
     if (state.useExoPlayer != useVideoView) _resetBufferWatchdog();
@@ -5222,15 +5290,9 @@ class PlayerController extends Notifier<PlayerState> {
 
       // Livestreams: save to history without progress (position=0, duration=0)
       if (isLivestream) {
-        ref
-            .read(continueWatchingProvider.notifier)
-            .saveProgress(
-              _item,
-              0,
-              0,
-              lastStreamUrl: null, // Don't save temporary links for livestreams
-              lastEpisodeUrl: null,
-            );
+        // Reuse the ordinary pending-write gate for overlapping pause/Back.
+        // Do not save temporary live URLs or any episode metadata.
+        _writeContinueCheckpoint(position: 0, duration: 0);
         return;
       }
 
@@ -5315,12 +5377,16 @@ class PlayerController extends Notifier<PlayerState> {
     Episode? episode,
   }) {
     final item = _item;
+    final live = item.contentType == MultimediaContentType.livestream;
     final values = (
       position: position,
       duration: duration,
       streamUrl: streamUrl,
       episodeUrl: episodeUrl,
       accountRevision: ref.read(accountDataRevisionProvider),
+      liveOwner: live
+          ? (session: state.sourceSessionId, opening: _rendererOpen)
+          : null,
     );
     final pending = _pendingContinueCheckpoint;
     // Pause, progress thresholds and Back can meet while Hive is still
@@ -5336,7 +5402,7 @@ class PlayerController extends Notifier<PlayerState> {
 
     final notifier = ref.read(continueWatchingProvider.notifier);
     final checkpoint = _PendingContinueCheckpoint(item, episode, values);
-    final artwork = _episodeArtwork(episode);
+    final artwork = live ? null : _episodeArtwork(episode);
     final title = episode == null
         ? null
         : episodeTitleForStorage(
@@ -5385,6 +5451,15 @@ class PlayerController extends Notifier<PlayerState> {
     }());
   }
 
+  void _retireLiveCheckpoint() {
+    // Live checkpoints deliberately omit temporary stream URLs. A source
+    // replacement (even a same-session quality change) must not share an
+    // older open's pending write or retry its failed history intent.
+    if (_pendingContinueCheckpoint?.values.liveOwner != null) {
+      _pendingContinueCheckpoint = null;
+    }
+  }
+
   void disposeController({
     Player? player,
     Future<void>? retainPresentationUntil,
@@ -5403,7 +5478,7 @@ class PlayerController extends Notifier<PlayerState> {
     _disableAnime4kMetal(after: retainPresentationUntil);
     _userSeek = null;
     final closingSession = ++_sourceSessionSerial;
-    _sourceExtraction = null;
+    _sourceExtractions = null;
     _replaceAutomaticEpisodeStartup(null);
     _retireHealthProbeBatches();
     _cancelHlsMasterRequests();

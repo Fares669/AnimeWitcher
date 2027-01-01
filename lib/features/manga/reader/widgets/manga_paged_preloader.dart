@@ -13,6 +13,8 @@ class MangaPagedPreloader {
   List<MangaPage> _pages = const [];
   final _ready = <int>{};
   List<int> _wanted = const [];
+  int _readyStart = 0;
+  int _readyEnd = 0;
   int _wantedVersion = 0;
   bool _running = false;
   bool _disposed = false;
@@ -46,14 +48,20 @@ class MangaPagedPreloader {
     }
     _wanted = wanted;
     _wantedVersion++;
-    _ready.removeWhere((index) {
-      final forward = index - lastVisible;
-      final backward = firstVisible - index;
-      return !(forward > 0 && forward <= window && index < pages.length) &&
-          !(backward > 0 && backward <= window && index >= 0);
-    });
+    // Do not prefetch the visible spread, but keep completed work while a
+    // warmed page passes through it. Otherwise that page is treated as cold
+    // again as soon as it moves behind the next spread.
+    _readyStart = window == 0
+        ? 0
+        : (firstVisible - window).clamp(0, pages.length).toInt();
+    _readyEnd = window == 0
+        ? 0
+        : (lastVisible + window + 1).clamp(0, pages.length).toInt();
+    _ready.removeWhere((index) => !_retains(index));
     if (!_running && _wanted.isNotEmpty) _drain();
   }
+
+  bool _retains(int index) => index >= _readyStart && index < _readyEnd;
 
   Future<void> _drain() async {
     _running = true;
@@ -83,9 +91,7 @@ class MangaPagedPreloader {
             // loading (or retrying) through the visible reader.
           }
         }
-        if (!_disposed &&
-            identical(_pages, pages) &&
-            (version == _wantedVersion || _wanted.contains(pageIndex))) {
+        if (!_disposed && identical(_pages, pages) && _retains(pageIndex)) {
           _ready.add(pageIndex);
         }
       }

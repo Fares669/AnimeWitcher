@@ -1,0 +1,87 @@
+name: Cycle 45 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle45-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle45-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '42ac0ad167a8ca4abf7a4124b5ed3ef6ad8f8ada' || github.sha }}
+          persist-credentials: false
+      - name: Copy identical paired fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/account/animewitcher_watched_snapshot_reuse_test.dart test/core/extensions/providers/animewitcher_anizip_direct_row_work_test.dart test/features/details/presentation/widgets/download_progress_dialog_render_work_test.dart test/tools/cycle45_instrument.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure actual discarded unwatch copies in reopened Hive journal
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          paths=(lib/core/account/animewitcher_account_service.dart test/core/account/animewitcher_watched_snapshot_reuse_test.dart)
+          backup="$RUNNER_TEMP/c45-probe-backup"
+          for path in "${paths[@]}"; do
+            mkdir -p "$backup/$(dirname "$path")"
+            cp "$path" "$backup/$path"
+          done
+          restore() { for path in "${paths[@]}"; do cp "$backup/$path" "$path"; done; }
+          trap restore EXIT
+          python3 test/tools/cycle45_instrument.py "$MODE"
+          account=()
+          if [[ "$MODE" == stock ]]; then
+            account+=(--dart-define=UNWATCH_DISCARDED_COPY_STOCK=true)
+          fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${account[@]}" test/core/account/animewitcher_watched_snapshot_reuse_test.dart --plain-name 'reopened unwatch journal confirms every removal without a provisional cache publish' --reporter expanded
+      - name: Measure actual AniZip normalization and dialog builds
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          network=()
+          ui=()
+          if [[ "$MODE" == stock ]]; then
+            network+=(--dart-define=AW_ANIZIP_DIRECT_ROW_STOCK=true)
+            ui+=(--dart-define=DOWNLOAD_PROGRESS_DIALOG_WORK_STOCK=true)
+          fi
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${network[@]}" test/core/extensions/providers/animewitcher_anizip_direct_row_work_test.dart --reporter expanded || rc=1
+          flutter test --no-pub "${ui[@]}" test/features/details/presentation/widgets/download_progress_dialog_render_work_test.dart --reporter expanded || rc=1
+          exit "$rc"
+      - name: Verify adjacent account, episode metadata and download dialog regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/animewitcher_watched_snapshot_reuse_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_anizip_direct_row_work_test.dart test/core/extensions/providers/animewitcher_anizip_episode_artwork_test.dart test/core/extensions/providers/animewitcher_episode_route_prefix_work_test.dart test/core/extensions/providers/animewitcher_episode_catalog_projection_test.dart --reporter expanded || rc=1
+          flutter test --no-pub test/features/details/presentation/widgets/download_progress_dialog_render_work_test.dart test/features/details/presentation/widgets/download_progress_dialog_selection_test.dart test/features/details/presentation/widgets/download_progress_dialog_queued_test.dart test/features/details/presentation/widgets/download_progress_dialog_navigation_test.dart test/core/services/download_v2/download_ui_dialog_review_test.dart test/features/manga/presentation/manga_chapter_list_swipe_test.dart --reporter expanded || rc=1
+          exit "$rc"

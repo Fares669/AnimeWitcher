@@ -98,6 +98,8 @@ final class _FakeForegroundTaskAdapter implements ForegroundTaskAdapter {
   AndroidNotificationOptions? androidOptions;
   ForegroundTaskOptions? taskOptions;
   bool running = false;
+  bool failNextUpdate = false;
+  int runningChecks = 0;
   int startCount = 0;
   int updateCount = 0;
   int stopCount = 0;
@@ -116,7 +118,10 @@ final class _FakeForegroundTaskAdapter implements ForegroundTaskAdapter {
   }
 
   @override
-  Future<bool> isRunningService() async => running;
+  Future<bool> isRunningService() async {
+    runningChecks++;
+    return running;
+  }
 
   @override
   Future<ServiceRequestResult> startService({
@@ -139,6 +144,10 @@ final class _FakeForegroundTaskAdapter implements ForegroundTaskAdapter {
     required String notificationText,
   }) async {
     updateCount++;
+    if (failNextUpdate) {
+      failNextUpdate = false;
+      return ServiceRequestFailure(error: StateError('notification update failed'));
+    }
     lastTitle = notificationTitle;
     lastText = notificationText;
     return const ServiceRequestSuccess();
@@ -702,6 +711,91 @@ void main() {
       );
       await tizenService.update(activeCount: 3);
       expect(tizenAdapter.startCount, 0);
+    });
+
+    test('foreground service skips identical displayed notification text', () async {
+      var now = DateTime.utc(2026, 12, 29);
+      final adapter = _FakeForegroundTaskAdapter();
+      final service = GopeedAndroidForegroundService(
+        adapter: adapter,
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false,
+          operatingSystem: 'android',
+        ),
+        readAndroidSdkInt: () async => 34,
+        now: () => now,
+      );
+
+      // Hidden speed: identical text, well beyond the old time throttle.
+      await service.update(activeCount: 2);
+      for (var i = 0; i < 10; i++) {
+        now = now.add(const Duration(seconds: 1));
+        await service.update(activeCount: 2);
+      }
+      expect(adapter.updateCount, 0);
+      expect(adapter.runningChecks, 11);
+      expect(adapter.lastText, 'Downloading 2 downloads');
+
+      // Displayed speed changes once, then rounded speed remains identical.
+      await service.update(activeCount: 2, bytesPerSec: 2048);
+      expect(adapter.updateCount, 1);
+      expect(adapter.lastText, 'Downloading 2 downloads • 2 KB/s');
+      now = now.add(const Duration(seconds: 1));
+      await service.update(activeCount: 2, bytesPerSec: 2050);
+      expect(adapter.updateCount, 1);
+
+      // A new speed updates once the old throttle expires. A count change
+      // immediately after that still bypasses the throttle.
+      await service.update(activeCount: 2, bytesPerSec: 4096);
+      expect(adapter.updateCount, 2);
+      await service.update(activeCount: 1, bytesPerSec: 4096);
+      expect(adapter.updateCount, 3);
+      expect(adapter.lastText, 'Downloading 1 download • 4 KB/s');
+
+      // Even identical text must not obscure loss of the native service.
+      adapter.running = false;
+      await service.update(activeCount: 1, bytesPerSec: 4096);
+      expect(adapter.startCount, 2);
+      expect(adapter.running, isTrue);
+
+      await service.stop();
+      expect(adapter.stopCount, 1);
+      expect(adapter.running, isFalse);
+      await service.update(activeCount: 1, bytesPerSec: 4096);
+      expect(adapter.startCount, 3);
+      expect(adapter.running, isTrue);
+    });
+
+    test('unsuccessful foreground notification updates remain retryable', () async {
+      var now = DateTime.utc(2026, 12, 29);
+      final adapter = _FakeForegroundTaskAdapter();
+      final service = GopeedAndroidForegroundService(
+        adapter: adapter,
+        capabilities: const PlatformCapabilities.forEnvironment(
+          isWeb: false,
+          operatingSystem: 'android',
+        ),
+        readAndroidSdkInt: () async => 34,
+        now: () => now,
+      );
+
+      await service.update(activeCount: 1);
+      now = now.add(const Duration(seconds: 1));
+      adapter.failNextUpdate = true;
+      await service.update(activeCount: 1, bytesPerSec: 2048);
+      expect(adapter.updateCount, 1);
+      expect(adapter.lastText, 'Downloading 1 download');
+
+      // The failed text was not published; retry it on the next eligible
+      // sample (rather than assuming it is already on screen).
+      now = now.add(const Duration(seconds: 1));
+      await service.update(activeCount: 1, bytesPerSec: 2048);
+      expect(adapter.updateCount, 2);
+      expect(adapter.lastText, 'Downloading 1 download • 2 KB/s');
+
+      now = now.add(const Duration(seconds: 1));
+      await service.update(activeCount: 1, bytesPerSec: 2050);
+      expect(adapter.updateCount, 2);
     });
 
     test('resolveLibgopeedLibraryPath honors override and platform fallbacks', () {

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -25,15 +23,85 @@ typedef LibrarySelectionRemove<Owner extends Object> =
 /// View state for one rendered shelf. A null flag preserves a card's normal
 /// navigation and appearance.
 class LibrarySelectionControls {
-  const LibrarySelectionControls._(this._selected, this.toggle);
+  const LibrarySelectionControls._(this._selected, this._changes, this.toggle);
 
   final Set<Object> _selected;
-  final ValueChanged<MultimediaItem> toggle;
+  final ValueNotifier<int> _changes;
+  final bool Function(MultimediaItem) toggle;
 
   bool get selecting => _selected.isNotEmpty;
 
   bool? stateFor(MultimediaItem item) =>
       selecting ? _selected.contains(multimediaCardFlightIdentity(item)) : null;
+
+  Widget project(
+    MultimediaItem item, {
+    required String key,
+    required Widget Function(bool? selection) builder,
+  }) => _LibrarySelectionProjection(
+    key: _LibrarySelectionSlotKey(key),
+    controls: this,
+    item: item,
+    builder: builder,
+  );
+}
+
+// Distinct from the card's original ValueKey, but still carries the same
+// URL for the shelf's findChildIndexCallback when titles reorder.
+class _LibrarySelectionSlotKey extends ValueKey<String> {
+  const _LibrarySelectionSlotKey(super.value);
+}
+
+class _LibrarySelectionProjection extends StatefulWidget {
+  const _LibrarySelectionProjection({
+    required super.key,
+    required this.controls,
+    required this.item,
+    required this.builder,
+  });
+
+  final LibrarySelectionControls controls;
+  final MultimediaItem item;
+  final Widget Function(bool? selection) builder;
+
+  @override
+  State<_LibrarySelectionProjection> createState() =>
+      _LibrarySelectionProjectionState();
+}
+
+class _LibrarySelectionProjectionState extends State<_LibrarySelectionProjection> {
+  bool? _selection;
+
+  @override
+  void initState() {
+    super.initState();
+    _selection = widget.controls.stateFor(widget.item);
+    widget.controls._changes.addListener(_syncSelection);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LibrarySelectionProjection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controls._changes != widget.controls._changes) {
+      oldWidget.controls._changes.removeListener(_syncSelection);
+      widget.controls._changes.addListener(_syncSelection);
+    }
+    _selection = widget.controls.stateFor(widget.item);
+  }
+
+  void _syncSelection() {
+    final next = widget.controls.stateFor(widget.item);
+    if (_selection != next) setState(() => _selection = next);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_selection);
+
+  @override
+  void dispose() {
+    widget.controls._changes.removeListener(_syncSelection);
+    super.dispose();
+  }
 }
 
 /// Keeps multi-selection (and confirmation) local to one list or history
@@ -71,6 +139,7 @@ class _LibrarySelectionPaneState<Owner extends Object>
   final _dock = OverlayPortalController();
   final _focus = FocusNode(debugLabel: 'Library selection');
   final _ids = <Object>{};
+  final _selectionChanges = ValueNotifier<int>(0);
   Owner? _owner;
   Iterable<MultimediaItem>? _indexedSource;
   Map<Object, MultimediaItem>? _indexedRows;
@@ -130,30 +199,37 @@ class _LibrarySelectionPaneState<Owner extends Object>
 
   @override
   void dispose() {
+    _selectionChanges.dispose();
     _focus.dispose();
     super.dispose();
   }
 
-  void _toggle(MultimediaItem item) {
-    if (_busy || !_inForeground) return;
+  bool _toggle(MultimediaItem item) {
+    if (_busy || !_inForeground) return false;
     final bulk = ref.read(libraryBulkRemovalProvider);
     final owner = _owner ?? widget.captureOwner(bulk);
     final key = multimediaCardFlightIdentity(item);
     if (!widget.isCurrentOwner(bulk, owner) || !_rows().containsKey(key)) {
-      return;
+      return false;
     }
-    if (_ids.isEmpty) unawaited(HapticFeedback.mediumImpact());
-    setState(() {
-      _owner = owner;
-      if (!_ids.add(key)) _ids.remove(key);
-      if (_ids.isEmpty) _forgetSelection();
-    });
+    final wasSelecting = _ids.isNotEmpty;
+    _owner = owner;
+    if (!_ids.add(key)) _ids.remove(key);
+    if (_ids.isEmpty) _forgetSelection();
+    if (wasSelecting != _ids.isNotEmpty) {
+      // Enter/leave changes the scroll padding, PopScope and every card.
+      setState(() {});
+    } else {
+      // In an active selection only changed cards and the dock are dirty.
+      _selectionChanges.value++;
+    }
     if (_ids.isEmpty) {
       _dock.hide();
     } else {
       if (!_dock.isShowing) _dock.show();
       if (!_focus.hasFocus) _focus.requestFocus();
     }
+    return true;
   }
 
   void _selectAll() {
@@ -164,7 +240,9 @@ class _LibrarySelectionPaneState<Owner extends Object>
       return;
     }
     // Never implicitly load or select unseen pages.
-    setState(() => _ids.addAll(_rows().keys));
+    final previous = _ids.length;
+    _ids.addAll(_rows().keys);
+    if (_ids.length != previous) _selectionChanges.value++;
   }
 
   void _feedback(
@@ -321,13 +399,13 @@ class _LibrarySelectionPaneState<Owner extends Object>
     final count = _ids.length;
     final reserveDock = widget.isActive && count > 0;
     final showDock = reserveDock && _inForeground;
-    final allSelected = count > 0 && count == _rows().length;
-    final controls = LibrarySelectionControls._(_ids, (row) {
+    final controls = LibrarySelectionControls._(_ids, _selectionChanges, (row) {
       if (revision ==
               ref.read(accountDataRevisionProvider.notifier).catalogRevision &&
           provider == ref.read(activeProviderProvider)?.packageName) {
-        _toggle(row);
+        return _toggle(row);
       }
+      return false;
     });
     return Focus(
       focusNode: _focus,
@@ -359,26 +437,33 @@ class _LibrarySelectionPaneState<Owner extends Object>
                   bottom: 8,
                   child: MediaQuery.fromView(
                     view: View.of(context),
-                    child: BatchSelectionDock(
-                      key: const ValueKey('library-selection-bar'),
-                      keyPrefix: 'library',
-                      count: count,
-                      allSelected: allSelected,
-                      compact: useCompactBatchSelectionDock(context),
-                      onClear: _busy ? null : _cancel,
-                      onDelete: _busy ? null : _confirmRemoval,
-                      onSelectAll: _busy
-                          ? null
-                          : allSelected
-                          ? _cancel
-                          : _selectAll,
-                      selectAllTooltip: widget.hasUnloadedItems && !allSelected
-                          ? appText(
-                              context,
-                              english: 'Select all shown titles',
-                              arabic: 'تحديد كل العناوين المعروضة',
-                            )
-                          : null,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _selectionChanges,
+                      builder: (_, __, ___) {
+                        final count = _ids.length;
+                        final allSelected = count > 0 && count == _rows().length;
+                        return BatchSelectionDock(
+                          key: const ValueKey('library-selection-bar'),
+                          keyPrefix: 'library',
+                          count: count,
+                          allSelected: allSelected,
+                          compact: useCompactBatchSelectionDock(context),
+                          onClear: _busy ? null : _cancel,
+                          onDelete: _busy ? null : _confirmRemoval,
+                          onSelectAll: _busy
+                              ? null
+                              : allSelected
+                              ? _cancel
+                              : _selectAll,
+                          selectAllTooltip: widget.hasUnloadedItems && !allSelected
+                              ? appText(
+                                  context,
+                                  english: 'Select all shown titles',
+                                  arabic: 'تحديد كل العناوين المعروضة',
+                                )
+                              : null,
+                        );
+                      },
                     ),
                   ),
                 ),

@@ -216,17 +216,14 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
           Icon(Icons.search_rounded, size: 17, color: colors.onSurfaceVariant),
           const SizedBox(width: 8),
           Expanded(
-            child: ValueListenableBuilder<String>(
-              valueListenable: _query,
-              builder: (context, query, _) => TextField(
+            child: _EpisodeQueryDirection(
+              query: _query,
+              builder: (context, direction) => TextField(
                 key: widget.fieldKey,
                 scrollController: _fieldScrollController ??= ScrollController(
                   keepScrollOffset: false,
                 ),
-                textDirection: catalogTextDirection(
-                  query,
-                  fallback: Directionality.of(context),
-                ),
+                textDirection: direction,
                 controller: _controller,
                 focusNode: _focusNode,
                 autofocus: true,
@@ -279,4 +276,66 @@ class _EpisodeSearchButtonState extends State<EpisodeSearchButton> {
       ),
     );
   }
+}
+
+/// The controller owns the actual editing value (text, selection and IME).
+/// This field's surrounding configuration only depends on the query's
+/// writing direction. Keep the query notifier available to the list filter
+/// without rebuilding the TextField config for every same-script keystroke.
+class _EpisodeQueryDirection extends StatefulWidget {
+  const _EpisodeQueryDirection({required this.query, required this.builder});
+
+  final ValueNotifier<String> query;
+  final Widget Function(BuildContext, TextDirection) builder;
+
+  @override
+  State<_EpisodeQueryDirection> createState() => _EpisodeQueryDirectionState();
+}
+
+class _EpisodeQueryDirectionState extends State<_EpisodeQueryDirection> {
+  TextDirection? _fallback;
+  late TextDirection _direction;
+
+  TextDirection _project(TextDirection fallback) =>
+      catalogTextDirection(widget.query.value, fallback: fallback);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.query.addListener(_changed);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final fallback = Directionality.of(context);
+    _fallback = fallback;
+    _direction = _project(fallback);
+  }
+
+  @override
+  void didUpdateWidget(covariant _EpisodeQueryDirection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) {
+      oldWidget.query.removeListener(_changed);
+      widget.query.addListener(_changed);
+    }
+    _direction = _project(_fallback!);
+  }
+
+  void _changed() {
+    final fallback = _fallback;
+    if (fallback == null) return;
+    final next = _project(fallback);
+    if (next != _direction) setState(() => _direction = next);
+  }
+
+  @override
+  void dispose() {
+    widget.query.removeListener(_changed);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _direction);
 }

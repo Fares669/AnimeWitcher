@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 
 import '../network/poster_cache.dart';
 
+import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -23,6 +24,7 @@ import 'library_category.dart';
 import 'scoped_cache_files.dart';
 
 import '../domain/entity/multimedia_item.dart';
+import '../services/animap_service.dart';
 import '../services/download_concurrency.dart';
 import '../services/download_parallel.dart';
 import '../services/download_v2/download_v2_identity.dart';
@@ -69,9 +71,16 @@ typedef RecentHistoryUpdate = ({
 
 class StorageService {
   StorageService({DownloadPersistenceWorker? downloadPersistenceWorker})
-    : _providedDownloadWorker = downloadPersistenceWorker;
+    : _providedDownloadWorker = downloadPersistenceWorker,
+      _beforeOpenBoxForTest = null;
+
+  @visibleForTesting
+  StorageService.test({required Future<void> Function(String) beforeOpenBox})
+    : _providedDownloadWorker = null,
+      _beforeOpenBoxForTest = beforeOpenBox;
 
   final DownloadPersistenceWorker? _providedDownloadWorker;
+  final Future<void> Function(String)? _beforeOpenBoxForTest;
   Future<DownloadPersistenceWorker>? _downloadPersistenceWorker;
 
   Future<DownloadPersistenceWorker> _prepareDownloadMetadataWorker() async {
@@ -101,12 +110,13 @@ class StorageService {
   Box<dynamic>? _openedLibraryBox;
   Box<dynamic> get _libraryBox => _openedLibraryBox!;
   late Box<dynamic> _settingsBox;
-  late Box<dynamic> _extensionsBox;
   late Box<dynamic> _historyBox;
   late Box<dynamic> _continueWatchingBox;
 
   static const String kLibraryBox = 'library_box';
   static const String kSettingsBox = 'settings_box';
+  // Older plugin-based installs may still have this file. The built-in
+  // catalogue registry no longer reads it; keep it only for factory reset.
   static const String kExtensionsBox = 'extension_data_box';
   static const String kDownloadMetadataBox = 'download_metadata_box';
   static const String kContinueWatchingBox = 'continue_watching_box';
@@ -115,16 +125,28 @@ class StorageService {
     final supportDir = await initializeApplicationSupport();
     Hive.init(supportDir.path);
 
-    _openedLibraryBox = await _safeOpenBox(kLibraryBox);
-    _settingsBox = await _safeOpenBox(kSettingsBox);
+    // Hive locks individual box names, so overlap independent disk opens in
+    // one pair. Keep the two potentially large history stores in separate waves
+    // to avoid loading both sets of frames at once on low-memory devices.
+    // Future.wait drains both operations even if one fails, and migrations
+    // still run only once their input boxes have opened (and recovered).
+    final initialBoxes = await Future.wait<Box<dynamic>>([
+      _safeOpenBox(kLibraryBox),
+      _safeOpenBox(kSettingsBox),
+    ]);
+    _openedLibraryBox = initialBoxes[0];
+    _settingsBox = initialBoxes[1];
     await _migrateDownloadParallelPartsPreference();
-    _extensionsBox = await _safeOpenBox(kExtensionsBox);
+    // Do not open/recover an obsolete extension box at every launch. Old
+    // data can stay untouched on disk without taking startup I/O or memory.
     await initHistory();
     _continueWatchingBox = await _safeOpenBox(kContinueWatchingBox);
     await _migrateContinueWatchingStorage();
   }
 
   Future<Box<dynamic>> _safeOpenBox(String boxName) async {
+    final beforeOpenBox = _beforeOpenBoxForTest;
+    if (beforeOpenBox != null) await beforeOpenBox(boxName);
     try {
       return await Hive.openBox<dynamic>(boxName);
     } catch (e) {
@@ -177,8 +199,39 @@ class StorageService {
     return md5.convert(utf8.encode(url)).toString();
   }
 
+  static const _canonicalNativeWatchPrefix = 'https://animewitcher.com/watch/';
+  static const _canonicalNativeMangaPrefix = 'https://animewitcher.com/manga/';
+
+  static bool _isCanonicalAsciiNativeMediaUrl(String value) {
+    // Both native route prefixes have the same length.
+    final prefixLength = _canonicalNativeWatchPrefix.length;
+    if (value.length <= prefixLength ||
+        value.length > 250 ||
+        (!value.startsWith(_canonicalNativeWatchPrefix) &&
+            !value.startsWith(_canonicalNativeMangaPrefix))) {
+      return false;
+    }
+    for (var i = prefixLength; i < value.length; i++) {
+      final code = value.codeUnitAt(i);
+      if (!((code >= 48 && code <= 57) ||
+          (code >= 65 && code <= 90) ||
+          (code >= 97 && code <= 122) ||
+          code == 45 ||
+          code == 95)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   String _canonicalMediaUrl(String rawUrl) {
     final value = rawUrl.trim();
+    // Normal persisted native rows already have the exact canonical scheme,
+    // authority and a single unescaped, nonempty identifier segment. These
+    // ASCII characters survive watch URI reconstruction unchanged. Manga
+    // routes were already returned verbatim by the original legacy parser.
+    // Keep the full legacy parser for every other URL, including long IDs.
+    if (_isCanonicalAsciiNativeMediaUrl(value)) return value;
     final uri = safeTryParseUri(value);
     if (uri == null) return value;
     final host = uri.host.toLowerCase();
@@ -211,10 +264,8 @@ class StorageService {
   Map<dynamic, dynamic>? _latestHistoryMainEntry(String canonicalUrl) {
     Map<dynamic, dynamic>? latest;
     var latestTimestamp = -1;
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      if (key is String && key.startsWith('EP_')) continue;
-      final raw = _historyBox.getAt(i);
+    for (final row in _historyRows(_historyBox)) {
+      final raw = row.value;
       if (raw is! Map || !_historyEntryMatchesUrl(raw, canonicalUrl)) {
         continue;
       }
@@ -311,6 +362,80 @@ class StorageService {
     return _normalizeLibraryCategory(legacyCategory) == 'favorite';
   }
 
+  @visibleForTesting
+  void debugBindLibraryBox(Box<dynamic> box) {
+    _openedLibraryBox = box;
+  }
+
+  // Hive eager box keys and values walk the same ordered keystore.
+  // Finish each scan (or its first match) before issuing storage writes.
+  Iterable<({dynamic key, dynamic value})> _libraryRows() sync* {
+    final box = _libraryBox;
+    final values = box.values.iterator;
+    for (final key in box.keys) {
+      if (!values.moveNext()) {
+        throw StateError('Hive library keys and values are out of sync');
+      }
+      yield (key: key, value: values.current);
+    }
+  }
+
+  // The raw Hive row is read synchronously and is never edited in place.
+  // Restrict the fast probe to ordinary Dart map literals (eager Hive/app
+  // rows). Other map implementations or legacy shapes keep copy-first.
+  static final _plainStorageMapTypes = <Type>{
+    <dynamic, dynamic>{}.runtimeType,
+    <String, dynamic>{}.runtimeType,
+    <String, Object?>{}.runtimeType,
+    <String, Object>{}.runtimeType,
+    <Object?, Object?>{}.runtimeType,
+  };
+
+  String? _probePlainLibraryMutationUrl(Map<dynamic, dynamic> raw) {
+    if (!_plainStorageMapTypes.contains(raw.runtimeType)) return null;
+    // Inspect all keys before skipping a copy. Unusual keys or absent/wrong
+    // URL fall through to the exact original decoder/error ordering.
+    Object? source;
+    for (final key in raw.keys) {
+      if (key is! String) return null;
+      if (key == 'url') source = raw[key];
+    }
+    if (source is! String) return null;
+    try {
+      return _canonicalMediaUrl(source);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  void Function(int)? debugLibraryMutationRowCopy;
+
+  Map<dynamic, dynamic> _copyLibraryMutationRow(Map<dynamic, dynamic> raw) {
+    final copy = Map<dynamic, dynamic>.from(raw);
+    assert(() {
+      debugLibraryMutationRowCopy?.call(copy.length);
+      return true;
+    }());
+    return copy;
+  }
+
+  ({dynamic key, Map<dynamic, dynamic> row})? _firstLibraryRowForMutation(
+    String canonicalUrl,
+  ) {
+    for (final entry in _libraryRows()) {
+      final raw = entry.value;
+      if (raw is! Map) continue;
+      final probedUrl = _probePlainLibraryMutationUrl(raw);
+      if (probedUrl != null && probedUrl != canonicalUrl) continue;
+      final map = _copyLibraryMutationRow(raw);
+      if (_canonicalMediaUrl((map['url'] as String?) ?? '') == canonicalUrl) {
+        return (key: entry.key, row: map);
+      }
+    }
+    return null;
+  }
+
   Future<void> addToLibrary(
     MultimediaItem item, {
     String? category,
@@ -323,9 +448,9 @@ class StorageService {
     final canonicalUrl = _canonicalMediaUrl(item.url);
     Map<dynamic, dynamic>? previousEntry;
     final staleKeys = <dynamic>[];
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
+    for (final row in _libraryRows()) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map) continue;
       final storedUrl = (raw['url'] as String?) ?? '';
       if (_canonicalMediaUrl(storedUrl) == canonicalUrl) {
@@ -397,23 +522,16 @@ class StorageService {
   Future<void> setLibraryItemCategory(String url, String? category) async {
     final canonicalUrl = _canonicalMediaUrl(url);
     final normalizedCategory = _normalizePrimaryLibraryCategory(category);
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
-      if (raw is! Map) continue;
-      final map = Map<dynamic, dynamic>.from(raw);
-      if (_canonicalMediaUrl((map['url'] as String?) ?? '') != canonicalUrl) {
-        continue;
-      }
-      if (normalizedCategory == null && !_storedLibraryFavorite(map)) {
-        await _libraryBox.delete(key);
-        return;
-      }
-      map['libraryCategory'] = normalizedCategory;
-      map['updatedAt'] = DateTime.now().millisecondsSinceEpoch;
-      await _libraryBox.put(key, map);
+    final entry = _firstLibraryRowForMutation(canonicalUrl);
+    if (entry == null) return;
+    final map = entry.row;
+    if (normalizedCategory == null && !_storedLibraryFavorite(map)) {
+      await _libraryBox.delete(entry.key);
       return;
     }
+    map['libraryCategory'] = normalizedCategory;
+    map['updatedAt'] = DateTime.now().millisecondsSinceEpoch;
+    await _libraryBox.put(entry.key, map);
   }
 
   int getLibraryItemUpdatedAt(String url) {
@@ -438,19 +556,12 @@ class StorageService {
     required int syncedAt,
   }) async {
     final canonicalUrl = _canonicalMediaUrl(url);
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
-      if (raw is! Map) continue;
-      final map = Map<dynamic, dynamic>.from(raw);
-      if (_canonicalMediaUrl((map['url'] as String?) ?? '') != canonicalUrl) {
-        continue;
-      }
-      map['animeWitcherSyncedUid'] = accountUid;
-      map['animeWitcherSyncedAt'] = syncedAt;
-      await _libraryBox.put(key, map);
-      return;
-    }
+    final entry = _firstLibraryRowForMutation(canonicalUrl);
+    if (entry == null) return;
+    final map = entry.row;
+    map['animeWitcherSyncedUid'] = accountUid;
+    map['animeWitcherSyncedAt'] = syncedAt;
+    await _libraryBox.put(entry.key, map);
   }
 
   final _libraryRowUrls = Expando<({String source, String canonical})>();
@@ -487,9 +598,9 @@ class StorageService {
   Future<void> removeFromLibrary(String url) async {
     final canonicalUrl = _canonicalMediaUrl(url);
     final keys = <dynamic>[];
-    for (var i = 0; i < _libraryBox.length; i++) {
-      final key = _libraryBox.keyAt(i);
-      final raw = _libraryBox.get(key);
+    for (final row in _libraryRows()) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is Map &&
           _canonicalMediaUrl((raw['url'] as String?) ?? '') == canonicalUrl) {
         keys.add(key);
@@ -667,6 +778,53 @@ class StorageService {
     };
   }
 
+  /// A supported empty answer is distinct from falling back to the legacy
+  /// ordered/hydrated path. Native shelf mutations need only one card.
+  ({MultimediaItem? item})? tryProjectLibraryMutationCard({
+    required String category,
+    required bool manga,
+    required String identity,
+    required String Function(String url) identityFor,
+  }) {
+    final box = _openedLibraryBox;
+    // Preserve virtual list implementations, and avoid an extra path for
+    // small libraries or unavailable boxes.
+    if (runtimeType != StorageService || box == null || !box.isOpen || box.length < 240) return null;
+    try {
+      (_StoredLibraryCard, MultimediaContentType)? winner;
+      var tied = false;
+      for (final card in _orderedLibraryRows(category, sort: false)) {
+        final row = card.row;
+        final year = row['year'];
+        // The old path hydrated every sorted row before finding its match.
+        // Do not conceal any unrelated bad legacy field; defer to that path.
+        if ((row['type'] ?? row['contentType']) is! String? ||
+            row['posterUrl'] is! String? || row['bannerUrl'] is! String? ||
+            row['description'] is! String? || row['catalogType'] is! String? ||
+            row['provider'] is! String? || row['status'] is! String? ||
+            row['isDubbed'] is! bool? ||
+            (year != null && (year is! num || !year.isFinite))) return null;
+        final type = _storedLibraryContentType(row);
+        if ((type == MultimediaContentType.manga) != manga ||
+            identityFor(card.url) != identity) continue;
+        final rank = winner == null ? -1 : _compareLibraryRows(card, winner.$1);
+        if (rank < 0) {
+          winner = (card, type);
+          tied = false;
+        } else if (rank == 0) {
+          tied = true;
+        }
+      }
+      // Dart's unstable sort can choose either equal-rank matching alias.
+      if (tied) return null;
+      return (item: winner == null ? null : _hydrateLibraryCard(winner.$1, winner.$2));
+    } catch (_) {
+      // The original path controls errors and callback ordering for unusual
+      // legacy rows. No storage or state has been changed by this probe.
+      return null;
+    }
+  }
+
   /// Page of the local shelf in the same order as [getLibraryItems], plus
   /// the full unpaginated count for this media kind. Off-page rows remain raw
   /// Hive metadata, not transient [MultimediaItem]s.
@@ -674,21 +832,35 @@ class StorageService {
     required String category,
     required bool manga,
     required int limit,
+  }) => _projectLocalLibraryShelf(
+    category,
+    rawRows: _libraryBox.values,
+    sourceLength: _libraryBox.length,
+    manga: manga,
+    limit: limit,
+  );
+
+  ({List<MultimediaItem> items, int total}) _projectLocalLibraryShelf(
+    String? category, {
+    required Iterable<dynamic> rawRows,
+    required int sourceLength,
+    required bool manga,
+    required int limit,
   }) {
     if (limit > 0 &&
         limit <= 120 &&
-        _libraryBox.length >= 240 &&
-        _libraryBox.length >= limit * 8) {
-      final rows = _orderedLibraryRows(category, sort: false);
+        sourceLength >= 240 &&
+        sourceLength >= limit * 8) {
+      final rows = _orderedLibraryRows(category, rows: rawRows, sort: false);
       if (rows.length >= 240 && rows.length >= limit * 8) {
         final prefix = _boundedLocalShelf(rows, manga: manga, limit: limit);
         if (prefix != null) return prefix;
       }
-      rows.sort(_compareLibraryRows);
+      _sortLibraryRows(rows);
       return _hydrateLocalShelf(rows, manga: manga, limit: limit);
     }
     return _hydrateLocalShelf(
-      _orderedLibraryRows(category),
+      _orderedLibraryRows(category, rows: rawRows),
       manga: manga,
       limit: limit,
     );
@@ -729,7 +901,8 @@ class StorageService {
       // A discarded equal-rank row may still tie at the visible boundary.
       if (_compareLibraryRows(worst, winners.first) == 0) return null;
     }
-    final visible = winners.toUnorderedList()..sort(_compareLibraryRows);
+    final visible = winners.toUnorderedList();
+    _sortLibraryRows(visible);
     for (var i = 1; i < visible.length; i++) {
       // Dart's full sort may order equal comparator results differently;
       // only use the prefix when its visible order is fully determined.
@@ -753,17 +926,18 @@ class StorageService {
     required bool manga,
   }) {
     final rowsByShelf = _localLibraryBuckets(limits.keys, _libraryBox.values);
-    return {
-      for (final entry in limits.entries)
-        entry.key: _hydrateLocalShelf(
-          _orderedLibraryRows(
-            null,
-            rows: rowsByShelf[_normalizeLibraryCategory(entry.key)]!,
-          ),
-          manga: manga,
-          limit: entry.value,
-        ),
-    };
+    final result = <String, ({List<MultimediaItem> items, int total})>{};
+    for (final entry in limits.entries) {
+      final bucket = rowsByShelf[_normalizeLibraryCategory(entry.key)]!;
+      result[entry.key] = _projectLocalLibraryShelf(
+        null,
+        rawRows: bucket,
+        sourceLength: bucket.length,
+        manga: manga,
+        limit: entry.value,
+      );
+    }
+    return result;
   }
 
   Map<String, List<Map<dynamic, dynamic>>> _localLibraryBuckets(
@@ -902,14 +1076,19 @@ class StorageService {
         updatedAt: (raw['updatedAt'] as num?)?.toInt() ?? 0,
       ));
     }
-    if (sort) {
-      entries.sort((a, b) {
-        final cmp = b.updatedAt.compareTo(a.updatedAt);
-        if (cmp != 0) return cmp;
-        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-      });
-    }
+    if (sort) _sortLibraryRows(entries);
     return entries;
+  }
+
+  @visibleForTesting
+  void Function(int)? debugLibrarySort;
+
+  @visibleForTesting
+  void Function()? debugLibraryHydrate;
+
+  void _sortLibraryRows(List<_StoredLibraryCard> rows) {
+    debugLibrarySort?.call(rows.length);
+    rows.sort(_compareLibraryRows);
   }
 
   // Exact same ranking as the direct legacy path above.
@@ -928,6 +1107,7 @@ class StorageService {
     _StoredLibraryCard card,
     MultimediaContentType type,
   ) {
+    debugLibraryHydrate?.call();
     final row = card.row;
     final status = (row['status'] ?? '').toString();
     return MultimediaItem(
@@ -1438,7 +1618,58 @@ class StorageService {
       'continue_watching_storage_v1_migrated';
   ContinueWatchingStorageSnapshot? _cachedContinueWatching;
   bool _continueWatchingCacheDirty = true;
+  bool _continueWatchingImportProbed = false;
   int _continueWatchingWritesInFlight = 0;
+
+  void _invalidateHistorySnapshot() {
+    _historyCacheDirty = true;
+    _cachedHistory = null;
+  }
+
+  void _invalidateContinueWatchingSnapshot() {
+    _continueWatchingCacheDirty = true;
+    _cachedContinueWatching = null;
+    _continueWatchingImportProbed = false;
+  }
+
+  /// Detached raw maps still owned by storage (not external callers or
+  /// hydrated presentation models). Count ownership, not process-RSS/GC.
+  @visibleForTesting
+  ({int history, int continueWatching}) get debugOwnedHistorySnapshotRows => (
+    history: _cachedHistory?.length ?? 0,
+    continueWatching: _cachedContinueWatching?.length ?? 0,
+  );
+
+  @visibleForTesting
+  void debugBindHistoryBoxes({
+    required Box<dynamic> history,
+    required Box<dynamic> continueWatching,
+  }) {
+    _historyBox = history;
+    _continueWatchingBox = continueWatching;
+    _invalidateHistorySnapshot();
+    _invalidateContinueWatchingSnapshot();
+  }
+
+  // Hive's eager box keys and values follow the same keystore order. Pair
+  // their sequential iterators instead of seeking by index from the head
+  // of the skip list for every row. Callers fully drain this before awaiting
+  // any writes, so no mutation can shift the two iterators out of alignment.
+  static Iterable<({dynamic key, dynamic value})> _historyRows(
+    Box<dynamic> box, {
+    bool includeEpisodes = false,
+  }) sync* {
+    final values = box.values.iterator;
+    for (final key in box.keys) {
+      if (!values.moveNext()) {
+        throw StateError('Hive history keys and values are out of sync');
+      }
+      if (!includeEpisodes && key is String && key.startsWith('EP_')) {
+        continue;
+      }
+      yield (key: key, value: values.current);
+    }
+  }
 
   Future<void> _migrateContinueWatchingStorage() async {
     if (_settingsBox.get(_kContinueWatchingMigrationV1, defaultValue: false) ==
@@ -1452,9 +1683,9 @@ class StorageService {
     // this box.
     if (_continueWatchingBox.isEmpty) {
       final migrated = <dynamic, dynamic>{};
-      for (var i = 0; i < _historyBox.length; i++) {
-        final key = _historyBox.keyAt(i);
-        final value = _historyBox.get(key);
+      for (final row in _historyRows(_historyBox, includeEpisodes: true)) {
+        final key = row.key;
+        final value = row.value;
         if (key != null && value is Map) {
           migrated[key] = Map<dynamic, dynamic>.from(value);
         }
@@ -1464,7 +1695,7 @@ class StorageService {
       }
     }
     await _settingsBox.put(_kContinueWatchingMigrationV1, true);
-    _continueWatchingCacheDirty = true;
+    _invalidateContinueWatchingSnapshot();
   }
 
   Future<void> saveProgress(
@@ -1489,7 +1720,20 @@ class StorageService {
     final legacy = existing is Map
         ? null
         : _latestHistoryMainEntry(canonicalUrl);
-    final previous = existing is Map
+    // A canonical history write replaces the row except for its two sync
+    // fields. Capture those shallow references at the original copy point,
+    // before reading the remaining item getters. Legacy and nonstandard
+    // maps keep their defensive copies and original lookup/error ordering.
+    final syncSnapshot = existing is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(existing.runtimeType)
+        ? (
+            uid: existing['animeWitcherSyncedUid'],
+            at: existing['animeWitcherSyncedAt'],
+          )
+        : null;
+    final previous = syncSnapshot != null
+        ? null
+        : existing is Map
         ? Map<dynamic, dynamic>.from(existing)
         : legacy ?? const <dynamic, dynamic>{};
     final entry = {
@@ -1518,24 +1762,30 @@ class StorageService {
       'timestamp': timestamp ?? DateTime.now().millisecondsSinceEpoch,
       if (syncedAccountUid != null)
         'animeWitcherSyncedUid': syncedAccountUid
-      else if (previous['animeWitcherSyncedUid'] != null)
-        'animeWitcherSyncedUid': previous['animeWitcherSyncedUid'],
+      else if ((previous == null
+              ? syncSnapshot!.uid
+              : previous['animeWitcherSyncedUid']) != null)
+        'animeWitcherSyncedUid': previous == null
+            ? syncSnapshot!.uid
+            : previous['animeWitcherSyncedUid'],
       if (syncedAt != null)
         'animeWitcherSyncedAt': syncedAt
-      else if (previous['animeWitcherSyncedAt'] != null)
-        'animeWitcherSyncedAt': previous['animeWitcherSyncedAt'],
+      else if ((previous == null
+              ? syncSnapshot!.at
+              : previous['animeWitcherSyncedAt']) != null)
+        'animeWitcherSyncedAt': previous == null
+            ? syncSnapshot!.at
+            : previous['animeWitcherSyncedAt'],
     };
 
     // AnimeWitcher stores one last_watched document per anime. Collapse legacy
     // URL variants before saving so opening a newer episode updates and moves
     // the same anime card instead of creating a second card.
     final staleMainKeys = <dynamic>[];
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      if (key == canonicalKey || (key is String && key.startsWith('EP_'))) {
-        continue;
-      }
-      final raw = _historyBox.getAt(i);
+    for (final row in _historyRows(_historyBox)) {
+      final key = row.key;
+      if (key == canonicalKey) continue;
+      final raw = row.value;
       if (raw is Map && _historyEntryMatchesUrl(raw, canonicalUrl)) {
         staleMainKeys.add(key);
       }
@@ -1557,7 +1807,31 @@ class StorageService {
       await _historyBox.put(episodeKey, entry);
     }
 
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
+  }
+
+  static ({
+    Object? position,
+    Object? duration,
+    Object? lastStreamUrl,
+    Object? lastEpisodeUrl,
+  }) _historyOpenSnapshot(Object? raw) {
+    // Ordinary eager Hive rows need only these four shallow references.
+    // Snapshot them at the original map-copy point, before a later box
+    // lookup or an item getter can change the prior row. Leave custom or
+    // legacy map validation to the original defensive copy.
+    final row = raw is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(raw.runtimeType)
+        ? raw
+        : raw is Map
+        ? Map<String, dynamic>.from(raw)
+        : null;
+    return (
+      position: row?['position'],
+      duration: row?['duration'],
+      lastStreamUrl: row?['lastStreamUrl'],
+      lastEpisodeUrl: row?['lastEpisodeUrl'],
+    );
   }
 
   Future<void> recordHistoryOpen(
@@ -1574,24 +1848,27 @@ class StorageService {
     final mainRaw =
         _historyBox.get(_getKey(canonicalUrl)) ??
         _latestHistoryMainEntry(canonicalUrl);
-    final main = mainRaw is Map
-        ? Map<String, dynamic>.from(mainRaw)
-        : <String, dynamic>{};
-    Map<String, dynamic> progressSource = main;
+    final main = _historyOpenSnapshot(mainRaw);
+    var progressSource = main;
     if (lastEpisodeUrl != null && lastEpisodeUrl.isNotEmpty) {
       final episodeRaw = _historyBox.get('EP_${_getKey(lastEpisodeUrl)}');
       if (episodeRaw is Map) {
-        progressSource = Map<String, dynamic>.from(episodeRaw);
-      } else if (main['lastEpisodeUrl'] != lastEpisodeUrl) {
-        progressSource = <String, dynamic>{};
+        progressSource = _historyOpenSnapshot(episodeRaw);
+      } else if (main.lastEpisodeUrl != lastEpisodeUrl) {
+        progressSource = const (
+          position: null,
+          duration: null,
+          lastStreamUrl: null,
+          lastEpisodeUrl: null,
+        );
       }
     }
 
     await saveProgress(
       item,
-      (progressSource['position'] as int?) ?? 0,
-      (progressSource['duration'] as int?) ?? 0,
-      lastStreamUrl: progressSource['lastStreamUrl'] as String?,
+      (progressSource.position as int?) ?? 0,
+      (progressSource.duration as int?) ?? 0,
+      lastStreamUrl: progressSource.lastStreamUrl as String?,
       lastEpisodeUrl: lastEpisodeUrl,
       season: season,
       episode: episode,
@@ -1622,7 +1899,21 @@ class StorageService {
   }) async {
     final mainKey = _getKey(item.url);
     final existing = _continueWatchingBox.get(mainKey);
-    final previous = existing is Map
+    // A normal playback checkpoint replaces the entire row except for these
+    // two sync fields. The eager Hive box retains our typed map between
+    // writes. Snapshot just the fields before reading item getters, as the
+    // old shallow copy did. Reopened/legacy or nonstandard maps keep the
+    // original copy and lookup order (including their validation/errors).
+    final syncSnapshot = existing is Map<String, dynamic> &&
+            _plainStorageMapTypes.contains(existing.runtimeType)
+        ? (
+            uid: existing['animeWitcherSyncedUid'],
+            at: existing['animeWitcherSyncedAt'],
+          )
+        : null;
+    final previous = syncSnapshot != null
+        ? null
+        : existing is Map
         ? Map<dynamic, dynamic>.from(existing)
         : const <dynamic, dynamic>{};
     final entry = <String, dynamic>{
@@ -1657,12 +1948,20 @@ class StorageService {
       'timestamp': timestamp ?? DateTime.now().millisecondsSinceEpoch,
       if (syncedAccountUid != null)
         'animeWitcherSyncedUid': syncedAccountUid
-      else if (previous['animeWitcherSyncedUid'] != null)
-        'animeWitcherSyncedUid': previous['animeWitcherSyncedUid'],
+      else if ((previous == null
+              ? syncSnapshot!.uid
+              : previous['animeWitcherSyncedUid']) != null)
+        'animeWitcherSyncedUid': previous == null
+            ? syncSnapshot!.uid
+            : previous['animeWitcherSyncedUid'],
       if (syncedAt != null)
         'animeWitcherSyncedAt': syncedAt
-      else if (previous['animeWitcherSyncedAt'] != null)
-        'animeWitcherSyncedAt': previous['animeWitcherSyncedAt'],
+      else if ((previous == null
+              ? syncSnapshot!.at
+              : previous['animeWitcherSyncedAt']) != null)
+        'animeWitcherSyncedAt': previous == null
+            ? syncSnapshot!.at
+            : previous['animeWitcherSyncedAt'],
     };
 
     final isSeries =
@@ -1700,7 +1999,7 @@ class StorageService {
       }
     } finally {
       // A failed second put can still leave the main row changed.
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1748,7 +2047,7 @@ class StorageService {
         }
       }
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1767,7 +2066,7 @@ class StorageService {
       }
       await _continueWatchingBox.deleteAll(keysToDelete);
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
     }
   }
@@ -1777,8 +2076,88 @@ class StorageService {
     try {
       await _continueWatchingBox.clear();
     } finally {
-      _continueWatchingCacheDirty = true;
+      _invalidateContinueWatchingSnapshot();
       _continueWatchingWritesInFlight--;
+    }
+  }
+
+  @visibleForTesting
+  void Function()? debugContinueWatchingRowCopy;
+
+  @visibleForTesting
+  void Function()? debugContinueWatchingScan;
+
+  @visibleForTesting
+  void Function(int)? debugContinueWatchingSort;
+
+  Map<String, dynamic> _copyContinueWatchingRow(Map<dynamic, dynamic> raw) {
+    final copy = Map<String, dynamic>.unmodifiable(raw);
+    assert(() {
+      debugContinueWatchingRowCopy?.call();
+      return true;
+    }());
+    return copy;
+  }
+
+  /// When a remote import needs one prior episode, a dirty large resume
+  /// list need not be copied and sorted in full. The first matching row in
+  /// the full descending timestamp sort is its unique highest timestamp
+  /// match. Return null (fallback, not absence) for ambiguous ties or data
+  /// requiring the original snapshot's validation/error ordering.
+  /// [animeIdFromUrl] is the caller's pure, synchronous native ID decoder.
+  ({Map<String, dynamic>? row})? tryReadContinueWatchingImportRow(
+    String animeId, {
+    required String? Function(String) animeIdFromUrl,
+  }) {
+    if (runtimeType != StorageService ||
+        !_continueWatchingCacheDirty ||
+        _continueWatchingImportProbed ||
+        _continueWatchingWritesInFlight != 0 ||
+        _continueWatchingBox.length < 240) {
+      return null;
+    }
+    try {
+      Map<dynamic, dynamic>? winner;
+      var winnerTimestamp = 0;
+      var tied = false;
+      for (final entry in _historyRows(_continueWatchingBox)) {
+        assert(() {
+          debugContinueWatchingScan?.call();
+          return true;
+        }());
+        final raw = entry.value;
+        if (raw is! Map) continue;
+        if (!_plainStorageMapTypes.contains(raw.runtimeType) ||
+            (raw is! Map<String, dynamic> &&
+                raw.keys.any((key) => key is! String))) {
+          return null;
+        }
+        final timestamp = raw['timestamp'];
+        final url = raw['url'];
+        if (timestamp is! int? || url is! String?) return null;
+        final rank = timestamp ?? 0;
+        // A strictly older row cannot precede the already found match.
+        // Still check every row's map keys and timestamp as the old sort did.
+        if (winner != null && rank < winnerTimestamp) continue;
+        if (animeIdFromUrl(url ?? '') != animeId) continue;
+        if (winner == null || rank > winnerTimestamp) {
+          winner = raw;
+          winnerTimestamp = rank;
+          tied = false;
+        } else {
+          tied = true;
+        }
+      }
+      if (tied) return null;
+      final row = winner == null ? null : _copyContinueWatchingRow(winner);
+      // If this import proves unchanged, the next read should publish the
+      // regular list, rather than rescan a still-dirty box indefinitely.
+      // Real mutations reset this one-probe budget on invalidation.
+      _continueWatchingImportProbed = true;
+      return (row: row);
+    } catch (_) {
+      // The complete snapshot controls legacy decoder and URL failures.
+      return null;
     }
   }
 
@@ -1787,12 +2166,18 @@ class StorageService {
       return _cachedContinueWatching!;
     }
     final items = <Map<String, dynamic>>[];
-    for (var i = 0; i < _continueWatchingBox.length; i++) {
-      final key = _continueWatchingBox.keyAt(i);
-      if (key is String && key.startsWith('EP_')) continue;
-      final raw = _continueWatchingBox.getAt(i);
-      if (raw is Map) items.add(Map<String, dynamic>.unmodifiable(raw));
+    for (final row in _historyRows(_continueWatchingBox)) {
+      assert(() {
+        debugContinueWatchingScan?.call();
+        return true;
+      }());
+      final raw = row.value;
+      if (raw is Map) items.add(_copyContinueWatchingRow(raw));
     }
+    assert(() {
+      debugContinueWatchingSort?.call(items.length);
+      return true;
+    }());
     items.sort(
       (a, b) => ((b['timestamp'] as int?) ?? 0).compareTo(
         (a['timestamp'] as int?) ?? 0,
@@ -1828,7 +2213,7 @@ class StorageService {
         await _historyBox.put(episodeKey, episodeEntry);
       }
     }
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
   }
 
   Future<void> removeFromHistory(String url) async {
@@ -1854,9 +2239,11 @@ class StorageService {
       if (selected == null) ...{_getKey(url), _getKey(canonicalUrl)},
     };
     var foundVisibleRow = false;
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      final raw = _historyBox.getAt(i);
+    // Validate every matching alias, including episode rows, in Hive order
+    // before the single delete. No positional seeks or awaits in the scan.
+    for (final row in _historyRows(_historyBox, includeEpisodes: true)) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map || !_historyEntryMatchesUrl(raw, canonicalUrl)) continue;
       if (selected != null) {
         final owner = raw['animeWitcherSyncedUid']?.toString().trim();
@@ -1875,7 +2262,7 @@ class StorageService {
     }
     if (selected != null && !foundVisibleRow) return false;
     await _historyBox.deleteAll(keysToDelete);
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
     return true;
   }
 
@@ -1948,9 +2335,9 @@ class StorageService {
 
   Map<String, List<dynamic>> _indexLegacyHistoryKeys() {
     final aliases = <String, List<dynamic>>{};
-    for (var i = 0; i < _historyBox.length; i++) {
-      final key = _historyBox.keyAt(i);
-      final row = _historyBox.getAt(i);
+    for (final entry in _historyRows(_historyBox)) {
+      final key = entry.key;
+      final row = entry.value;
       if (row is! Map) continue;
       final url = _legacyHistoryUrl(key, row);
       if (url != null) (aliases[url] ??= []).add(key);
@@ -2022,13 +2409,13 @@ class StorageService {
           await _historyBox.put(episodeKey, updatedEpEntry);
         }
       }
-      _historyCacheDirty = true;
+      _invalidateHistorySnapshot();
     }
   }
 
   Future<void> clearAllHistory() async {
     await _historyBox.clear();
-    _historyCacheDirty = true;
+    _invalidateHistorySnapshot();
   }
 
   List<Map<String, dynamic>> getWatchHistory() {
@@ -2037,14 +2424,9 @@ class StorageService {
     }
 
     final newestByAnime = <String, Map<String, dynamic>>{};
-    // Hive exposes keys in the same order used by getAt. Walk them once
-    // and only look up values for the main history rows.
-    var index = -1;
-    for (final key in _historyBox.keys) {
-      index++;
-      if (key is String && key.startsWith('EP_')) continue;
-
-      final raw = _historyBox.getAt(index);
+    for (final row in _historyRows(_historyBox)) {
+      final key = row.key;
+      final raw = row.value;
       if (raw is! Map) continue;
       final map = Map<String, dynamic>.from(raw);
       final rawUrl = (map['url'] ?? '').toString();
@@ -2188,7 +2570,8 @@ class StorageService {
         if (kDebugMode) debugPrint('Error deleting continue watching box: $e');
       }
       try {
-        if (_extensionsBox.isOpen) await _extensionsBox.close();
+        // Hive deletes closed boxes directly and also closes a box if it
+        // was independently opened. Reset must still remove legacy data.
         await Hive.deleteBoxFromDisk(kExtensionsBox);
       } catch (e) {
         if (kDebugMode) debugPrint('Error deleting extensions box: $e');
@@ -2281,15 +2664,10 @@ class StorageService {
   }
 
   Future<Map<String, Map<String, dynamic>>> getAllDownloadMetadata() async {
-    final rows = await _downloadMetadata('hive.all', []) as Map;
-    final result = <String, Map<String, dynamic>>{};
-    for (final key in rows.keys) {
-      if (key is! String) continue;
-      final raw = rows[key];
-      if (raw is! Map) continue;
-      result[key] = Map<String, dynamic>.from(raw);
-    }
-    return result;
+    // The isolate message already owns a detached typed map, including its
+    // nested values. Do not copy every row a second time on the UI isolate.
+    return await _downloadMetadata('hive.metadataRows', [])
+        as Map<String, Map<String, dynamic>>;
   }
 
   Future<void> removeDownloadMetadata(String taskId) async {
@@ -2313,6 +2691,13 @@ class StorageService {
         await extDir.delete(recursive: true);
       }
 
+      // The public mapping database lives in Application Support, not the
+      // eager settings or image cache. A full reset removes it too.
+      try {
+        await clearProcessAniMapCache(supportDir);
+      } catch (_) {
+        // Failure clearing optional metadata must not block the reset.
+      }
       // Clear preferences and local databases.
       await clearPreferences();
 
@@ -2327,6 +2712,99 @@ class StorageService {
     }
   }
 
+  // A successful store barrier establishes that the manager's own opening
+  // future resolved. Retain only its identity, not any cache rows or sizes.
+  final _readyCacheIndexes = Expando<({
+    CacheInfoRepository repo,
+    Object store,
+    Completer<bool> ready,
+  })>();
+
+  @visibleForTesting
+  void Function(String cacheKey, bool storeBarrier)? debugCacheIndexScan;
+
+  static Completer<bool>? _cacheIndexReadiness(CacheInfoRepository repo) {
+    // In flutter_cache_manager 3.5, these exact implementations complete
+    // openCompleter only on successful open and replace it after close.
+    if (repo is CacheObjectProvider && repo.runtimeType == CacheObjectProvider) {
+      return repo.openConnections > 0 ? repo.openCompleter : null;
+    }
+    if (repo is JsonCacheInfoRepository &&
+        repo.runtimeType == JsonCacheInfoRepository) {
+      return repo.openConnections > 0 ? repo.openCompleter : null;
+    }
+    return null;
+  }
+
+  static Future<bool> _completedCacheIndexReady(Completer<bool>? ready) async {
+    // Never await an unfinished repository completer: a failed open can
+    // leave it incomplete. The original CacheStore future handles that.
+    if (ready == null || !ready.isCompleted) return false;
+    try {
+      return await ready.future;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Check synchronously in the caller, after awaiting the completed future
+  // and immediately before the indexed operation; close/reopen replaces it.
+  static bool _sameCacheIndex(
+    CacheManager manager,
+    CacheInfoRepository repo,
+    Object store,
+    Completer<bool>? ready,
+  ) => identical(manager.config.repo, repo) &&
+      identical(manager.store, store) &&
+      identical(_cacheIndexReadiness(repo), ready) &&
+      (repo is! CacheObjectProvider || repo.db?.isOpen == true);
+
+  Future<List<CacheObject>> _readIndexedCacheObjects(CacheManager manager) async {
+    final repo = manager.config.repo;
+    final store = manager.store;
+    final ready = _cacheIndexReadiness(repo);
+    final known = _readyCacheIndexes[manager];
+    final reuse = known != null &&
+        identical(known.repo, repo) &&
+        identical(known.store, store) &&
+        identical(known.ready, ready) &&
+        await _completedCacheIndexReady(ready) &&
+        _sameCacheIndex(manager, repo, store, ready);
+    if (!reuse) {
+      _readyCacheIndexes[manager] = null;
+      // Cold, unknown or reopened repositories keep the existing manager
+      // barrier. It also preserves failures of the store's initial open.
+      assert(() {
+        debugCacheIndexScan?.call(manager.config.cacheKey, true);
+        return true;
+      }());
+      await store.getCacheSize();
+    }
+    final indexedRepo = manager.config.repo;
+    try {
+      assert(() {
+        debugCacheIndexScan?.call(manager.config.cacheKey, false);
+        return true;
+      }());
+      final indexed = await indexedRepo.getAllObjects();
+      if (!reuse &&
+          ready != null &&
+          identical(indexedRepo, repo) &&
+          await _completedCacheIndexReady(ready) &&
+          _sameCacheIndex(manager, repo, store, ready)) {
+        _readyCacheIndexes[manager] = (repo: repo, store: store, ready: ready);
+      }
+      return indexed;
+    } catch (_) {
+      _readyCacheIndexes[manager] = null;
+      rethrow;
+    }
+  }
+
+  @visibleForTesting
+  Future<List<CacheObject>> debugReadIndexedCacheObjects(CacheManager manager) =>
+      _readIndexedCacheObjects(manager);
+
   Future<ScopedCacheFiles> _imageVideoCacheFiles() async {
     final files = <File>[];
     final directories = <Directory>[];
@@ -2334,12 +2812,11 @@ class StorageService {
       await (await getTemporaryDirectory()).resolveSymbolicLinks(),
     );
     for (final manager in [DefaultCacheManager(), posterCacheManager]) {
-      // Await the store's existing repository initialization. Do not open another
-      // repository connection or count the shared generic cache directory.
-      await manager.store.getCacheSize();
       final directory = Directory(p.join(temp.path, manager.config.cacheKey));
       directories.add(directory);
-      final indexed = await manager.config.repo.getAllObjects();
+      // Read the currently indexed media, without opening another repository
+      // connection or counting the shared generic cache directory.
+      final indexed = await _readIndexedCacheObjects(manager);
       for (final entry in indexed) {
         final name = entry.relativePath;
         if (name.isEmpty ||

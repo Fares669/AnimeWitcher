@@ -129,6 +129,7 @@ class MoreSidebarShell extends StatefulWidget {
     super.key,
     required this.groups,
     this.header,
+    this.headerOpensInitialDestination = false,
     this.initialGroup = 0,
     this.initialItem = 0,
     this.selectionStorageId,
@@ -138,6 +139,7 @@ class MoreSidebarShell extends StatefulWidget {
 
   /// Drawn above the first heading — the signed-in account, in practice.
   final Widget? header;
+  final bool headerOpensInitialDestination;
 
   final int initialGroup;
   final int initialItem;
@@ -230,7 +232,17 @@ class _MoreSidebarShellState extends State<MoreSidebarShell> {
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 100),
             children: [
               if (widget.header case final header?) ...[
-                header,
+                if (widget.headerOpensInitialDestination)
+                  Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: _row(widget.initialGroup, widget.initialItem).onTap,
+                      child: header,
+                    ),
+                  )
+                else
+                  header,
                 const SizedBox(height: 18),
               ],
               for (var g = 0; g < widget.groups.length; g++) ...[

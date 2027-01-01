@@ -6,10 +6,11 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 
 /// Pair these with an in-memory account controller. Showing the signed-out
 /// provider tiles must not start a real session restore or contact a service.
-List<Override> inertAccountSections() => [
-  animeWitcherAccountServiceProvider.overrideWith(
-    (ref) => throw StateError('No account backend in this UI fixture'),
-  ),
+List<Override> inertAccountSections({bool includeNative = true}) => [
+  if (includeNative)
+    animeWitcherAccountServiceProvider.overrideWith(
+      (ref) => throw StateError('No account backend in this UI fixture'),
+    ),
   anime3rbAccountServiceProvider.overrideWith((ref) {
     final stub = _NoAnime3rb();
     ref.onDispose(stub.dispose);

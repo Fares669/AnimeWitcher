@@ -25,7 +25,6 @@ import 'package:animewitcher/features/library/presentation/library_state.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/fallback_poster_image.dart';
-import 'package:animewitcher/shared/widgets/loading_indicator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -450,7 +449,7 @@ void main() {
   );
 
   testWidgets(
-    'DetailsScreen CardFlight keeps the original loading screen until details are ready',
+    'DetailsScreen CardFlight keeps the seeded hero visible while details load',
     (tester) async {
       tester.view.physicalSize = _viewport;
       tester.view.devicePixelRatio = 1;
@@ -511,13 +510,14 @@ void main() {
 
       await tester.tap(find.byKey(_sourceKey));
       await tester.pump();
-      // Even with a synopsis on the card, do not show a partial details page.
+      // The destination renders the known card metadata on the first flight
+      // frame rather than substituting a full-page loading route.
       expect(
         find.byType(DetailsDesktopHero, skipOffstage: false),
-        findsNothing,
+        findsOneWidget,
       );
       expect(
-        find.byType(AppLoadingIndicator, skipOffstage: false),
+        find.text(cardItem.description!, skipOffstage: false),
         findsWidgets,
       );
       expect(
@@ -529,17 +529,18 @@ void main() {
         findsNothing,
       );
 
-      // Advance through the CardFlight open duration without waiting for the
-      // still-pending details future's loading indicator.
+      // Advance through the CardFlight duration while the full request is
+      // deliberately held, without requiring an optional shimmer to settle.
       for (var i = 0; i < 40; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
       expect(CardFlight.isAnimating.value, isFalse);
-      expect(find.byType(DetailsDesktopHero), findsNothing);
-      expect(find.byType(AppLoadingIndicator), findsWidgets);
+      expect(find.byType(DetailsDesktopHero), findsOneWidget);
+      expect(find.text(cardItem.description!), findsOneWidget);
+      expect(completer.isCompleted, isFalse);
 
-      // Settling the route must not reveal incomplete metadata. The
-      // full layout is mounted only after the initial details resolve.
+      // The mounted hero is enriched when the authoritative details arrive.
+      final hero = tester.element(find.byType(DetailsDesktopHero));
       completer.complete(
         cardItem.copyWith(
           description: 'وصف كامل للأنمي بعد التحميل',
@@ -549,6 +550,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byType(DetailsDesktopHero), findsOneWidget);
+      expect(tester.element(find.byType(DetailsDesktopHero)), same(hero));
+      expect(find.text('وصف كامل للأنمي بعد التحميل'), findsOneWidget);
       // Scroll into the lower sections to confirm they remain available.
       final scrollable = tester.state<ScrollableState>(
         find

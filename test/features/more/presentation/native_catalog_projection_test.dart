@@ -10,6 +10,7 @@ import 'package:animewitcher/features/more/presentation/coming_soon_screen.dart'
 import 'package:animewitcher/features/more/presentation/seasons_screen.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:flutter/widgets.dart';
 // Match the app's MaterialApp shell without changing its compatibility path.
 // ignore: deprecated_member_use
@@ -18,6 +19,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+
+const _stock = bool.fromEnvironment('AW_NATIVE_CATALOG_STORY_STOCK');
 
 class _ProjectionWork {
   int copiedMaps = 0;
@@ -228,8 +231,12 @@ void main() {
         );
         expect(visible.map((card) => card.title), contains('Page 1 Title 79'));
         expect(fixture.requests, hasLength(2));
-        expect(work.descriptions, 120);
+        expect(work.descriptions, _stock ? 240 : 120);
         expect(work.copiedMaps, 0);
+        debugPrintSynchronously(
+          'NATIVE_CATALOG_STORY stock=$_stock season=$season '
+          'descriptions=${work.descriptions} copied_maps=${work.copiedMaps}',
+        );
       },
     );
   }

@@ -38,7 +38,7 @@ final class SearchPageIndex<T> {
     }
     final published = saved != null && current.length == buffer.length
         ? prior!
-        : _SearchPageSnapshot(buffer);
+        : _SearchPageSnapshot(buffer, saved == null ? Object() : prior!._generation);
     if (hasMore) {
       _rows = published;
       _keys = keys;
@@ -50,7 +50,9 @@ final class SearchPageIndex<T> {
 }
 
 final class _SearchPageSnapshot<T> extends ListBase<T> {
-  _SearchPageSnapshot(this._buffer) : _length = _buffer.length;
+  _SearchPageSnapshot(this._buffer, this._generation) : _length = _buffer.length;
+
+  final Object _generation;
 
   final List<T> _buffer;
 
@@ -76,3 +78,7 @@ final class _SearchPageSnapshot<T> extends ListBase<T> {
   void operator []=(int index, T value) =>
       throw UnsupportedError('Search page snapshot');
 }
+
+/// Non-null only for a published immutable append-prefix generation, never a backing list.
+Object? searchPageGenerationOf<T>(List<T> results) =>
+    results is _SearchPageSnapshot<T> ? results._generation : null;

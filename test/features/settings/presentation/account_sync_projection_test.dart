@@ -6,7 +6,6 @@ import 'package:animewitcher/core/account/animewitcher_account_config.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
 import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
-import 'package:animewitcher/features/more/presentation/more_screen.dart';
 import 'package:animewitcher/features/settings/presentation/account_privacy_settings_screen.dart';
 import 'package:animewitcher/features/settings/presentation/account_screen.dart';
 import 'package:animewitcher/features/settings/presentation/widgets/settings_widgets.dart';
@@ -126,7 +125,6 @@ void main() {
     testWidgets('Arabic Account skips sync-only rebuilds at ${size.width}', (
       tester,
     ) async {
-      final wide = size.width >= 900;
       final configured = AnimeWitcherAccountConfig.firebaseConfigured;
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
@@ -161,16 +159,12 @@ void main() {
               ),
             ),
             builder: (_, child) => RepaintBoundary(key: _frame, child: child),
-            home: const MoreScreen(),
+            // Exercise the standalone auth/management route. The app's More
+            // entry now opens the dedicated profile after sign-in.
+            home: const AnimeWitcherAccountScreen(),
           ),
         ),
       );
-      if (!wide) {
-        await tester.tap(find.text('تسجيل الدخول أو إنشاء حساب'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 500));
-      }
-
       final route = find.byType(AnimeWitcherAccountScreen);
       Finder inside(Finder item) => find.descendant(of: route, matching: item);
       Finder text(String value) => inside(find.text(value));

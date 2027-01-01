@@ -14,6 +14,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/legacy.dart';
 
 import 'core/network/poster_cache.dart';
+import 'core/platform/desktop_window_state_refresh.dart';
 import 'core/platform/platform_capabilities.dart';
 import 'core/platform/tv_remote_keys.dart';
 import 'core/theme/theme_provider.dart';
@@ -44,6 +45,7 @@ import 'shared/widgets/loading_indicator.dart';
 import 'features/settings/presentation/general_settings_provider.dart';
 import 'core/account/account_providers.dart';
 import 'core/services/app_diagnostics.dart';
+import 'core/services/animap_service.dart';
 
 /// Observes the existing foreground sync without adding requests or retries.
 @visibleForTesting
@@ -76,7 +78,6 @@ Future<void> runNativeForegroundSync(
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await AppProgressiveHeaderBackdrop.preload();
   if (PlatformCapabilities.current.supportsMediaKit) {
     MediaKit.ensureInitialized();
   }
@@ -196,7 +197,9 @@ class AppRoot extends StatefulWidget {
     : _storage = null,
       _setupDisplay = null,
       _setupAlwaysOnTop = null,
+      _warmHeaderBackdrop = AppProgressiveHeaderBackdrop.preload,
       _probeArtwork = probeMalArtworkUnreachable,
+      _launchAniMap = refreshProcessAniMapOnLaunch,
       _application = const MyApp();
 
   @visibleForTesting
@@ -207,13 +210,19 @@ class AppRoot extends StatefulWidget {
     super.key,
     Future<void> Function()? setupDisplay,
     Future<void> Function(bool)? setupAlwaysOnTop,
+    Future<void> Function()? warmHeaderBackdrop,
+    Future<void> Function()? launchAniMap,
   }) : _setupDisplay = setupDisplay,
-       _setupAlwaysOnTop = setupAlwaysOnTop;
+       _setupAlwaysOnTop = setupAlwaysOnTop,
+       _warmHeaderBackdrop = warmHeaderBackdrop,
+       _launchAniMap = launchAniMap;
 
   final StorageService? _storage;
   final Future<void> Function()? _setupDisplay;
   final Future<void> Function(bool)? _setupAlwaysOnTop;
+  final Future<void> Function()? _warmHeaderBackdrop;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
+  final Future<void> Function()? _launchAniMap;
   final Widget _application;
 
   @override
@@ -236,6 +245,16 @@ class _AppRootState extends State<AppRoot> {
     _storageService = widget._storage ?? StorageService();
     try {
       final storageReady = _storageService.init();
+      final warmHeaderBackdrop = widget._warmHeaderBackdrop;
+      if (warmHeaderBackdrop != null) {
+        // Warm the shared shader while opening storage, not before showing the
+        // app. A header mounted first already renders its fixed-blur fallback
+        // and picks up the shader when the shared program finishes loading.
+        unawaited(
+          Future<void>.sync(warmHeaderBackdrop).catchError((Object _) {}),
+        );
+      }
+
       final setupDisplay =
           widget._setupDisplay ??
           (Platform.isAndroid ? FlutterDisplayMode.setHighRefreshRate : null);
@@ -297,6 +316,15 @@ class _AppRootState extends State<AppRoot> {
         setState(() {
           _initialized = true;
         });
+        // Public ID metadata is optional. Storage and the first real UI
+        // frame are ready before any cold-launch refresh, never await it.
+        final launchAniMap = widget._launchAniMap;
+        if (launchAniMap != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            unawaited(Future<void>.sync(launchAniMap).catchError((Object _) {}));
+          });
+        }
       }
     } catch (e, stack) {
       if (mounted) {
@@ -380,8 +408,7 @@ class MyApp extends ConsumerStatefulWidget {
   ConsumerState<MyApp> createState() => _MyAppState();
 }
 
-class _MyAppState extends ConsumerState<MyApp>
-    with WindowListener, WidgetsBindingObserver {
+class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   DateTime? _lastForegroundAccountSyncAt;
   TargetPlatform? _themePlatform;
   AppThemeStyle? _darkThemeStyle;
@@ -393,9 +420,9 @@ class _MyAppState extends ConsumerState<MyApp>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addEarlyKeyEventHandler(_handleEarlyKeyEvent);
-    if (Platform.isMacOS || Platform.isWindows) {
-      windowManager.addListener(this);
-    }
+    // Native window events belong to the title bar and desktop tray. The
+    // app root has no window callbacks of its own; registering here would
+    // keep the native event bridge active even with no real consumer.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_initializeDownloads());
@@ -466,9 +493,6 @@ class _MyAppState extends ConsumerState<MyApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     FocusManager.instance.removeEarlyKeyEventHandler(_handleEarlyKeyEvent);
-    if (Platform.isMacOS || Platform.isWindows) {
-      windowManager.removeListener(this);
-    }
     super.dispose();
   }
 
@@ -666,12 +690,12 @@ class _MyAppState extends ConsumerState<MyApp>
       ],
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) {
-        final mq = MediaQuery.of(context);
         Widget result = child!;
 
         // Phase 1: Density override for TV devices
         // Android TV often reports inflated pixel density; we clamp to 1.0 for standard scaling.
         if (isTv) {
+          final mq = MediaQuery.of(context);
           result = MediaQuery(
             data: mq.copyWith(
               devicePixelRatio: 1.0,
@@ -980,16 +1004,36 @@ class CustomTitleBar extends StatefulWidget {
 class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
   bool _isMaximized = false;
   bool _isFullScreen = false;
+  late final DesktopWindowStateRefresh _windowStateRefresh;
 
   @override
   void initState() {
     super.initState();
+    _windowStateRefresh = DesktopWindowStateRefresh(
+      readMaximized: windowManager.isMaximized,
+      readFullScreen: windowManager.isFullScreen,
+      onChanged: (state) {
+        if (!mounted ||
+            (_isMaximized == state.maximized &&
+                _isFullScreen == state.fullScreen)) {
+          return;
+        }
+        setState(() {
+          _isMaximized = state.maximized;
+          _isFullScreen = state.fullScreen;
+        });
+      },
+      onError: (error, _) {
+        if (kDebugMode) debugPrint('Title bar window state: $error');
+      },
+    );
     windowManager.addListener(this);
     _updateStates();
   }
 
   @override
   void dispose() {
+    _windowStateRefresh.dispose();
     windowManager.removeListener(this);
     super.dispose();
   }
@@ -1014,19 +1058,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
     _updateStates();
   }
 
-  Future<void> _updateStates() async {
-    // A short delay gives the OS window manager time to finalize transitions (fullscreen/maximize/etc.)
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    if (!mounted) return;
-    final isMax = await windowManager.isMaximized();
-    final isFull = await windowManager.isFullScreen();
-    if (mounted) {
-      setState(() {
-        _isMaximized = isMax;
-        _isFullScreen = isFull;
-      });
-    }
-  }
+  void _updateStates() => _windowStateRefresh.request();
 
   @override
   Widget build(BuildContext context) {
@@ -1130,7 +1162,7 @@ class _CustomTitleBarState extends State<CustomTitleBar> with WindowListener {
                               } else {
                                 await windowManager.maximize();
                               }
-                              await _updateStates();
+                              _updateStates();
                             },
                             child: Center(
                               child: _isMaximized

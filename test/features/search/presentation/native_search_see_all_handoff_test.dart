@@ -27,6 +27,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+import '../../../support/native_details_seed_transport.dart';
 
 const _query = 'عنوان للاختبار';
 const _newQuery = 'استعلام مختلف';
@@ -124,6 +125,7 @@ final class _Transport implements HttpClientAdapter {
   final anime = <_NativeAnimeRequest>[];
   final unknownPaths = <String>[];
   final otherCatalogs = <String>[];
+  final seedDocuments = <String>[];
   int constantsFetches = 0;
   int filteredAnimations = 0;
 
@@ -135,6 +137,11 @@ final class _Transport implements HttpClientAdapter {
   ) async {
     await requestStream?.drain<void>();
     final path = options.uri.path;
+    final seeds = nativeDetailsSeedDocuments(options);
+    if (seeds != null) {
+      seedDocuments.addAll(seeds);
+      return _wire(foundNativeDetailsSeeds(seeds));
+    }
     if (options.uri.host == 'firestore.googleapis.com' &&
         path.endsWith('/Settings/constants')) {
       constantsFetches++;
@@ -320,6 +327,11 @@ void main() {
         expect(results().nextOffset, 30);
         expect(results().hasMore, isTrue);
         expect(transport.constantsFetches, 1);
+        expect(transport.seedDocuments, isNotEmpty);
+        expect(
+          transport.seedDocuments.toSet(),
+          hasLength(transport.seedDocuments.length),
+        );
         debugPrint(
           'NATIVE_SEARCH_SEE_ALL_CANDIDATE repeats=0 decodes=0 mapped=0 '
           'exact_ordered=30 held_loading=0 next_offset=30',
@@ -378,6 +390,14 @@ void main() {
         expect(decodedAnimePages, 4);
         expect(storage.nativeModelProjections, 65);
         expect(transport.unknownPaths, isEmpty);
+        expect(
+          transport.seedDocuments.every(
+            (document) =>
+                document.contains('/anime_list/see-all-anime-') ||
+                document.contains('/anime_list/different-'),
+          ),
+          isTrue,
+        );
         expect(tester.takeException(), isNull);
         debugPrint(
           'NATIVE_SEARCH_SEE_ALL_CROSS_QUERY clean=1 page=0 '

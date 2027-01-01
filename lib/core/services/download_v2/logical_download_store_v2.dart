@@ -134,8 +134,8 @@ final class HiveLogicalDownloadStoreV2
 
   @override
   Future<LogicalDownloadRecordV2?> get(DownloadLogicalId id) async {
-    final raw = await _run('hive.get', [id.value]);
-    return LogicalDownloadRecordV2.fromJson(raw);
+    return await _run('hive.logicalRecord', [id.value])
+        as LogicalDownloadRecordV2?;
   }
 
   @override

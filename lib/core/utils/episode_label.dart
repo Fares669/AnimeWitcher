@@ -76,6 +76,12 @@ bool _hasFinalSuffix(String title) =>
 bool isStandaloneEpisodeLabel(String? value) =>
     _standaloneEpisode.hasMatch(_normalizeEpisodeLabel(value ?? ''));
 
+/// Detect either catalog-label kind using one normalized immutable label.
+bool isGenericOrStandaloneEpisodeLabel(String? value) {
+  final label = _normalizeEpisodeLabel(value ?? '');
+  return _isGenericTitle(label) || _standaloneEpisode.hasMatch(label);
+}
+
 bool _isCatalogTitle(String title) =>
     _standaloneEpisode.hasMatch(title) || _isGenericTitle(title);
 

@@ -35,49 +35,68 @@ class DesktopScrollWrapper extends ConsumerStatefulWidget {
 class _DesktopScrollWrapperState extends ConsumerState<DesktopScrollWrapper> {
   bool _showLeft = false;
   bool _showRight = true;
+  ScrollController? _arrowController;
+  bool _arrowProbeScheduled = false;
 
-  @override
-  void initState() {
-    super.initState();
-    widget.controller.addListener(_updateArrows);
-    // Initial check after build
-    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
-  }
+  void _syncArrowTracking(bool showButtons) {
+    final next = showButtons ? widget.controller : null;
+    if (identical(_arrowController, next)) return;
+    _arrowController?.removeListener(_updateArrows);
+    _arrowController = next;
+    if (next == null) return;
 
-  @override
-  void didUpdateWidget(DesktopScrollWrapper oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.controller != oldWidget.controller) {
-      oldWidget.controller.removeListener(_updateArrows);
-      widget.controller.addListener(_updateArrows);
-      // Update state for the new controller
-      WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
+    // TV and touch rails do not need to sample arrow visibility on every
+    // scroll update. Only subscribe while those controls are rendered.
+    next.addListener(_updateArrows);
+    final visibility = _arrowVisibility(next);
+    if (visibility != null) {
+      _showLeft = visibility.left;
+      _showRight = visibility.right;
     }
+
+    // Re-enabling controls or replacing the scrollable may change its
+    // layout/scroll extents. Check once after it attaches, using the current
+    // controller rather than capturing one that may already be obsolete.
+    if (_arrowProbeScheduled) return;
+    _arrowProbeScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _arrowProbeScheduled = false;
+      _updateArrows();
+    });
   }
 
   @override
   void dispose() {
-    widget.controller.removeListener(_updateArrows);
+    _arrowController?.removeListener(_updateArrows);
+    _arrowController = null;
     super.dispose();
   }
 
-  void _updateArrows() {
-    if (!widget.controller.hasClients) return;
-
-    final position = widget.controller.position;
+  ({bool left, bool right})? _arrowVisibility(ScrollController controller) {
+    // A replaced scrollable can briefly have no position (or both the old
+    // and new position) until layout and disposal have finished.
+    if (controller.positions.length != 1) return null;
+    final position = controller.position;
+    if (!position.hasPixels || !position.hasContentDimensions) return null;
     final canDecrease = position.pixels > position.minScrollExtent;
     final canIncrease = position.pixels < position.maxScrollExtent;
     final increasesTowardRight = position.axisDirection == AxisDirection.right;
-    final showLeft = increasesTowardRight ? canDecrease : canIncrease;
-    final showRight = increasesTowardRight ? canIncrease : canDecrease;
+    return (
+      left: increasesTowardRight ? canDecrease : canIncrease,
+      right: increasesTowardRight ? canIncrease : canDecrease,
+    );
+  }
 
-    if (showLeft != _showLeft || showRight != _showRight) {
-      if (mounted) {
-        setState(() {
-          _showLeft = showLeft;
-          _showRight = showRight;
-        });
-      }
+  void _updateArrows() {
+    final controller = _arrowController;
+    if (!mounted || controller == null) return;
+    final visibility = _arrowVisibility(controller);
+    if (visibility == null) return;
+    if (visibility.left != _showLeft || visibility.right != _showRight) {
+      setState(() {
+        _showLeft = visibility.left;
+        _showRight = visibility.right;
+      });
     }
   }
 
@@ -125,10 +144,10 @@ class _DesktopScrollWrapperState extends ConsumerState<DesktopScrollWrapper> {
 
   @override
   Widget build(BuildContext context) {
-    // Only show buttons if enabled
-    if (!_shouldShowButtons) {
-      return widget.child;
-    }
+    // Keep the offset listener aligned with the existing visibility policy.
+    final showButtons = _shouldShowButtons;
+    _syncArrowTracking(showButtons);
+    if (!showButtons) return widget.child;
 
     return Stack(
       children: [

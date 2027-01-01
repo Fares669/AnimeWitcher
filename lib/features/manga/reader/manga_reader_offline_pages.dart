@@ -7,16 +7,41 @@ import 'package:path/path.dart' as p;
 import '../../../core/domain/entity/manga.dart';
 import '../../../core/services/download_v2/manga_chapter_manifest_v2.dart';
 
+typedef OfflineMangaReaderChapterValidation = ({
+  bool complete,
+  List<MangaPage> pages,
+});
+
+const offlineMangaReaderChapterUnavailable = (
+  complete: false,
+  pages: <MangaPage>[],
+);
+
 /// Resolve an offline chapter completely before exposing any of its pages.
 Future<List<MangaPage>> validateOfflineMangaReaderPages(
   Directory directory,
   MangaChapterManifestV2 manifest, {
   bool Function()? shouldAbort,
+}) async => (await validateOfflineMangaReaderChapter(
+  directory,
+  manifest,
+  collectPages: true,
+  shouldAbort: shouldAbort,
+)).pages;
+
+/// A speculative local check needs the integrity decision, not page objects.
+/// Both paths inspect the same files in the same order. Neither retains
+/// validation results for a later chapter open.
+Future<OfflineMangaReaderChapterValidation> validateOfflineMangaReaderChapter(
+  Directory directory,
+  MangaChapterManifestV2 manifest, {
+  required bool collectPages,
+  bool Function()? shouldAbort,
 }) async {
   if (!manifest.isComplete ||
       manifest.pageCount <= 0 ||
       shouldAbort?.call() == true) {
-    return const <MangaPage>[];
+    return offlineMangaReaderChapterUnavailable;
   }
 
   // Keep directory order within each prefix, including alternate extensions.
@@ -24,7 +49,7 @@ Future<List<MangaPage>> validateOfflineMangaReaderPages(
   // without retaining paths or integrity decisions across opens.
   final filesByPrefix = <String, Object>{};
   await for (final entity in directory.list(followLinks: false)) {
-    if (shouldAbort?.call() == true) return const <MangaPage>[];
+    if (shouldAbort?.call() == true) return offlineMangaReaderChapterUnavailable;
     if (entity is! File) continue;
     final name = p.basename(entity.path);
     if (name == MangaChapterManifestV2.fileName || name.endsWith('.tmp')) {
@@ -73,13 +98,13 @@ Future<List<MangaPage>> validateOfflineMangaReaderPages(
     return null;
   }
 
-  final pages = <MangaPage>[];
+  final pages = collectPages ? <MangaPage>[] : const <MangaPage>[];
   for (
     var start = 0;
     start < manifest.pageCount;
     start += _OfflineValidationGate.capacity
   ) {
-    if (shouldAbort?.call() == true) return const <MangaPage>[];
+    if (shouldAbort?.call() == true) return offlineMangaReaderChapterUnavailable;
     final end = (start + _OfflineValidationGate.capacity).clamp(
       0,
       manifest.pageCount,
@@ -87,14 +112,16 @@ Future<List<MangaPage>> validateOfflineMangaReaderPages(
     final checked = await Future.wait([
       for (var index = start; index < end; index++) validatePage(index),
     ]);
-    if (shouldAbort?.call() == true) return const <MangaPage>[];
+    if (shouldAbort?.call() == true) return offlineMangaReaderChapterUnavailable;
     for (var index = start; index < end; index++) {
       final file = checked[index - start];
-      if (file == null) return const <MangaPage>[];
-      pages.add(MangaPage(index: index, imageUrl: file.uri.toString()));
+      if (file == null) return offlineMangaReaderChapterUnavailable;
+      if (collectPages) {
+        pages.add(MangaPage(index: index, imageUrl: file.uri.toString()));
+      }
     }
   }
-  return pages;
+  return (complete: true, pages: pages);
 }
 
 // The manifest reads bounded 64 KiB pieces. Use a single shared permit

@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
+import 'home_hero_cinematic_title.dart';
 import 'home_hero_layout.dart';
 
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
@@ -10,17 +12,22 @@ import 'package:flutter/services.dart';
 import '../../../../core/router/app_router.dart';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../../../../core/network/poster_cache.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
+import '../../../../core/utils/artwork_host_fallback.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/layout_constants.dart';
+import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
 import '../../../../shared/widgets/cards_wrapper.dart';
+import '../../../../shared/widgets/native_details_warmup.dart';
 import '../../../../core/utils/responsive_breakpoints.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -29,6 +36,8 @@ import 'package:animewitcher/core/utils/catalog_title.dart';
 import '../../../../core/providers/device_info_provider.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/services/artwork_fallback_service.dart'
+    show animeCinematicNativeArtworkCandidates, supportsCinematicAnimeArtwork;
 import '../../../details/presentation/details_ratings.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 
@@ -46,9 +55,15 @@ class HeroCarouselController {
 class HomeHeroCarousel extends ConsumerStatefulWidget {
   final List<MultimediaItem> movies;
   final ScrollController? scrollController;
+
+  /// True only when the complete Hero frame is the first content at
+  /// offset zero in its downward parent scroll view. This allows parallax
+  /// notifications to stop while the whole frame is above the viewport.
+  final bool parallaxStartsAtScrollOrigin;
   final void Function(MultimediaItem)? onTap;
   final void Function(MultimediaItem)? onPlay;
   final VoidCallback? onNavigateUp;
+  final bool cinematicAnimeDetails;
 
   /// Called once after initState with the internal [HeroCarouselController]
   /// so the parent can drive prev/next from an external UI (e.g. header arrows).
@@ -58,9 +73,11 @@ class HomeHeroCarousel extends ConsumerStatefulWidget {
     super.key,
     required this.movies,
     this.scrollController,
+    this.parallaxStartsAtScrollOrigin = false,
     this.onTap,
     this.onPlay,
     this.onNavigateUp,
+    this.cinematicAnimeDetails = false,
     this.onControllerReady,
   });
 
@@ -87,7 +104,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   final ValueNotifier<int> _currentIndexNotifier = ValueNotifier<int>(0);
   final HeroCarouselController _heroCarouselController =
       HeroCarouselController();
-  final ValueNotifier<double> _scrollOffset = ValueNotifier(0.0);
+  final ValueNotifier<int> _parallaxRevision = ValueNotifier(0);
+  double _actualScrollOffset = 0;
+  double? _leadingParallaxExtent;
   // Single anchor focus node so the carousel acts as ONE focus target on TV/
   // keyboard. Otherwise each slide is independently focusable and pages cause
   // focus to drop into the next row when slides unmount.
@@ -202,7 +221,10 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       oldWidget.scrollController?.removeListener(_onParentScroll);
       final scroll = widget.scrollController;
       scroll?.addListener(_onParentScroll);
-      _scrollOffset.value = 0;
+      if (_actualScrollOffset != 0) {
+        _actualScrollOffset = 0;
+        _parallaxRevision.value++;
+      }
       if (scroll != null) {
         _onParentScroll();
         _syncRestoredOffset();
@@ -336,17 +358,31 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   void _onParentScroll() {
-    // Always update — do NOT gate on _isVisibleOnScreen. Earlier we tried
-    // to skip rebuilds while the carousel was off-screen, but that left
-    // _scrollOffset frozen at a stale value; when the user scrolled back
-    // up, syncing the offset on visibility-change caused a visible snap
-    // (VisibilityDetector throttles, so the catch-up frame lands after
-    // the user has already scrolled past it). The scroll listener moves
-    // stable slide layers rather than rebuilding artwork and text.
+    // Always retain the real offset. VisibilityDetector is throttled, so
+    // pausing on its visible flag and catching up on a later callback can
+    // snap the Hero as it returns onscreen. Only a guaranteed leading
+    // frame has a synchronous, geometry-based offscreen bound.
     final scroll = widget.scrollController;
     if (scroll == null || !scroll.hasClients) return;
     final position = scroll.positions.last;
-    if (position.hasPixels) _scrollOffset.value = position.pixels;
+    if (!position.hasPixels) return;
+    final previousOffset = _actualScrollOffset;
+    _actualScrollOffset = position.pixels;
+    if (previousOffset == _actualScrollOffset) return;
+    final extent = widget.parallaxStartsAtScrollOrigin
+        ? _leadingParallaxExtent
+        : null;
+    if (extent != null &&
+        position.axisDirection == AxisDirection.down &&
+        position.hasContentDimensions &&
+        position.minScrollExtent == 0 &&
+        previousOffset >= extent &&
+        _actualScrollOffset >= extent) {
+      return;
+    }
+    // A revision rather than a cached offset avoids missing a frame when
+    // a newly expanded viewport reveals an offset we previously notified.
+    _parallaxRevision.value++;
   }
 
   void _activateCurrent() {
@@ -374,7 +410,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     _transitionController.dispose();
     _fillController.dispose();
     widget.scrollController?.removeListener(_onParentScroll);
-    _scrollOffset.dispose();
+    _parallaxRevision.dispose();
     _currentIndexNotifier.dispose();
     _carouselFocusNode.dispose();
     super.dispose();
@@ -395,14 +431,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     return HomeHeroFrame(
       builder: (context, heroHeight) => VisibilityDetector(
         key: const Key('explore-carousel-visibility'),
-        // Visibility is still tracked — but only to gate the 5s auto-advance
-        // timer (so we don't fire page transitions for an audience that
-        // isn't watching). Parallax offset updates ignore this flag; see
-        // [_onParentScroll] for the rationale.
+        // Visibility is tracked only to gate the 5s auto-advance timer.
+        // Parallax ignores this throttled flag; see [_onParentScroll].
         onVisibilityChanged: (info) {
           final visible = info.visibleFraction > 0.1;
           if (visible != _isVisibleOnScreen && mounted) {
-            setState(() => _isVisibleOnScreen = visible);
+            // Visibility changes the clock, not the carousel's widget tree.
+            _isVisibleOnScreen = visible;
             _syncAutoplay();
           }
         },
@@ -592,6 +627,13 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
   }
 
   Widget _buildCarouselStack(double height, {required bool isDesktop}) {
+    // Update once with the current frame, never from an outgoing slide's
+    // retained builder. Include any portrait status-bar band; without one
+    // this conservative cutoff only stops a little later than necessary.
+    _leadingParallaxExtent =
+        widget.scrollController != null && widget.parallaxStartsAtScrollOrigin
+        ? height + ArtworkStatusBarBand.heightOf(context)
+        : null;
     final content = Stack(
       children: [
         // Previous slide (exiting) — only during transition
@@ -758,7 +800,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       theme: theme,
     );
 
-    return CardsWrapper(
+    final slide = CardsWrapper(
       key: slideKey,
       scaleFactor: 1.0,
       onTap: () {
@@ -772,6 +814,18 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       child: parallax
           ? RepaintBoundary(child: Builder(builder: buildSlide))
           : buildSlide(context),
+    );
+    // The current hero and the immediately adjacent selection are useful
+    // warm candidates; don't prefetch the whole carousel as it loads.
+    final movies = widget.movies;
+    return NativeDetailsWarmup(
+      item: movie,
+      group: (movies, index),
+      nearbyItems: () => [
+        if (index == _currentSlide && movies.length > 1)
+          movies[(index + 1) % movies.length],
+      ],
+      child: slide,
     );
   }
 
@@ -789,13 +843,29 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required Color scaffoldColor,
     required ThemeData theme,
   }) {
-    // Prefer the wide banner and use the known catalogue poster only if
-    // there is no banner or its image fails.
+    final cinematic =
+        widget.cinematicAnimeDetails && supportsCinematicAnimeArtwork(movie);
+    // Home's wide Hero remains banner-first, even on a portrait phone.
+    // The optional mode uses only catalogue-proven artwork, so an unavailable
+    // banner can fall back to a catalogue poster but never start an external
+    // picture search or use another widget's cached AniList/AniZip result.
+    final nativeUrls = cinematic
+        ? <String>{
+            for (final candidate in animeCinematicNativeArtworkCandidates(
+              movie,
+              portrait: false,
+            ))
+              candidate.isPoster
+                  ? candidate.url
+                  : storyblokAtStoredWidth(
+                      candidate.url,
+                      maxWidth: storyblokBannerWidth,
+                    ),
+          }.toList(growable: false)
+        : const <String>[];
+    // Keep the original non-cinematic picture choice unchanged.
     final banner = movie.bannerUrl?.trim();
     final poster = movie.posterImageUrl.trim();
-    // Asked for at the size it was uploaded at. The catalog's URLs carry a
-    // rendition directive — often 576px wide — which is invisible on a card
-    // and plain on a banner drawn the width of the window.
     final imageUrl = banner == null || banner.isEmpty
         ? poster
         : storyblokAtStoredWidth(banner, maxWidth: storyblokBannerWidth);
@@ -835,9 +905,59 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             ),
           ),
         );
+        Widget directFallback(
+          String url,
+          Widget Function() onFailure, {
+          bool nativeOnly = false,
+        }) => OctoImage(
+          key: ValueKey<String>(
+            nativeOnly ? 'hero-native-artwork:$url' : 'hero-fallback-$url',
+          ),
+          image:
+              !kIsWeb &&
+                      defaultTargetPlatform != TargetPlatform.windows &&
+                      decodeWidth != null
+                  ? (nativeOnly
+                        ? QueuedPosterImageProvider.quietPosterDisk(url)
+                        : QueuedPosterImageProvider.posterDiskWithProgress(url))
+                  : CachedNetworkImageProvider(
+                      url,
+                      cacheManager: posterCacheManager,
+                    ),
+          fit: BoxFit.cover,
+          memCacheWidth: decodeWidth,
+          filterQuality: FilterQuality.medium,
+          fadeInDuration: const Duration(milliseconds: 120),
+          fadeOutDuration: Duration.zero,
+          placeholderBuilder: (_) => blank(),
+          errorBuilder: (_, _, _) => onFailure(),
+        );
+        if (cinematic) {
+          return ValueListenableBuilder<bool>(
+            valueListenable: malArtworkUnreachable,
+            builder: (_, malBlocked, _) {
+              Widget nativeAt(int index) {
+                while (index < nativeUrls.length) {
+                  final url = nativeUrls[index++];
+                  if (malBlocked && isMalArtworkUrl(url)) continue;
+                  final next = index;
+                  return directFallback(
+                    url,
+                    () => nativeAt(next),
+                    nativeOnly: true,
+                  );
+                }
+                return missing();
+              }
+
+              return nativeAt(0);
+            },
+          );
+        }
         return FallbackPosterImage(
           imageUrl: imageUrl,
-          // A banner lookup still has priority when this preference is on.
+          // Static hero placeholders already use this native path in Details.
+          quietNativeDisk: true,
           preferBanner: true,
           malId: movie.artworkLookupMalId,
           title: movie.artworkLookupTitle,
@@ -847,19 +967,8 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           placeholder: (_) => blank(),
           errorWidget: (_) =>
               poster.isEmpty || poster == imageUrl || poster == banner
-              ? missing()
-              : CachedNetworkImage(
-                  key: ValueKey<String>('hero-fallback-$poster'),
-                  imageUrl: poster,
-                  cacheManager: posterCacheManager,
-                  fit: BoxFit.cover,
-                  memCacheWidth: decodeWidth,
-                  filterQuality: FilterQuality.medium,
-                  fadeInDuration: const Duration(milliseconds: 120),
-                  fadeOutDuration: Duration.zero,
-                  placeholder: (_, _) => blank(),
-                  errorWidget: (_, _, _) => missing(),
-                ),
+                  ? missing()
+                  : directFallback(poster, missing),
         );
       },
     );
@@ -917,6 +1026,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       movie: movie,
       theme: theme,
       context: context,
+      cinematic: cinematic,
     );
 
     // Keep the art edge to edge, but never place the title or actions in
@@ -924,62 +1034,80 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     final safe = MediaQuery.paddingOf(context);
     // Keep an 8dp gap beside each desktop navigation target.
     final captionInset = isDesktop && widget.movies.length > 1 ? 64.0 : 24.0;
-
-    Widget placeLayers(double scrollOffset) {
-      final parallaxOffset = scrollOffset * 0.1;
-      final contentOffset = -scrollOffset * 0.2;
-      final opacity = parallax
-          ? (1.0 - (scrollOffset / (height * 0.5))).clamp(0.0, 1.0)
-          : 1.0;
-      // Painting opacity zero alone still permits both taps and descendant
-      // focus. Keep the mounted logo/text while removing the dormant actions.
-      final hidden = opacity <= 0;
-      final visibleContent = opacity >= 0.999
-          ? content
-          : Opacity(opacity: opacity, child: content);
-      final interactiveContent = parallax
-          ? ExcludeFocus(
-              excluding: hidden,
-              child: IgnorePointer(ignoring: hidden, child: visibleContent),
-            )
-          : visibleContent;
-      return ClipRect(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Positioned(
-              top: -bleed + parallaxOffset,
-              bottom: -bleed - parallaxOffset,
-              left: 0,
-              right: 0,
-              child: artwork,
-            ),
-            Positioned(
-              top: -bleed + parallaxOffset,
-              bottom: -bleed - parallaxOffset,
-              left: 0,
-              right: 0,
-              child: gradient,
-            ),
-            feather,
-            Positioned(
-              left: safe.left + captionInset,
-              right: safe.right + captionInset,
-              bottom: 48,
-              child: Transform.translate(
-                offset: Offset(0, contentOffset),
-                child: interactiveContent,
-              ),
-            ),
-          ],
-        ),
-      );
+    // The title takes the former genre slot, without covering the progress
+    // dots or the readable counter used when the full rail doesn't fit.
+    var captionBottom = 48.0;
+    if (cinematic && !isDesktop) {
+      final compactCounter =
+          widget.movies.length > 1 &&
+          _ProgressDotState.totalWidth(widget.movies.length) + 24 > size.width;
+      captionBottom = compactCounter
+          ? math.max(30.0, 26.0 + MediaQuery.textScalerOf(context).scale(11))
+          : 30.0;
     }
 
-    if (!parallax) return placeLayers(0);
-    return ValueListenableBuilder<double>(
-      valueListenable: _scrollOffset,
-      builder: (context, scrollOffset, _) => placeLayers(scrollOffset),
+    final backdrop = Stack(fit: StackFit.expand, children: [artwork, gradient]);
+    // The two opposing inset changes used to relayout the stack at every
+    // scroll tick without resizing the backdrop. Keep the same bleed and
+    // translate it in paint instead. The feather remains fixed to the frame.
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            top: -bleed,
+            bottom: -bleed,
+            left: 0,
+            right: 0,
+            child: parallax
+                ? ValueListenableBuilder<int>(
+                    valueListenable: _parallaxRevision,
+                    child: backdrop,
+                    // Read the real offset, not an old notification value.
+                    // If a larger frame is revealed during resize,
+                    // its first rebuilt paint is correct without waiting
+                    // for even one more scroll/visibility notification.
+                    builder: (context, _, child) =>
+                        Transform.translate(
+                          offset: Offset(0, _actualScrollOffset * 0.1),
+                          child: child,
+                        ),
+                  )
+                : backdrop,
+          ),
+          feather,
+          Positioned(
+            left: safe.left + captionInset,
+            right: safe.right + captionInset,
+            bottom: captionBottom,
+            child: parallax
+                ? ValueListenableBuilder<int>(
+                    valueListenable: _parallaxRevision,
+                    child: content,
+                    builder: (context, _, child) {
+                      final scrollOffset = _actualScrollOffset;
+                      final opacity = (1.0 - (scrollOffset / (height * 0.5)))
+                          .clamp(0.0, 1.0);
+                      // A zero-opacity caption must not accept taps or focus.
+                      final hidden = opacity <= 0;
+                      return Transform.translate(
+                        offset: Offset(0, -scrollOffset * 0.2),
+                        child: ExcludeFocus(
+                          excluding: hidden,
+                          child: IgnorePointer(
+                            ignoring: hidden,
+                            child: opacity >= 0.999
+                                ? child
+                                : Opacity(opacity: opacity, child: child),
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                : content,
+          ),
+        ],
+      ),
     );
   }
 
@@ -989,6 +1117,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     required MultimediaItem movie,
     required ThemeData theme,
     required BuildContext context,
+    required bool cinematic,
   }) {
     final logoUrl = movie.logoUrl?.trim();
     final name = catalogDisplayTitle(context, movie).trim();
@@ -1008,6 +1137,20 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         context.isHandsetLandscape ||
         (context.isDesktopLandscape && size.height < 560);
     final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+    final cinematicLogoHeight = cinematic
+        ? math.min(
+            height * 0.4,
+            compactLandscape ? 72.0 : (isDesktop ? 120.0 : 84.0),
+          )
+        : 0.0;
+    final cinematicTitleHeight = cinematic
+        ? math.max(
+            MediaQuery.textScalerOf(context).scale(
+              _titleFontSize(isDesktop, compactLandscape),
+            ) * 1.2,
+            cinematicLogoHeight,
+          ) + LayoutConstants.spacingXs
+        : 0.0;
     final synopsis = isDesktop ? movie.description?.trim() ?? '' : '';
     int synopsisLines = 0;
     if (synopsis.isNotEmpty) {
@@ -1015,7 +1158,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
       // any remaining room for the optional summary rather than clipping
       // the start of the stack behind the artwork edge.
       final scaler = MediaQuery.textScalerOf(context);
-      final titleHeight = hasLogo
+      final titleHeight = cinematic
+          ? cinematicTitleHeight
+          : hasLogo
           ? compactLandscape
                 ? 88 + LayoutConstants.spacingSm
                 : 140 + LayoutConstants.spacingLg
@@ -1045,7 +1190,24 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.center,
       children: [
-        if (hasLogo)
+        if (cinematic)
+          HomeHeroCinematicTitle(
+            item: movie,
+            title: title,
+            height: cinematicTitleHeight,
+            logoHeight: cinematicLogoHeight,
+            maxLogoWidth: compactLandscape ? 220 : (isDesktop ? 360 : 300),
+            alignment: isDesktop
+                ? AlignmentDirectional.bottomStart
+                : Alignment.bottomCenter,
+            fallback: _buildTitleFallback(
+              context,
+              title,
+              isDesktop: isDesktop,
+              compactLandscape: compactLandscape,
+            ),
+          )
+        else if (hasLogo)
           Padding(
             padding: EdgeInsets.only(
               bottom: compactLandscape
@@ -1066,7 +1228,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
             isDesktop: isDesktop,
             compactLandscape: compactLandscape,
           ),
-        if (genres.isNotEmpty)
+        if (!cinematic && genres.isNotEmpty)
           // Under the name and on the same edge as it. Pinned left to right
           // in a box the width of the window, the line ran to the far side
           // of the screen from the title it belongs to.
@@ -1244,16 +1406,21 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     }
     return ArtworkDecode(
       paintedWidth: logoWidth,
-      builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-        imageUrl: logoUrl,
+      // The finite contain-fit logo already has display-width headroom in
+      // High; avoid decoding the full raster on smaller native displays.
+      sizeHighQualityToDisplay: !kIsWeb,
+      builder: (BuildContext context, int? decodeWidth) => OctoImage(
+        image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+            ? QueuedPosterImageProvider.defaultCacheDisk(logoUrl)
+            : CachedNetworkImageProvider(logoUrl),
         height: logoHeight,
         width: logoWidth,
         memCacheWidth: decodeWidth,
         fit: BoxFit.contain,
         alignment: Alignment.bottomCenter,
-        placeholder: (context, url) =>
+        placeholderBuilder: (context) =>
             SizedBox(height: logoHeight, width: logoWidth),
-        errorWidget: (context, url, error) => _buildTitleFallback(
+        errorBuilder: (context, error, stackTrace) => _buildTitleFallback(
           context,
           title,
           isDesktop: isDesktop,
@@ -1282,7 +1449,7 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: Colors.white,
-          fontSize: compactLandscape ? 18 : (isDesktop ? 26 : 19),
+          fontSize: _titleFontSize(isDesktop, compactLandscape),
           // Match MultimediaCard title typography: use the app's default
           // font face with the same semibold weight and line height.
           fontWeight: FontWeight.w600,
@@ -1293,6 +1460,9 @@ class _HomeHeroCarouselState extends ConsumerState<HomeHeroCarousel>
     );
   }
 }
+
+double _titleFontSize(bool isDesktop, bool compactLandscape) =>
+    compactLandscape ? 18 : (isDesktop ? 26 : 19);
 
 /// The two posters scale as they crossfade, but their contents rarely change.
 /// Retain the slide in the transform layer itself, only during the transition.

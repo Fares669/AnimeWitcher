@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../account/account_providers.dart';
@@ -67,8 +68,13 @@ final class MangaReadingProgress {
   };
 
   factory MangaReadingProgress.fromJson(Map<String, Object?> json) {
-    int readInt(String key) =>
-        int.tryParse(json[key]?.toString() ?? '') ?? 0;
+    int readInt(String key) {
+      final raw = json[key];
+      // Native integers already round-trip through their decimal string.
+      // Keep legacy coercion (and web's numeric representation) unchanged.
+      if (!kIsWeb && raw is int) return raw;
+      return int.tryParse(raw?.toString() ?? '') ?? 0;
+    }
 
     return MangaReadingProgress(
       mangaId: json['mangaId']?.toString().trim() ?? '',
@@ -89,16 +95,19 @@ class MangaReadingRepository {
     MangaCloudReadSync? syncReadStates,
     MangaCloudReadSync? enqueueReadStates,
     void Function()? onChanged,
+    JsonDecoder localDecoder = const JsonDecoder(),
   }) : _isCloudRead = isCloudRead,
        _syncReadStates = syncReadStates,
        _enqueueReadStates = enqueueReadStates,
-       _onChanged = onChanged;
+       _onChanged = onChanged,
+       _localDecoder = localDecoder;
 
   final StorageService _storage;
   final MangaCloudReadLookup? _isCloudRead;
   final MangaCloudReadSync? _syncReadStates;
   final MangaCloudReadSync? _enqueueReadStates;
   final void Function()? _onChanged;
+  final JsonDecoder _localDecoder;
 
   // Only remember one normalized storage key. Saving another page of the
   // same chapter still reads and writes fresh storage as before.
@@ -128,6 +137,71 @@ class MangaReadingRepository {
   static const _recentLocalMaxRawLength = 2048;
   final _recentLocal = <String, MangaReadingProgress>{};
 
+  // The unread filter visits more chapters than the visible progress model
+  // cache. Retain only validated local flags and their exact stored text,
+  // bounded both by entry count and by the aggregate key/text length.
+  static const _readFlagLimit = 256;
+  static const _readFlagCodeUnitBudget = 64 * 1024;
+  static final _plainJsonMapType = <String, dynamic>{}.runtimeType;
+  final _readFlags = <String, ({String raw, bool isRead})>{};
+  int _readFlagCodeUnits = 0;
+
+  @visibleForTesting
+  ({int rows, int codeUnits}) get debugLocalReadFlagCacheSize => (
+    rows: _readFlags.length,
+    codeUnits: _readFlags.entries.fold<int>(
+      0,
+      (sum, entry) => sum + entry.key.length + entry.value.raw.length,
+    ),
+  );
+
+  void _forgetReadFlag(String key) {
+    final previous = _readFlags.remove(key);
+    if (previous != null) {
+      _readFlagCodeUnits -= key.length + previous.raw.length;
+    }
+  }
+
+  void _rememberReadFlag(String key, String raw, bool isRead) {
+    final weight = key.length + raw.length;
+    if (weight > _readFlagCodeUnitBudget) return;
+    _forgetReadFlag(key);
+    while (_readFlags.length >= _readFlagLimit ||
+        _readFlagCodeUnits + weight > _readFlagCodeUnitBudget) {
+      _forgetReadFlag(_readFlags.keys.first);
+    }
+    _readFlags[key] = (raw: raw, isRead: isRead);
+    _readFlagCodeUnits += weight;
+  }
+
+  // Only this app's standard, normalized writer shape is eligible. Legacy
+  // coercion, unusual decoder maps and failed validation keep the old path.
+  bool _isTypedReadFlagRow(
+    Map<dynamic, dynamic> row,
+    String mangaId,
+    String chapterId,
+  ) {
+    if (row.runtimeType != _plainJsonMapType || row.length != 7) return false;
+    final storedMangaId = row['mangaId'];
+    final storedChapterId = row['chapterId'];
+    final pageIndex = row['pageIndex'];
+    final pageCount = row['pageCount'];
+    return storedMangaId is String &&
+        storedMangaId.trim().isNotEmpty &&
+        storedMangaId.trim() == mangaId.trim() &&
+        storedChapterId is String &&
+        storedChapterId.trim().isNotEmpty &&
+        storedChapterId.trim() == chapterId.trim() &&
+        pageIndex is int &&
+        pageCount is int &&
+        pageCount >= 0 &&
+        pageIndex >= 0 &&
+        pageIndex <= (pageCount == 0 ? 0 : pageCount - 1) &&
+        row['updatedAt'] is int &&
+        row['isRead'] is bool &&
+        row['isBookmarked'] is bool;
+  }
+
   MangaReadingProgress? _local(
     String mangaId,
     String chapterId, {
@@ -142,10 +216,16 @@ class MangaReadingRepository {
     }
     if (raw.trim().isEmpty) return null;
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = _localDecoder.convert(raw);
       if (decoded is! Map) return null;
       final progress = MangaReadingProgress.fromJson(
-        Map<String, Object?>.from(decoded),
+        // The default decoder owns these fresh JSON fields. Hydration only
+        // reads scalars; a second map is unnecessary. Revivers and custom
+        // decoders still need the original defensive snapshot.
+        identical(_localDecoder, const JsonDecoder()) &&
+                decoded is Map<String, dynamic>
+            ? decoded
+            : Map<String, Object?>.from(decoded),
       );
       if (progress.mangaId.isEmpty || progress.chapterId.isEmpty) return null;
       if (cacheable) {
@@ -167,11 +247,30 @@ class MangaReadingRepository {
       _localReadFlag(mangaId, chapterId);
 
   bool _localReadFlag(String mangaId, String chapterId) {
-    final raw = _storage.getString(_key(mangaId, chapterId));
-    if (raw == null || raw.trim().isEmpty) return false;
+    final key = _key(mangaId, chapterId);
+    final raw = _storage.getString(key);
+    var flag = _readFlags[key];
+    if (flag != null && flag.raw != raw) {
+      _forgetReadFlag(key);
+      flag = null;
+    }
+    if (raw == null) return false;
+    if (raw.length <= _recentLocalMaxRawLength) {
+      final cached = _recentLocal[raw];
+      if (cached != null) return cached.isRead;
+      if (flag != null) return flag.isRead;
+    }
+    if (raw.trim().isEmpty) return false;
     try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['isRead'] != true) return false;
+      final decoded = _localDecoder.convert(raw);
+      if (decoded is! Map) return false;
+      if (raw.length <= _recentLocalMaxRawLength &&
+          _isTypedReadFlagRow(decoded, mangaId, chapterId)) {
+        final isRead = decoded['isRead'] == true;
+        _rememberReadFlag(key, raw, isRead);
+        return isRead;
+      }
+      if (decoded['isRead'] != true) return false;
 
       // Range badges and the unread filter do not need a page position,
       // timestamp or bookmark. For our own stored shape, validate the ID
@@ -239,14 +338,22 @@ class MangaReadingRepository {
     final pageCount = progress.pageCount < 0 ? 0 : progress.pageCount;
     final maxPage = pageCount <= 0 ? 0 : pageCount - 1;
     final pageIndex = progress.pageIndex.clamp(0, maxPage).toInt();
+    // The final progress model is immutable and this private result is only
+    // serialized or read for scalar sync fields. Normal native checkpoints
+    // need no second model. Keep the old clamp/copy for changed values and
+    // for the web's numeric representation.
+    if (!kIsWeb &&
+        pageIndex == progress.pageIndex &&
+        pageCount == progress.pageCount) {
+      return progress;
+    }
     return progress.copyWith(pageIndex: pageIndex, pageCount: pageCount);
   }
 
-  Future<void> _write(MangaReadingProgress progress) {
-    return _storage.setString(
-      _key(progress.mangaId, progress.chapterId),
-      jsonEncode(progress.toJson()),
-    );
+  Future<void> _write(MangaReadingProgress progress) async {
+    final key = _key(progress.mangaId, progress.chapterId);
+    await _storage.setString(key, jsonEncode(progress.toJson()));
+    _forgetReadFlag(key);
   }
 
   Future<void> _sync(
@@ -268,14 +375,17 @@ class MangaReadingRepository {
   }
 
   Future<void> save(MangaReadingProgress progress) async {
-    final previous = _local(progress.mangaId, progress.chapterId);
+    // The prior row is needed only for its local completion bit. Always
+    // re-read its raw storage value; a previously decoded identical row
+    // (for example markRead's current chapter) need not be parsed again.
+    final previousRead = _localReadFlag(progress.mangaId, progress.chapterId);
     final cloudRead =
         _isCloudRead?.call(progress.mangaId, progress.chapterId) ?? false;
     final normalized = _normalize(progress);
     await _write(normalized);
     _onChanged?.call();
 
-    if (normalized.isRead && previous?.isRead != true && !cloudRead) {
+    if (normalized.isRead && !previousRead && !cloudRead) {
       await _sync(
         normalized.mangaId,
         <String>[normalized.chapterId],
@@ -328,7 +438,7 @@ class MangaReadingRepository {
     String chapterId, {
     int pageCount = 1,
   }) async {
-    final current = _local(mangaId, chapterId);
+    final current = _local(mangaId, chapterId, reuseDecoded: true);
     final count = current == null || current.pageCount <= 0
         ? pageCount.clamp(1, 1 << 30).toInt()
         : current.pageCount;

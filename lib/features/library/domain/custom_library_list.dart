@@ -445,23 +445,38 @@ String _sanitizedPosterUrl(String raw) {
 String? customListAnimeId(MultimediaItem item) {
   if (!isAnimeWitcherAccountItem(item)) return null;
   final type = item.contentType;
-  if (type != MultimediaContentType.anime &&
-      type != MultimediaContentType.movie &&
-      type != MultimediaContentType.series) {
-    return null;
-  }
-  final uri = safeTryParseUri(item.url);
+  if (!_isCustomListContentType(type)) return null;
+  return _nativeCustomListAnimeId(item.url);
+}
+
+bool _isCustomListContentType(MultimediaContentType type) =>
+    type == MultimediaContentType.anime ||
+    type == MultimediaContentType.movie ||
+    type == MultimediaContentType.series;
+
+String? _nativeCustomListAnimeId(String url) {
+  final uri = safeTryParseUri(url);
   if (uri == null ||
       (uri.scheme != 'https' && uri.scheme != 'http') ||
       uri.userInfo.isNotEmpty ||
       (uri.host != 'animewitcher.com' && uri.host != 'www.animewitcher.com')) {
     return null;
   }
-  final segments = uri.pathSegments.where((value) => value.isNotEmpty).toList();
-  if (segments.length != 2 || segments.first.toLowerCase() != 'watch') {
+  // Preserve the legacy tolerance for empty separators. Read every decoded
+  // segment as before, but only keep the two endpoints and the count.
+  var count = 0;
+  var first = '';
+  var last = '';
+  for (final value in uri.pathSegments) {
+    if (value.isEmpty) continue;
+    if (count == 0) first = value;
+    last = value;
+    count++;
+  }
+  if (count != 2 || first.toLowerCase() != 'watch') {
     return null;
   }
-  final id = segments.last.trim();
+  final id = last.trim();
   if (id.isEmpty || id == '.' || id == '..' || _invalidNativeId.hasMatch(id)) {
     return null;
   }
@@ -473,12 +488,14 @@ String? customListAnimeId(MultimediaItem item) {
 String? customListTitleKey(MultimediaItem item) {
   final id = customListAnimeId(item);
   if (id == null) return null;
-  return Uri(
-    scheme: 'https',
-    host: 'animewitcher.com',
-    pathSegments: ['watch', id],
-  ).toString();
+  return _nativeCustomListTitleKey(id);
 }
+
+String _nativeCustomListTitleKey(String id) => Uri(
+      scheme: 'https',
+      host: 'animewitcher.com',
+      pathSegments: ['watch', id],
+    ).toString();
 
 /// Persist only public card fields. Never retain the source object's streams,
 /// headers, recommendations or other native/third-party account data.
@@ -496,6 +513,32 @@ MultimediaItem? customListTitleSnapshot(MultimediaItem item) {
   );
 }
 
+/// Projects a remote native anime list row whose fields were already decoded.
+/// The caller supplies the native watch URL, not an arbitrary provider item.
+/// Keep the same route and artwork validation without building a throwaway
+/// multimedia card before constructing the persisted snapshot.
+MultimediaItem? customListNativeAnimeCardSnapshot({
+  required String title,
+  required String url,
+  required String posterUrl,
+  required int? year,
+}) {
+  final id = _nativeCustomListAnimeId(url);
+  final key = id == null ? null : _nativeCustomListTitleKey(id);
+  final trimmed = title.trim();
+  if (key == null || trimmed.isEmpty) return null;
+  return MultimediaItem(
+    title: trimmed,
+    url: key,
+    posterUrl: _sanitizedPosterUrl(posterUrl),
+    contentType: MultimediaContentType.anime,
+    provider: animeWitcherNativeProviderId,
+    year: year,
+  );
+}
+
+final _storedContentTypes = MultimediaContentType.values.asNameMap();
+
 MultimediaItem? _storedTitle(Object? row) {
   if (row is! Map<String, Object?> ||
       row['title'] is! String ||
@@ -506,23 +549,34 @@ MultimediaItem? _storedTitle(Object? row) {
     throw const FormatException('Invalid custom list item');
   }
   final typeName = row['type'];
-  final type = MultimediaContentType.values.asNameMap()[typeName];
+  final type = _storedContentTypes[typeName];
   if (type == null) {
     throw const FormatException('Invalid custom list item type');
   }
   // Gracefully drop legacy device-local manga entries from earlier versions
   // because AnimeWitcher custom lists support anime only.
   if (type == MultimediaContentType.manga) return null;
-  final value = customListTitleSnapshot(
-    MultimediaItem(
-      title: row['title']! as String,
-      url: row['url']! as String,
-      posterUrl: row['posterUrl']! as String,
-      contentType: type,
-      provider: animeWitcherNativeProviderId,
-      year: row['year'] as int?,
-    ),
+  // Extract the same fields in the same order as the previous input model.
+  // Stored rows are always native; apply the shared identity and sanitizing
+  // rules directly rather than constructing a temporary full multimedia card.
+  final title = row['title']! as String;
+  final url = row['url']! as String;
+  final posterUrl = row['posterUrl']! as String;
+  final year = row['year'] as int?;
+  final id = _isCustomListContentType(type)
+      ? _nativeCustomListAnimeId(url)
+      : null;
+  final key = id == null ? null : _nativeCustomListTitleKey(id);
+  final trimmedTitle = title.trim();
+  if (key == null || trimmedTitle.isEmpty) {
+    throw const FormatException('Invalid native list item');
+  }
+  return MultimediaItem(
+    title: trimmedTitle,
+    url: key,
+    posterUrl: _sanitizedPosterUrl(posterUrl),
+    contentType: type,
+    provider: animeWitcherNativeProviderId,
+    year: year,
   );
-  if (value == null) throw const FormatException('Invalid native list item');
-  return value;
 }

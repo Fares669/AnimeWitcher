@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -12,13 +13,17 @@ import '../../../core/domain/entity/manga.dart';
 import '../../../core/utils/local_file_io.dart';
 
 class MangaReaderPageCache {
-  MangaReaderPageCache({Directory? cacheDirectory})
-    : _customCacheDirectory = cacheDirectory;
+  MangaReaderPageCache({
+    Directory? cacheDirectory,
+    void Function(int bytes)? debugOnWorkerStagingBytes,
+  }) : _customCacheDirectory = cacheDirectory,
+       _debugOnWorkerStagingBytes = debugOnWorkerStagingBytes;
 
   static const String cacheFolderName = 'manga_reader_chapter_cache';
   static const int maxCacheSizeBytes = 100 * 1024 * 1024;
 
   final Directory? _customCacheDirectory;
+  final void Function(int bytes)? _debugOnWorkerStagingBytes;
   Future<Directory>? _temporaryCacheDirectory;
   _PageCacheMaintenance? _lastMaintenance;
   static int _temporaryFileId = 0;
@@ -31,7 +36,11 @@ class MangaReaderPageCache {
         null,
       );
 
-  final _recentReadablePath = List<String?>.filled(8, null);
+  static const _largeCacheBytes = 256 * 1024;
+  // The hint selects an execution lane, not a cached result. Every get
+  // reads the current file and checks its actual size and expiration.
+  final _recentReadable =
+      List<({String path, bool large})?>.filled(8, null);
 
   Future<Directory> _directory() async {
     final custom = _customCacheDirectory;
@@ -98,19 +107,47 @@ class MangaReaderPageCache {
     try {
       final file = await _file(mangaId, chapter);
       attemptedPath = file.path;
-      if (_recentReadablePath[slot] != attemptedPath && !await file.exists()) {
-        return null;
+      final known = _recentReadable[slot];
+      var useWorker = known != null && known.path == attemptedPath && known.large;
+      if (known?.path != attemptedPath) {
+        if (IOOverrides.current != null) {
+          // Preserve the caller's filesystem and original probe semantics.
+          if (!await file.exists()) return null;
+        } else {
+          // The cold path already probes the file. Ask for its length
+          // instead of presence so even a first large read uses bounded
+          // worker staging. This is a lane hint, never cached content.
+          try {
+            useWorker = await file.length() >= _largeCacheBytes;
+          } on FileSystemException {
+            return null;
+          }
+        }
+      }
+      if (useWorker) {
+        // Read and decode directly on the existing worker lane. Do not
+        // allocate raw bytes on the reader isolate, then copy them into
+        // TransferableTypedData, merely to deliver this same local file.
+        final result = await _readLargeCachedPageFile(file.path);
+        _debugOnWorkerStagingBytes?.call(result.stagingBytes);
+        _recentReadable[slot] = (
+          path: file.path,
+          large: result.byteCount >= _largeCacheBytes,
+        );
+        return result.pages;
       }
       final bytes = await file.readAsBytes();
-      _recentReadablePath[slot] = attemptedPath;
-      if (bytes.length < 256 * 1024) {
+      final large = bytes.length >= _largeCacheBytes;
+      _recentReadable[slot] = (path: file.path, large: large);
+      if (!large) {
         return _decodeCachedPages(utf8.decode(bytes));
       }
       final transfer = TransferableTypedData.fromList([bytes]);
       return await _decodeLargeCachedPageBytes(transfer);
     } catch (_) {
-      if (attemptedPath != null && _recentReadablePath[slot] == attemptedPath) {
-        _recentReadablePath[slot] = null;
+      if (attemptedPath != null &&
+          _recentReadable[slot]?.path == attemptedPath) {
+        _recentReadable[slot] = null;
       }
       return null;
     }
@@ -136,25 +173,32 @@ class MangaReaderPageCache {
           '${file.path}.$pid.${stamp.microsecondsSinceEpoch}.$id.tmp',
         );
         try {
+          final int byteCount;
           if (_needsEncodingWorker(pages)) {
-            await _writeLargeCachePages(
+            byteCount = await _writeLargeCachePages(
               temp.path,
               stamp.millisecondsSinceEpoch,
               chapter.url,
               pages,
             );
           } else {
-            await temp.writeAsBytes(
-              _encodeCachePages(
-                stamp.millisecondsSinceEpoch,
-                chapter.url,
-                pages,
-              ),
-              flush: true,
+            final bytes = _encodeCachePages(
+              stamp.millisecondsSinceEpoch,
+              chapter.url,
+              pages,
             );
+            byteCount = bytes.length;
+            await temp.writeAsBytes(bytes, flush: true);
           }
           // The published name is never a partially written JSON file.
           await temp.rename(file.path);
+          final slot = _slot(chapter);
+          final large = byteCount >= _largeCacheBytes;
+          // A successful large publication already establishes its size.
+          // Keep the existing cold small-file behavior.
+          if (large || _recentReadable[slot]?.path == file.path) {
+            _recentReadable[slot] = (path: file.path, large: large);
+          }
         } catch (_) {
           try {
             await temp.delete();
@@ -345,7 +389,7 @@ List<int> _encodeCachePages(int stamp, String url, List<MangaPage> pages) =>
 
 // The encoder pushes bounded chunks straight to the worker-owned file.
 // Atomic replacement and maintenance remain on the serialized caller path.
-Future<void> _writeLargeCachePages(
+Future<int> _writeLargeCachePages(
   String path,
   int stamp,
   String url,
@@ -353,15 +397,17 @@ Future<void> _writeLargeCachePages(
 ) => runLocalFileIo(() {
   final output = File(path).openSync(mode: FileMode.write);
   try {
+    final sink = _CacheFileSink(output);
     final encoder = JsonUtf8Encoder(
       null,
       _encodeMangaPage,
       64 * 1024,
-    ).startChunkedConversion(_CacheFileSink(output));
+    ).startChunkedConversion(sink);
     encoder
       ..add(_cachePageObject(stamp, url, pages))
       ..close();
     output.flushSync();
+    return sink.byteCount;
   } finally {
     output.closeSync();
   }
@@ -370,9 +416,13 @@ Future<void> _writeLargeCachePages(
 final class _CacheFileSink implements Sink<List<int>> {
   _CacheFileSink(this.file);
   final RandomAccessFile file;
+  int byteCount = 0;
 
   @override
-  void add(List<int> chunk) => file.writeFromSync(chunk);
+  void add(List<int> chunk) {
+    file.writeFromSync(chunk);
+    byteCount += chunk.length;
+  }
 
   @override
   void close() {} // The caller flushes and closes the opened file.
@@ -387,8 +437,10 @@ Map<String, Object?> _encodeMangaPage(Object? value) {
   };
 }
 
-List<MangaPage>? _decodeCachedPages(String json) {
-  final decoded = jsonDecode(json);
+List<MangaPage>? _decodeCachedPages(String json) =>
+    _decodeCachedPageObject(jsonDecode(json));
+
+List<MangaPage>? _decodeCachedPageObject(Object? decoded) {
   if (decoded is! Map) return null;
   final savedAt = decoded['timestamp'];
   if (savedAt is! int ||
@@ -431,3 +483,46 @@ Future<List<MangaPage>?> _decodeLargeCachedPageBytes(
 ) => runLocalFileIo(
   () => _decodeCachedPages(utf8.decode(bytes.materialize().asUint8List())),
 );
+
+// The path is the same hashed cache filename as the normal read, not a
+// provider URL or a retained parsed result. The worker opens it afresh.
+Future<({int byteCount, int stagingBytes, List<MangaPage>? pages})>
+_readLargeCachedPageFile(String path) => runLocalFileIo(() {
+  final file = File(path).openSync();
+  try {
+    // The JSON/UTF-8 decoders consume chunks synchronously, retaining their
+    // partial token/codepoint state between calls. Keep one raw input
+    // staging buffer rather than a full encoded file and decoded string.
+    final buffer = Uint8List(64 * 1024);
+    final decoded = _CacheJsonSink();
+    final decoder = utf8.decoder.startChunkedConversion(
+      json.decoder.startChunkedConversion(decoded),
+    );
+    var byteCount = 0;
+    while (true) {
+      final count = file.readIntoSync(buffer);
+      if (count == 0) break;
+      byteCount += count;
+      decoder.addSlice(buffer, 0, count, false);
+    }
+    // Strict decoder close rejects incomplete UTF-8 and malformed JSON.
+    decoder.close();
+    return (
+      byteCount: byteCount,
+      stagingBytes: buffer.lengthInBytes,
+      pages: _decodeCachedPageObject(decoded.value),
+    );
+  } finally {
+    file.closeSync();
+  }
+});
+
+final class _CacheJsonSink implements Sink<dynamic> {
+  Object? value;
+
+  @override
+  void add(dynamic data) => value = data;
+
+  @override
+  void close() {}
+}

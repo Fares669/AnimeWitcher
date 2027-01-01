@@ -1,3 +1,6 @@
+import 'dart:collection';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/services/download_v2/download_v2_identity.dart';
@@ -50,7 +53,12 @@ final downloadProgressProvider = Provider<Map<String, DownloadProgressData>>((
     if (data != null) result[entry.key] = data;
   }
 
-  return Map<String, DownloadProgressData>.unmodifiable(result);
+  // This freshly owned map is complete and never mutated after publication.
+  // The native VM's unmodifiable factory would copy it before wrapping it
+  // in the same read-only view. Keep the web factory's representation.
+  return kIsWeb
+      ? Map<String, DownloadProgressData>.unmodifiable(result)
+      : UnmodifiableMapView<String, DownloadProgressData>(result);
 });
 
 /// V2 deliberately keeps package child transfers opaque. The existing progress

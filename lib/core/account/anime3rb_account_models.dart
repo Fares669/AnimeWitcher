@@ -2,6 +2,16 @@ import 'dart:convert';
 
 import '../storage/library_category.dart';
 
+// Only the session decoder owns freshly decoded JSON profile fields.
+// Public map parsers still validate and take their original shallow snapshot
+// before any coercions, including for custom or malformed caller maps.
+Map<String, dynamic> _profileJsonMap(
+  Map<dynamic, dynamic> raw, {
+  required bool ownsDecodedMaps,
+}) => ownsDecodedMaps && raw is Map<String, dynamic>
+    ? raw
+    : Map<String, dynamic>.from(raw);
+
 enum Anime3rbAuthAction { signIn, register, forgotPassword }
 
 class Anime3rbListCounts {
@@ -106,9 +116,15 @@ class Anime3rbWatchingProgress {
   static Anime3rbWatchingProgress? fromJson(
     String slug,
     Object? raw,
-  ) {
+  ) => _fromJson(slug, raw, ownsDecodedMaps: false);
+
+  static Anime3rbWatchingProgress? _fromJson(
+    String slug,
+    Object? raw, {
+    required bool ownsDecodedMaps,
+  }) {
     if (slug.trim().isEmpty || raw is! Map) return null;
-    final map = Map<String, dynamic>.from(raw);
+    final map = _profileJsonMap(raw, ownsDecodedMaps: ownsDecodedMaps);
     final video = (map['video'] is num)
         ? (map['video'] as num).toInt()
         : int.tryParse(map['video']?.toString() ?? '');
@@ -294,9 +310,15 @@ class Anime3rbProfile {
       },
   };
 
-  static Anime3rbProfile? fromJson(Object? raw) {
+  static Anime3rbProfile? fromJson(Object? raw) =>
+      _fromJson(raw, ownsDecodedMaps: false);
+
+  static Anime3rbProfile? _fromJson(
+    Object? raw, {
+    required bool ownsDecodedMaps,
+  }) {
     if (raw is! Map) return null;
-    final map = Map<String, dynamic>.from(raw);
+    final map = _profileJsonMap(raw, ownsDecodedMaps: ownsDecodedMaps);
     final accountId = map['accountId']?.toString().trim() ?? '';
     final userSlug = map['userSlug']?.toString().trim() ?? '';
     final displayName = map['displayName']?.toString().trim() ?? '';
@@ -305,14 +327,20 @@ class Anime3rbProfile {
     }
     final countsRaw = map['counts'];
     final counts = countsRaw is Map
-        ? Anime3rbListCounts.fromJson(Map<String, dynamic>.from(countsRaw))
+        ? Anime3rbListCounts.fromJson(
+            _profileJsonMap(countsRaw, ownsDecodedMaps: ownsDecodedMaps),
+          )
         : const Anime3rbListCounts();
     final progressRaw = map['watchingProgress'];
     final progress = <String, Anime3rbWatchingProgress>{};
     if (progressRaw is Map) {
       for (final entry in progressRaw.entries) {
         final slug = entry.key.toString().trim();
-        final parsed = Anime3rbWatchingProgress.fromJson(slug, entry.value);
+        final parsed = Anime3rbWatchingProgress._fromJson(
+          slug,
+          entry.value,
+          ownsDecodedMaps: ownsDecodedMaps,
+        );
         if (parsed != null) progress[slug] = parsed;
       }
     }
@@ -389,7 +417,10 @@ class Anime3rbAccountSession {
       if (decoded is! Map) return null;
       final map = Map<String, dynamic>.from(decoded);
       final cookie = map['sessionCookie']?.toString().trim() ?? '';
-      final profile = Anime3rbProfile.fromJson(map['profile']);
+      final profile = Anime3rbProfile._fromJson(
+        map['profile'],
+        ownsDecodedMaps: true,
+      );
       if (cookie.isEmpty || profile == null) return null;
       return Anime3rbAccountSession(
         sessionCookie: cookie,

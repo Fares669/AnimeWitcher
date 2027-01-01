@@ -18,6 +18,8 @@ import Libgopeed
   private var persistentGlassHeaderController: ApplePersistentGlassHeaderNativeController?
   private var anime3rbWebViewChannel: FlutterMethodChannel?
   private var anime3rbWebViewBridge: Anime3rbNativeWebViewBridge?
+  private var longPressHapticsChannel: FlutterMethodChannel?
+  private let longPressHaptics = LongPressHaptics()
 
   override func application(
     _ application: UIApplication,
@@ -53,6 +55,30 @@ import Libgopeed
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     let messenger = engineBridge.applicationRegistrar.messenger()
+    // Register on the scene's engine rather than assuming AppDelegate.window
+    // is set during didFinishLaunching. The default task queue is the UI thread.
+    let hapticsRegistrar = engineBridge.pluginRegistry.registrar(
+      forPlugin: "AnimeWitcherLongPressHaptics"
+    )
+    let hapticsChannel = FlutterMethodChannel(
+      name: "com.animewitcher.app/long_press_haptics",
+      binaryMessenger: messenger
+    )
+    hapticsChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self else {
+        result(nil)
+        return
+      }
+      let candidates = [
+        hapticsRegistrar?.viewController?.viewIfLoaded,
+        self.window?.rootViewController?.viewIfLoaded,
+      ]
+      let view = candidates.compactMap { $0 }.first { $0.window != nil }
+        ?? animeWitcherTopViewController()?.viewIfLoaded
+      self.longPressHaptics.handle(call, in: view, result: result)
+    }
+    longPressHapticsChannel = hapticsChannel
+
     let orientationChannel = FlutterEventChannel(
       name: "com.animewitcher.app.player/episode_orientation",
       binaryMessenger: messenger
@@ -336,6 +362,50 @@ import Libgopeed
     }
     anime3rbWebViewChannel = anime3rbChannel
     anime3rbWebViewBridge = anime3rbBridge
+  }
+}
+
+@MainActor
+private final class LongPressHaptics {
+  private weak var hostView: UIView?
+  private var generator: UIImpactFeedbackGenerator?
+
+  func handle(_ call: FlutterMethodCall, in view: UIView?, result: FlutterResult) {
+    guard call.method == "prepareLongPress" || call.method == "confirmLongPress" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    guard let view, let window = view.window, !window.isHidden, isActive(window) else {
+      generator = nil
+      hostView = nil
+      result(nil)
+      return
+    }
+    if generator == nil || hostView !== view {
+      // iOS 17.5+ associates the feedback with the actual on-screen view.
+      // Older iOS versions use the official legacy feedback generator.
+      if #available(iOS 17.5, *) {
+        generator = UIImpactFeedbackGenerator(style: .heavy, view: view)
+      } else {
+        generator = UIImpactFeedbackGenerator(style: .heavy)
+      }
+      hostView = view
+    }
+    if call.method == "prepareLongPress" {
+      generator?.prepare()
+    } else {
+      generator?.impactOccurred()
+    }
+    // UIKit decides whether the hardware and current system settings allow
+    // feedback. Do not follow a suppressed impact with a separate vibration.
+    result(nil)
+  }
+
+  private func isActive(_ window: UIWindow) -> Bool {
+    if let scene = window.windowScene {
+      return scene.activationState == .foregroundActive
+    }
+    return UIApplication.shared.applicationState == .active
   }
 }
 

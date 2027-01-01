@@ -308,6 +308,7 @@ class _Player extends Fake implements media.Player {
   bool trackSeekLock = false;
 
   final opened = <String>[];
+  final openingHeaders = <Map<String, String>?>[];
   Completer<void>? pendingPause;
   Completer<void>? pendingOpen;
   _ReadinessNative? native;
@@ -337,7 +338,9 @@ class _Player extends Fake implements media.Player {
   media.PlatformPlayer? get platform => native;
   @override
   Future<void> open(media.Playable playable, {bool play = true}) async {
-    opened.add((playable as media.Media).uri);
+    final mediaFile = playable as media.Media;
+    opened.add(mediaFile.uri);
+    openingHeaders.add(mediaFile.httpHeaders);
     await native?.open(playable, play: play);
     if (!openEnteredSignal.isCompleted) openEnteredSignal.complete();
     await pendingOpen?.future;
@@ -493,6 +496,8 @@ class _Catalog extends AnimeWitcherProvider {
   int scheduleCalls = 0;
   int streamCalls = 0;
   Completer<List<StreamResult>>? pendingStreams;
+  void Function(String)? onExtraction;
+  Object? nextSynchronousExtractionError;
   final sourceRequests = <String>[];
   final extractions = <String>[];
   final results = <String, Future<List<StreamResult>>>{};
@@ -538,6 +543,10 @@ class _Catalog extends AnimeWitcherProvider {
   Future<List<StreamResult>> loadStreams(String url) {
     streamCalls++;
     extractions.add(url);
+    final error = nextSynchronousExtractionError;
+    nextSynchronousExtractionError = null;
+    if (error != null) throw error;
+    onExtraction?.call(url);
     return results[url] ??
         pendingStreams?.future ??
         Future.error(StateError('Local playback must not resolve sources'));
@@ -2133,6 +2142,123 @@ void main() {
       expect(await controller.switchToSource(link), isTrue);
       expect(catalog.streamCalls, 2);
       expect(player.opened.skip(1), [latest.url]);
+    });
+
+    test('rapid A B A quality choice reuses exact pending extraction', () async {
+      const stock = bool.fromEnvironment('CYCLE27_SOURCE_EXTRACTION_BASELINE');
+      final selected = latest.copyWith(headers: const {
+        'Referer': 'https://fixture.test/episode',
+        'X-Fixture-Variant': 'A',
+      });
+      final session = controller.currentState.sourceSessionId;
+      final seeksBefore = player.seeks.length;
+      final originalOpen = player.opened.single;
+      final a = gate();
+      final first = controller.switchToSource(link);
+      await flush();
+      final b = gate();
+      final second = controller.switchToSource(linkB);
+      await flush();
+      final unusedOrStock = gate();
+      final third = controller.switchToSource(link);
+      await flush();
+      expect(catalog.extractions, [link.url, linkB.url, if (stock) link.url]);
+      expect(catalog.streamCalls, stock ? 3 : 2);
+      await controller.pause();
+      b.complete([older]);
+      expect(await second, isFalse);
+      expect(player.opened, [originalOpen]);
+      expect(player.seeks, hasLength(seeksBefore));
+      a.complete([selected]);
+      unusedOrStock.complete([selected]);
+      expect(await Future.wait([first, third]), [false, true]);
+      expect(player.opened, [originalOpen, selected.url]);
+      expect(player.seeks.skip(seeksBefore), [initialTime]);
+      expect(player.openingHeaders.last?['Referer'], 'https://fixture.test/episode');
+      expect(player.openingHeaders.last?['X-Fixture-Variant'], 'A');
+      expect(controller.currentState.currentStream, same(selected));
+      expect(controller.currentState.sourceSessionId, session);
+      expect(player.state.position, initialTime);
+      expect(player.state.playing, isFalse);
+      debugPrintSynchronously('CYCLE27_SOURCE_PENDING provider_calls=${catalog.streamCalls} accepted=1 opens=${player.opened.length-1} seeks=${player.seeks.length-seeksBefore}');
+    });
+
+    test('same-link synchronous provider reentry owns the newest choice', () async {
+      const stock = bool.fromEnvironment('CYCLE27_SOURCE_EXTRACTION_BASELINE');
+      final pending = gate();
+      Future<bool>? nested;
+      catalog.onExtraction = (url) {
+        expect(url, link.url);
+        catalog.onExtraction = null;
+        nested = controller.switchToSource(link);
+      };
+      final first = controller.switchToSource(link);
+      await flush();
+      expect(nested, isNotNull);
+      expect(catalog.streamCalls, stock ? 2 : 1);
+      final seeksBefore = player.seeks.length;
+      pending.complete([latest]);
+      expect(await Future.wait([first, nested!]), [false, true]);
+      expect(player.opened.skip(1), [latest.url]);
+      expect(player.seeks.skip(seeksBefore), [initialTime]);
+    });
+
+    test('failed or completed extraction is never kept for retry', () async {
+      final a = gate();
+      final first = controller.switchToSource(link);
+      await flush();
+      final b = gate();
+      final second = controller.switchToSource(linkB);
+      await flush();
+      a.completeError(StateError('fixture old extraction failed'));
+      expect(await first, isFalse);
+      final retry = gate();
+      final third = controller.switchToSource(link);
+      await flush();
+      expect(catalog.extractions, [link.url, linkB.url, link.url]);
+      b.complete([older]);
+      expect(await second, isFalse);
+      expect(player.opened, hasLength(1));
+      retry.complete([latest]);
+      expect(await third, isTrue);
+      expect(player.opened.skip(1), [latest.url]);
+      catalog.nextSynchronousExtractionError = StateError('fixture sync failure');
+      expect(await controller.switchToSource(link), isFalse);
+      expect(player.opened, hasLength(2));
+      gate().complete([older]);
+      expect(await controller.switchToSource(link), isTrue);
+      expect(catalog.extractions, [link.url, linkB.url, link.url, link.url, link.url]);
+      expect(player.opened.skip(1), [latest.url, older.url]);
+      expect(player.state.position, initialTime);
+    });
+
+    test('retired same-link extraction cannot remove a new session request', () async {
+      final retired = gate();
+      final stale = controller.switchToSource(link);
+      await flush();
+      final previousSession = controller.currentState.sourceSessionId;
+      controller.disposeController(player: player);
+      await flush();
+      await startSource();
+      expect(controller.hasConfirmedPlaybackFrame, isTrue);
+      expect(controller.currentState.sourceSessionId, isNot(previousSession));
+      final openCount = player.opened.length;
+      final seekCount = player.seeks.length;
+      final fresh = gate();
+      final current = controller.switchToSource(link);
+      await flush();
+      expect(catalog.streamCalls, 2);
+      retired.complete([older]);
+      expect(await stale, isFalse);
+      expect(player.opened, hasLength(openCount));
+      final newer = controller.switchToSource(link);
+      await flush();
+      expect(catalog.streamCalls, 2);
+      fresh.complete([latest]);
+      expect(await Future.wait([current, newer]), [false, true]);
+      expect(player.opened.skip(openCount), [latest.url]);
+      expect(player.seeks.skip(seekCount), [initialTime]);
+      expect(controller.currentState.currentStream, same(latest));
     });
 
     test(

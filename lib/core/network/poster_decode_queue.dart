@@ -27,7 +27,9 @@ class PosterDecodeQueue {
 
   int _concurrency;
   int get concurrency => _concurrency;
-  final Queue<_DecodePermit> _waiting = Queue<_DecodePermit>();
+  // Disposing a queued codec removes its exact permit without scanning the
+  // other waiting decodes. The intrusive list still grants them in FIFO order.
+  final _waiting = LinkedList<_DecodePermit>();
   int _active = 0;
 
   @visibleForTesting
@@ -56,7 +58,8 @@ class PosterDecodeQueue {
     // Shrinking the budget lets existing native work finish. An increase or
     // release reserves available permits for queued images before newcomers.
     while (_active < _concurrency && _waiting.isNotEmpty) {
-      final next = _waiting.removeFirst();
+      final next = _waiting.first;
+      next.unlink();
       _active++;
       next._state = _PermitState.reserved;
       next._ready.complete();
@@ -66,7 +69,7 @@ class PosterDecodeQueue {
 
 enum _PermitState { waiting, reserved, running, released }
 
-class _DecodePermit {
+final class _DecodePermit extends LinkedListEntry<_DecodePermit> {
   _DecodePermit(this.queue);
   final PosterDecodeQueue queue;
   _PermitState _state = _PermitState.waiting;

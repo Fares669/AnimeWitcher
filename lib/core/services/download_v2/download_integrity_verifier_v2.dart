@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -40,6 +41,11 @@ final class DownloadIntegrityVerifierV2 {
 
   DownloadStartupIntegritySessionV2 startupSession() =>
       DownloadStartupIntegritySessionV2._(this);
+
+  /// A bounded, short-lived pool for a group of independent card checks.
+  /// Each accepted artifact still receives its own live filesystem read.
+  DownloadCardIntegritySessionV2 cardBatchSession() =>
+      DownloadCardIntegritySessionV2._(this);
 
   Future<DownloadIntegrityResult> verify(
     File file, {
@@ -88,15 +94,80 @@ final class DownloadIntegrityVerifierV2 {
   }
 }
 
+/// The details card batch waits for all its independent checks before
+/// publishing any results. Reuse a few live filesystem workers instead of
+/// launching one isolate per saved episode (up to 128 card checks at once).
+/// Nothing is retained across batches or used by direct playback.
+final class DownloadCardIntegritySessionV2 {
+  DownloadCardIntegritySessionV2._(this._verifier);
+
+  static const _workerLimit = 4;
+
+  final DownloadIntegrityVerifierV2 _verifier;
+  final _workers = <DownloadStartupIntegritySessionV2>[];
+  final _available = <DownloadStartupIntegritySessionV2>[];
+  final _waiting = Queue<Completer<DownloadStartupIntegritySessionV2>>();
+  bool _closed = false;
+
+  Future<DownloadIntegrityResult> verify(
+    File file, {
+    int? expectedBytes,
+  }) async {
+    final worker = await _acquire();
+    try {
+      return await worker.verify(file, expectedBytes: expectedBytes);
+    } finally {
+      _release(worker);
+    }
+  }
+
+  Future<DownloadStartupIntegritySessionV2> _acquire() async {
+    if (_closed) throw StateError('Card verification is closed');
+    if (_available.isNotEmpty) return _available.removeLast();
+    if (_workers.length < _workerLimit) {
+      final worker = _verifier.startupSession();
+      _workers.add(worker);
+      return worker;
+    }
+    final waiter = Completer<DownloadStartupIntegritySessionV2>();
+    _waiting.addLast(waiter);
+    return waiter.future;
+  }
+
+  void _release(DownloadStartupIntegritySessionV2 worker) {
+    if (_closed) return;
+    if (_waiting.isNotEmpty) {
+      _waiting.removeFirst().complete(worker);
+    } else {
+      _available.add(worker);
+    }
+  }
+
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    while (_waiting.isNotEmpty) {
+      _waiting.removeFirst().completeError(
+        StateError('Card verification is closed'),
+      );
+    }
+    for (final worker in _workers) {
+      worker.close();
+    }
+    _available.clear();
+    _workers.clear();
+  }
+}
+
 // These records contain only the inputs for a single filesystem read, not
 // startup destination ownership or the recovered transport.
 typedef _StartupIntegrityRequest = ({String path, int? expectedBytes});
 typedef _StartupIntegrityFailure = ({Object error, StackTrace stack});
 
-/// A serial, short-lived worker for already completed video files on startup.
-///
-/// Each request reads the live path when the manager reaches that record. A
-/// successful read is not cached or used to authorize later playback/deletion.
+/// A serial, short-lived worker for already completed video files.
+/// Shared by startup reconciliation and independent card batch checks. Each
+/// request reads the live path when its turn arrives. A successful read is
+/// not cached or used to authorize later playback/deletion.
 final class DownloadStartupIntegritySessionV2 {
   DownloadStartupIntegritySessionV2._(this._verifier);
 

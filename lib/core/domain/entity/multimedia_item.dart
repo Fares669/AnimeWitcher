@@ -9,6 +9,38 @@ enum ShowStatus { completed, ongoing, upcoming }
 /// have not started airing.
 const kNotYetAiredArabicState = 'لم يتم بثه بعد';
 
+/// Resolved native cover URI, independent of legacy banner poster fallback.
+/// An empty value is a known missing cover.
+const nativeAnimeBannerSyncKey = 'awNativeBannerUrl';
+
+/// The native record's own best poster; empty means no native portrait art.
+const nativeAnimePosterSyncKey = 'awNativePosterUrl';
+
+/// Canonical IMDb declaration reconciled from native source/detail aliases.
+/// This is separate from the legacy permissive IMDb field.
+const nativeAnimeImdbSyncKey = 'awNativeImdbId';
+
+/// Known external-enrichment image hosts must not supply cinematic native art.
+/// This does not change ordinary catalogue/card fallback behaviour.
+String? nativeAnimeArtworkUrl(Object? raw) {
+  if (raw is! String) return null;
+  final text = raw.trim();
+  final uri = Uri.tryParse(text);
+  if (uri == null ||
+      (uri.scheme != 'https' && uri.scheme != 'http') ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) return null;
+  final host = uri.host.toLowerCase();
+  const externalHosts = [
+    'anilist.co', 'anilistcdn.com', 'ani.zip', 'kitsu.app', 'kitsu.io',
+    'metahub.space', 'thetvdb.com', 'tmdb.org', 'fanart.tv',
+  ];
+  for (final external in externalHosts) {
+    if (host == external || host.endsWith('.$external')) return null;
+  }
+  return text;
+}
+
 enum DubStatus { none, dubbed, subbed }
 
 class Actor {
@@ -314,7 +346,27 @@ class MultimediaItem {
     return value.isEmpty ? null : value;
   }
 
-  factory MultimediaItem.fromJson(Map<String, dynamic> json) {
+  factory MultimediaItem.fromJson(Map<String, dynamic> json) =>
+      MultimediaItem._fromJson(json, ownsDecodedEpisodeRows: false);
+
+  /// For a caller that owns a fresh, standard JsonDecoder document, with no
+  /// custom reviver. Direct episode rows can be read without a second shallow
+  /// map copy. Episode hydration still detaches its mutable nested fields.
+  factory MultimediaItem.fromOwnedJson(Map<String, dynamic> json) =>
+      MultimediaItem._fromJson(json, ownsDecodedEpisodeRows: true);
+
+  static Episode _decodeEpisodeRow(Object? value, bool ownsDecodedEpisodeRows) {
+    final raw = value as Map;
+    final row = ownsDecodedEpisodeRows && raw is Map<String, dynamic>
+        ? raw
+        : Map<String, dynamic>.from(raw);
+    return Episode.fromJson(row);
+  }
+
+  factory MultimediaItem._fromJson(
+    Map<String, dynamic> json, {
+    required bool ownsDecodedEpisodeRows,
+  }) {
     final title = json['title'] != null
         ? _unescape.convert(json['title'] as String)
         : '';
@@ -348,7 +400,7 @@ class MultimediaItem {
       episodes: json['episodes'] != null
           ? (json['episodes'] as List)
                 .map<Episode>(
-                  (e) => Episode.fromJson(Map<String, dynamic>.from(e as Map)),
+                  (e) => _decodeEpisodeRow(e, ownsDecodedEpisodeRows),
                 )
                 .toList()
           : null,

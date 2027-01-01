@@ -1,9 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:animewitcher/core/account/firestore_rest_client.dart' show FirestoreValueCodec;
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'firestore_wire_fixture.dart';
 
 class _TestStorageService extends StorageService {
   @override
@@ -298,6 +304,15 @@ _RecordedDio _stubDio({
           data = searchService ?? _searchServiceDocument();
         } else if (path.contains('Settings/constants')) {
           data = _constantsDocument();
+        } else if (path.endsWith(':batchGet')) {
+          final payload = options.data as Map;
+          data = [
+            for (final name in payload['documents'] as List)
+              if ((name as String).endsWith('/characters_list/417'))
+                {'found': characterDocument ?? _characterDocument()}
+              else
+                {'missing': name},
+          ];
         } else if (path.contains('characters_list/417')) {
           data = characterDocument ?? _characterDocument();
         } else if (host.contains('algolia.net')) {
@@ -325,6 +340,219 @@ _RecordedDio _stubDio({
 }
 
 void main() {
+  for (final mode in ['success', 'denied', 'missing', 'reset', 'provider']) {
+    test('character profiles share only exact pending public reads ($mode)', () async {
+      final restarting = mode == 'reset' || mode == 'provider';
+      final firstStarted = Completer<void>();
+      final secondStarted = Completer<void>();
+      final release = Completer<void>();
+      final releaseNewer = Completer<void>();
+      final ids = <String>[];
+      var targetReads = 0;
+      var revision = 1;
+      var reject = mode == 'denied';
+      var missing = mode == 'missing';
+      ResponseBody response(Object data, {int status = 200}) =>
+          ResponseBody.fromString(jsonEncode(data), status,
+            headers: {Headers.contentTypeHeader: [Headers.jsonContentType]});
+      Map<String, dynamic> document(String id, String name, {bool legacy = false}) {
+        final profile = <String, dynamic>{
+          'name': name,
+          'url': 'https://myanimelist.net/character/$id',
+          'images': {'jpg': {'image_url': 'https://fixture.invalid/$id.jpg'}},
+          'about': 'Source biography',
+          'name_kanji': '名前',
+          'nicknames': ['Alias'],
+          'favorites': 42,
+          'anime': [
+            {'role': 'Main', 'anime': {'mal_id': 1575}},
+            {'role': 'Supporting', 'anime': {'mal_id': '13759'}},
+          ],
+          'voices': [{'language': 'Japanese', 'person': {'name': 'Voice'}}],
+          'manga': [{'role': 'Main', 'manga': {'title': 'Manga'}}],
+        };
+        return {
+          'name': 'projects/animewitcher-1c66d/databases/(default)/documents/characters_list/$id',
+          'fields': FirestoreValueCodec.encodeFields({
+            'likes': 57,
+            'about_translated': {'ar': 'سيرة عربية'},
+            ...(legacy ? profile : <String,dynamic>{'data': profile}),
+          }),
+        };
+      }
+      final adapter = FirestoreWireAdapter((request) async {
+        final uri = request.uri;
+        expect(request.method, 'GET');
+        expect(request.headers['Accept'], 'application/json');
+        expect(uri.host, 'firestore.googleapis.com');
+        expect(uri.query, isEmpty);
+        final id = uri.pathSegments.last;
+        expect(['417', '418'], contains(id));
+        expect(uri.path, endsWith('/documents/characters_list/$id'));
+        ids.add(id);
+        if (id == '418') return response(document(id, 'Legacy character', legacy: true));
+        final ownRevision = revision;
+        final ownReject = reject;
+        final ownMissing = missing;
+        if (++targetReads == 1) {
+          firstStarted.complete();
+          await release.future;
+        } else {
+          if (!secondStarted.isCompleted) secondStarted.complete();
+          await (restarting ? releaseNewer.future : release.future);
+        }
+        if (ownReject) return response({'error': {'code': 403}}, status: 403);
+        if (ownMissing) return response({'fields': {'likes': {'integerValue': '57'}}});
+        return response(document(id, 'Character $ownRevision'));
+      });
+      final dio = Dio()..httpClientAdapter = adapter;
+      addTearDown(dio.close);
+      final provider = _provider(dio);
+      final first = provider.getCharacterDocument(' 417 ');
+      await firstStarted.future.timeout(const Duration(seconds: 5));
+      if (restarting) revision = 2;
+      if (mode == 'reset') provider.prepareForNetworkRetry();
+      final target = mode == 'provider' ? _provider(dio) : provider;
+      final second = target.getCharacterDocument('417');
+      Future<AnimeWitcherCharacterDocument?>? afterOld;
+      try {
+        if (restarting) {
+          await secondStarted.future.timeout(const Duration(seconds: 5));
+          release.complete();
+          expect((await first)?.name, 'Character 1');
+          afterOld = target.getCharacterDocument('417');
+        }
+        final independent = await target.getCharacterDocument('418')
+            .timeout(const Duration(seconds: 5));
+        expect(independent?.id, '418');
+        expect(independent?.name, 'Legacy character');
+        expect(independent?.profile.biography, 'Source biography');
+        expect(independent?.profile.arabicBiography, 'سيرة عربية');
+        expect(independent?.animes.map((item) => item.malId), ['1575', '13759']);
+      } finally {
+        if (!release.isCompleted) release.complete();
+        releaseNewer.complete();
+      }
+      final results = await Future.wait([
+        first, second, if (afterOld case final joined?) joined,
+      ]);
+      if (reject || missing) {
+        expect(results, everyElement(isNull));
+      } else {
+        expect(results.map((item) => item?.name), restarting
+            ? ['Character 1', 'Character 2', 'Character 2']
+            : ['Character 1', 'Character 1']);
+        final a = results[results.length - 2]!;
+        final b = results.last!;
+        expect(a, isNot(same(b)));
+        expect(a.profile, isNot(same(b.profile)));
+        expect(a.animes, isNot(same(b.animes)));
+        expect(b.likes, 57);
+        expect(b.imageUrl, 'https://fixture.invalid/417.jpg');
+        expect(b.profile.arabicBiography, 'سيرة عربية');
+        expect(b.profile.nicknames, ['Alias']);
+        expect(b.profile.voiceCredits, [(name: 'Voice', detail: 'Japanese')]);
+        expect(b.profile.mangaAppearances, [(name: 'Manga', detail: 'Main')]);
+        a.animes.clear();
+        expect(b.animes.map((item) => item.malId), ['1575', '13759']);
+      }
+      expect(ids, restarting ? ['417', '417', '418'] : ['417', '418']);
+      revision++;
+      reject = false;
+      missing = false;
+      expect((await target.getCharacterDocument('417'))?.name, 'Character $revision');
+      expect(ids, restarting ? ['417', '417', '418', '417'] : ['417', '418', '417']);
+      expect(await target.getCharacterDocument('  '), isNull);
+      expect(ids.length, restarting ? 4 : 3);
+    });
+  }
+
+
+  for (final denied in [false, true]) {
+    test(
+      'rankings and character works join only exact pending MAL sets (denied=$denied)',
+      () async {
+        final firstStarted = Completer<void>();
+        final release = Completer<void>();
+        var reject = denied;
+        final batches = <List<String>>[];
+        final wire = FirestoreWireAdapter((request) async {
+          expect(request.path, endsWith('/documents:runQuery'));
+          final query = Map<String, dynamic>.from(
+            (request.data as Map)['structuredQuery'] as Map,
+          );
+          final ids = _malIdsFromQuery(query);
+          batches.add(ids);
+          final sameSet = ids.length == 2 &&
+              ids.contains('1575') && ids.contains('13759');
+          if (sameSet) {
+            if (!firstStarted.isCompleted) firstStarted.complete();
+            await release.future;
+            if (reject) {
+              return ResponseBody.fromString(
+                '{"error":{"code":403,"status":"PERMISSION_DENIED"}}', 403,
+                headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+              );
+            }
+          }
+          final result = _runQueryResponse(request);
+          return ResponseBody.fromString(
+            jsonEncode(result.data), result.status,
+            headers: {Headers.contentTypeHeader: [Headers.jsonContentType]},
+          );
+        });
+        final dio = Dio()..httpClientAdapter = wire;
+        addTearDown(dio.close);
+        final provider = _provider(dio);
+        final ranked = provider.getAnimesByMalIds([1575, 13759]);
+        final rankCheck = denied
+            ? expectLater(ranked, throwsStateError)
+            : ranked.then<void>((items) {
+                expect(items.map((item) => item.title), [
+                  'Code Geass', 'Code Geass: Akito the Exiled',
+                ]);
+              });
+        await firstStarted.future.timeout(const Duration(seconds: 5));
+        final character = AnimeWitcherCharacterDocument(
+          id: '417', name: 'Character', likes: 0,
+          animes: [
+            AnimeWitcherCharacterAnimeRef(malId: '13759', role: 'Supporting'),
+            AnimeWitcherCharacterAnimeRef(malId: '1575', role: 'Main'),
+          ],
+        );
+        final works = provider.getCharacterAnimes(character);
+        final worksCheck = denied
+            ? expectLater(works, throwsStateError)
+            : works.then<void>((shows) {
+                expect(shows.map((show) => show.item.title), [
+                  'Code Geass: Akito the Exiled', 'Code Geass',
+                ]);
+                expect(shows.map((show) => show.roleLabel), [
+                  'شخصية ثانوية', 'شخصية رئيسية',
+                ]);
+              });
+        try {
+          // A partly overlapping, but not identical, set is independent. Its
+          // result arrives while the first set is held, which proves overlap.
+          final other = await provider.getAnimesByMalIds([16498, 1575])
+              .timeout(const Duration(seconds: 5));
+          expect(other.map((item) => item.title), ['هجوم العمالقة', 'Code Geass']);
+        } finally {
+          release.complete();
+        }
+        await Future.wait<void>([rankCheck, worksCheck]);
+        expect(batches, [['1575', '13759'], ['16498', '1575']]);
+        reject = false;
+        final fresh = await provider.getAnimesByMalIds([13759, 1575]);
+        expect(fresh.map((item) => item.title), [
+          'Code Geass: Akito the Exiled', 'Code Geass',
+        ]);
+        expect(batches.last, ['13759', '1575']);
+        expect(batches, hasLength(3));
+      },
+    );
+  }
+
   test(
     'character catalog browses the characters index with the browse key',
     () async {

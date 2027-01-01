@@ -8,13 +8,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import androidx.core.content.FileProvider
 import com.gopeed.libgopeed.InvokeResultListener
 import com.gopeed.libgopeed.Libgopeed
@@ -34,6 +37,7 @@ class MainActivity : FlutterActivity() {
 
     private val episodeOrientation = EpisodeOrientationStream(this)
     private var pipChannel: MethodChannel? = null
+    private var longPressHapticsChannel: MethodChannel? = null
     private var isPlaying = false
     private var pipSessionActive = false
     private var pipEnabled = true
@@ -45,6 +49,29 @@ class MainActivity : FlutterActivity() {
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         EventChannel(messenger, "com.animewitcher.app.player/episode_orientation")
             .setStreamHandler(episodeOrientation)
+
+        longPressHapticsChannel = MethodChannel(
+            messenger,
+            "com.animewitcher.app/long_press_haptics",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method != "confirmLongPress") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                    (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) ==
+                    Configuration.UI_MODE_TYPE_TELEVISION
+                if (!isTv && !isFinishing && !isDestroyed) {
+                    // This is a real handled touch & hold, not a keyboard tap.
+                    // No flags or Vibrator fallback: respect the user's touch
+                    // feedback settings and let Android pick the device effect.
+                    val view = findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0)
+                    view?.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                }
+                result.success(null)
+            }
+        }
 
         val libgopeedTaskQueue = messenger.makeBackgroundTaskQueue()
         val libgopeedChannel = MethodChannel(
@@ -223,6 +250,12 @@ class MainActivity : FlutterActivity() {
                 result.notImplemented()
             }
         }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        longPressHapticsChannel?.setMethodCallHandler(null)
+        longPressHapticsChannel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun applyPipArguments(raw: Any?) {

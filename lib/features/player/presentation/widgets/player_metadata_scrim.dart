@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/utils/media_display_labels.dart';
 import '../../../../core/utils/catalog_title.dart';
@@ -11,6 +14,7 @@ import '../../../../core/utils/localized_text.dart';
 import 'package:intl/intl.dart' show Bidi;
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/episode_label.dart';
 import '../playback_chrome_deadline.dart';
@@ -90,6 +94,10 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   /// Whether the scrim content is logically visible (controls the animation
   /// target; actual visibility waits for the fade to finish).
   bool _isVisible = false;
+  bool _motionInitialized = false;
+  // Preserve the hidden chrome's slide target even before a panel has ever
+  // needed a ticker. The first visible animation starts at the same value.
+  double _hiddenSlide = 1.0;
 
   late final AnimationController _fadeController;
   late final AnimationController _slideController;
@@ -117,6 +125,15 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   @override
   void initState() {
     super.initState();
+    // Schedule initial visibility check without allocating animation
+    // controllers for ongoing playback or a platform that never shows it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _scheduleMetadataVisibility();
+    });
+  }
+
+  void _ensureMotion() {
+    if (_motionInitialized) return;
     _fadeController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 500), // fade-in
@@ -125,15 +142,11 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     _slideController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 200),
-      value: 1.0, // start off-screen (slid down)
+      value: _hiddenSlide,
     );
 
     _fadeController.addStatusListener(_onFadeStatus);
-
-    // Schedule initial visibility check.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _scheduleMetadataVisibility();
-    });
+    _motionInitialized = true;
   }
 
   static final _isDesktop =
@@ -146,8 +159,12 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     super.didChangeDependencies();
     final reduce = MediaQuery.disableAnimationsOf(context);
     if (reduce && !_reduceMotion) {
-      _fadeController.value = _isVisible ? 1 : 0;
-      _slideController.value = _isVisible ? 0 : 1;
+      if (_motionInitialized) {
+        _fadeController.value = _isVisible ? 1 : 0;
+        _slideController.value = _isVisible ? 0 : 1;
+      } else {
+        _hiddenSlide = 1.0;
+      }
     }
     _reduceMotion = reduce;
   }
@@ -205,6 +222,10 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   }
 
   void _moveForChrome(double target) {
+    if (!_motionInitialized) {
+      _hiddenSlide = target;
+      return;
+    }
     // A chrome change restarts the eight-second wait even while paused.
     // This hidden slide would finish before the panel can appear. Keep a
     // visible or fading panel moving with the controls as before.
@@ -218,9 +239,11 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
   @override
   void dispose() {
     _showDeadline.cancel();
-    _fadeController.removeStatusListener(_onFadeStatus);
-    _fadeController.dispose();
-    _slideController.dispose();
+    if (_motionInitialized) {
+      _fadeController.removeStatusListener(_onFadeStatus);
+      _fadeController.dispose();
+      _slideController.dispose();
+    }
     super.dispose();
   }
 
@@ -262,6 +285,7 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
 
   void _showScrim() {
     if (!mounted || _isVisible) return;
+    _ensureMotion();
     setState(() => _isVisible = true);
 
     if (_reduceMotion) {
@@ -280,7 +304,8 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     if (!mounted) return;
     if (immediate || _reduceMotion) {
       _isVisible = false;
-      if (_fadeController.isAnimating || _fadeController.value != 0) {
+      if (_motionInitialized &&
+          (_fadeController.isAnimating || _fadeController.value != 0)) {
         _fadeController.value = 0;
       }
       return;
@@ -298,7 +323,8 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     final item = widget.item;
     if ((!widget.isTv && !_isDesktop) ||
         item == null ||
-        (!_isVisible && !_fadeController.isAnimating)) {
+        (!_isVisible &&
+            (!_motionInitialized || !_fadeController.isAnimating))) {
       // Don't retain artwork or text after the fade is fully dismissed.
       _visibleContent = null;
       return const SizedBox.shrink();
@@ -560,14 +586,20 @@ class PlayerMetadataScrimState extends State<PlayerMetadataScrim>
     if (logo.isEmpty) return fallback();
     return ArtworkDecode(
       paintedWidth: 400,
-      builder: (context, decodeWidth) => CachedNetworkImage(
-        imageUrl: logo,
+      builder: (context, decodeWidth) => OctoImage(
+        // Keep the existing title/logo and full-source quality policy. The
+        // bounded preview can decode the default-cache file directly.
+        image: !kIsWeb &&
+                defaultTargetPlatform != TargetPlatform.windows &&
+                decodeWidth != null
+            ? QueuedPosterImageProvider.defaultCacheDisk(logo)
+            : CachedNetworkImageProvider(logo),
         height: height,
         alignment: Alignment.centerLeft,
         fit: BoxFit.contain,
         memCacheWidth: decodeWidth,
-        placeholder: (_, _) => fallback(),
-        errorWidget: (_, _, _) => fallback(),
+        placeholderBuilder: (_) => fallback(),
+        errorBuilder: (_, _, _) => fallback(),
       ),
     );
   }

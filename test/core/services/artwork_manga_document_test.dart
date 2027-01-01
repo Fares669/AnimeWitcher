@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('uniform manga alias documents preserve exact requests and results', () async {
+  test('numeric manga run uses one bounded Page; uniform title aliases remain unchanged', () async {
     final requests = <Map<String, dynamic>>[];
     final manager = Dio();
     addTearDown(manager.close);
@@ -19,23 +19,32 @@ void main() {
           final body = Map<String, dynamic>.from(options.data as Map);
           requests.add(body);
           final variables = body['variables'] as Map;
+          final ids = variables['ids'];
           handler.resolve(
             Response(
               requestOptions: options,
               data: <String, dynamic>{
-                'data': <String, dynamic>{
-                  for (final entry in variables.entries)
-                    entry.key as String: {
-                      'media': [
-                        {
-                          'coverImage': {
-                            'extraLarge':
-                                'https://fixture.invalid/${entry.value}.png',
-                          },
+                'data': ids is List<int>
+                    ? <String, dynamic>{
+                        'Page': {
+                          'pageInfo': {'hasNextPage': false},
+                          'media': [
+                            for (final id in ids.reversed)
+                              {
+                                'idMal': id,
+                                'coverImage': {'extraLarge': 'https://fixture.invalid/$id.png'},
+                              },
+                          ],
                         },
-                      ],
-                    },
-                },
+                      }
+                    : <String, dynamic>{
+                        for (final entry in variables.entries)
+                          entry.key as String: {
+                            'media': [
+                              {'coverImage': {'extraLarge': 'https://fixture.invalid/${entry.value}.png'}},
+                            ],
+                          },
+                      },
               },
             ),
           );
@@ -56,18 +65,16 @@ void main() {
           service.mangaArtwork(title: ' $value '),
     ]);
     debugPrint('ARTWORK_0073_DOCUMENT_END');
-    expect(requests, hasLength(6));
-    expect(
-      requests.map((b) => (b['variables'] as Map).length),
-      List.filled(6, 10),
-    );
-    expect(requests.expand((b) => (b['variables'] as Map).values), expected);
+    expect(requests, hasLength(4));
+    expect((requests.first['variables'] as Map)['ids'], expected.take(30).toList());
+    expect(requests.skip(1).map((b) => (b['variables'] as Map).length), List.filled(3, 10));
+    expect(requests.skip(1).expand((b) => (b['variables'] as Map).values), expected.skip(30));
     final docs = requests.map((b) => b['query'] as String).toList();
-    expect(docs.take(3).toSet(), hasLength(1));
-    expect(docs.skip(3).toSet(), hasLength(1));
-    expect(docs[0], isNot(docs[3]));
-    expect(docs[0], contains('idMal: \$m0, type: MANGA'));
-    expect(docs[3], contains('search: \$m0, type: MANGA'));
+    expect(docs.skip(1).toSet(), hasLength(1));
+    expect(docs[0], contains(r'idMal_in: $ids, type: MANGA'));
+    expect(docs[0], contains('perPage: 50'));
+    expect(docs[0], contains('pageInfo { hasNextPage }'));
+    expect(docs[1], contains(r'search: $m0, type: MANGA'));
     expect(
       results.map((r) => r.cover),
       expected.map((v) => 'https://fixture.invalid/$v.png'),

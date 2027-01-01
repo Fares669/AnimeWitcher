@@ -52,7 +52,7 @@ class _HistoryReads extends HistoryRepository {
 
   @override
   HistoryItem? getWatchHistoryItem(MultimediaItem item) {
-    expect(item, same(active.item));
+    expectSync(item, same(active.item));
     badgeReads++;
     return active;
   }
@@ -64,7 +64,7 @@ class _HistoryReads extends HistoryRepository {
     int? season,
     int? episode,
   }) {
-    expect((mainUrl, season, episode), (active.item.url, 1, positions[url]));
+    expectSync((mainUrl, season, episode), (active.item.url, 1, positions[url]));
     positionReads.update(url, (value) => value + 1, ifAbsent: () => 1);
     return meterInputs[url]!.$1;
   }
@@ -76,7 +76,7 @@ class _HistoryReads extends HistoryRepository {
     int? season,
     int? episode,
   }) {
-    expect((mainUrl, season, episode), (active.item.url, 1, positions[url]));
+    expectSync((mainUrl, season, episode), (active.item.url, 1, positions[url]));
     durationReads.update(url, (value) => value + 1, ifAbsent: () => 1);
     return meterInputs[url]!.$2;
   }

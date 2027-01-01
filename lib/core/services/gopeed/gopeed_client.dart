@@ -264,7 +264,13 @@ final class GopeedClient {
     }
   }
 
-  Future<GopeedTaskRuntimeStatus?> getTaskStatus(String id) async {
+  /// By default, returns every file as well as the aggregate status. Pass
+  /// [includeFiles] false when only the aggregate is consumed; the same
+  /// native response and all its file fields are still validated.
+  Future<GopeedTaskRuntimeStatus?> getTaskStatus(
+    String id, {
+    bool includeFiles = true,
+  }) async {
     try {
       final data = await _invokeData(
         'GET',
@@ -274,7 +280,10 @@ final class GopeedClient {
       if (data is! Map) {
         throw FormatException('Unexpected getTaskStatus response data: $data');
       }
-      return GopeedTaskRuntimeStatus.fromJson(data.cast<String, dynamic>());
+      return GopeedTaskRuntimeStatus.fromJson(
+        data.cast<String, dynamic>(),
+        includeFiles: includeFiles,
+      );
     } on GopeedApiException catch (error) {
       if (error.isTaskNotFound) return null;
       rethrow;
@@ -303,6 +312,28 @@ final class GopeedClient {
       for (final item in data)
         if (item is Map) GopeedTask.fromJson(item.cast<String, dynamic>()),
     ];
+  }
+
+  /// Finds the first exact AnimeWitcher owner in the native inventory.
+  /// No native query or cached owner is assumed: every row is still decoded
+  /// and validated, just without producing unused GopeedTask instances.
+  Future<GopeedTask?> findTaskByAwId(String taskId) async {
+    final data = await _invokeData('GET', '/api/v1/tasks');
+    if (data == null) return null;
+    if (data is! List) {
+      throw FormatException('Unexpected listTasks response data: $data');
+    }
+    GopeedTask? selected;
+    for (final item in data) {
+      if (item is! Map) continue;
+      final match = GopeedTask.fromJsonForAwId(
+        item.cast<String, dynamic>(),
+        taskId,
+        keepMatch: selected == null,
+      );
+      selected ??= match;
+    }
+    return selected;
   }
 
   Future<Map<String, dynamic>> getConfig() async {

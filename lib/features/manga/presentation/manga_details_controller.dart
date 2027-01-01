@@ -175,8 +175,20 @@ class MangaDetailsController extends _$MangaDetailsController {
   Future<void> retry() async {
     final item = state.item;
     if (item == null) return;
-    final provider = _providerFor(item);
-    await _loadDetails(provider, item);
+    if (state.details.hasError) {
+      state = state.copyWith(details: const AsyncLoading<MultimediaItem?>());
+    }
+    try {
+      final provider = _providerFor(item);
+      await _loadDetails(provider, item);
+    } catch (error, stackTrace) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          details: AsyncError<MultimediaItem?>(error, stackTrace),
+        );
+      }
+      return;
+    }
     if (!ref.mounted || !_chaptersRequested) return;
     await loadChaptersOnDemand(forceReload: true);
   }
@@ -288,7 +300,6 @@ class MangaDetailsController extends _$MangaDetailsController {
   }
 
   Future<void> _load(MultimediaItem item) async {
-    final provider = _providerFor(item);
     state = state.copyWith(
       item: item,
       details: const AsyncLoading<MultimediaItem?>(),
@@ -297,7 +308,16 @@ class MangaDetailsController extends _$MangaDetailsController {
     // Chapter data is deliberately not requested here. The collapsed Chapters
     // section starts that request on first open, after route-owned metadata is
     // available and the provider cache is warm.
-    await _loadDetails(provider, item);
+    try {
+      final provider = _providerFor(item);
+      await _loadDetails(provider, item);
+    } catch (error, stackTrace) {
+      if (ref.mounted) {
+        state = state.copyWith(
+          details: AsyncError<MultimediaItem?>(error, stackTrace),
+        );
+      }
+    }
   }
 
   Future<void> _loadDetails(

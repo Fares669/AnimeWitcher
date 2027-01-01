@@ -29,6 +29,7 @@ class AniListFranchiseService {
       <int, AniListFranchiseNode?>{};
 
   final Dio _dio;
+  final _pendingFranchiseReads = <int, Future<AniListFranchiseNode?>>{};
 
   /// On-demand Details text. Never put this in the franchise/cover caches or
   /// request descriptions during bulk metadata or relationship lookups.
@@ -83,6 +84,23 @@ query AnimeSynopsis($id: Int, $malId: Int) {
       return cached;
     }
 
+    // Details' confirmed-franchise fallback and SeasonsBar traverse the same
+    // public graph. Join only this transport's pending lookup; successful
+    // completed nodes still use the existing bounded LRU, and failures do not.
+    final pending = _pendingFranchiseReads[malId];
+    if (pending != null) return pending;
+    final request = _fetchByMalId(malId);
+    _pendingFranchiseReads[malId] = request;
+    try {
+      return await request;
+    } finally {
+      if (identical(_pendingFranchiseReads[malId], request)) {
+        _pendingFranchiseReads.remove(malId);
+      }
+    }
+  }
+
+  Future<AniListFranchiseNode?> _fetchByMalId(int malId) async {
     const query = r'''
 query ($malId: Int) {
   Media(idMal: $malId, type: ANIME) {

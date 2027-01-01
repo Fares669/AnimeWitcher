@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, TargetPlatform, defaultTargetPlatform, kIsWeb;
 // Match existing Material widgets until AnimeWitcher migrates its UI.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -10,8 +11,10 @@ import 'package:flutter/material.dart';
 import '../../../../core/services/notification_service.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/app_page_header.dart';
@@ -587,7 +590,7 @@ class _CustomListContentsScreenState
                 itemCount: list.items.length,
                 itemBuilder: (context, index) {
                   final item = list.items[index];
-                  return MultimediaCard.fromItem(
+                  Widget buildCard(bool? selection) => MultimediaCard.fromItem(
                     key: ValueKey(item.url),
                     item: item,
                     heroTag: heroTagWithId(
@@ -596,7 +599,7 @@ class _CustomListContentsScreenState
                       index,
                       dashed: true,
                     ),
-                    selection: controls?.stateFor(item),
+                    selection: selection,
                     enableKeyboardSelection: controls != null,
                     onTap: () {
                       if (!_ownsScope(
@@ -611,8 +614,11 @@ class _CustomListContentsScreenState
                         openLibraryItem(context, item);
                       }
                     },
-                    onLongPress: () => controls?.toggle(item),
+                    onSelectionLongPress: () => controls?.toggle(item) ?? false,
                   );
+                  return controls == null
+                      ? buildCard(null)
+                      : controls.project(item, key: item.url, builder: buildCard);
                 },
               ),
             ),
@@ -674,6 +680,26 @@ class CustomListCoverView extends StatelessWidget {
   Widget build(BuildContext context) {
     final fallback = _presetBox(cover.preset);
     final poster = cover.posterUrl;
+    // The 44dp picker and 48dp list/editor share the same tiny square
+    // poster. Keep one decode at the larger existing display size.
+    final decodeWidth = width == height && width >= 44 && width <= 48
+        ? 48.0
+        : width;
+    Widget posterImage(String url) {
+      final cacheWidth = (decodeWidth * MediaQuery.devicePixelRatioOf(context)).ceil();
+      return OctoImage(
+        // These small cover slots already use the default cache at a fixed
+        // decode width. Avoid copying the entire encoded poster into Dart.
+        // Keep the stock provider at the artwork policy's full-size boundary.
+        image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && cacheWidth > 0 && cacheWidth < 1920
+            ? QueuedPosterImageProvider.defaultCacheDisk(url)
+            : CachedNetworkImageProvider(url),
+        fit: BoxFit.cover,
+        memCacheWidth: cacheWidth,
+        placeholderBuilder: (_) => fallback,
+        errorBuilder: (_, _, _) => fallback,
+      );
+    }
     return ExcludeSemantics(
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
@@ -682,14 +708,7 @@ class CustomListCoverView extends StatelessWidget {
           height: height,
           child: !cover.isPoster || poster == null || poster.isEmpty
               ? fallback
-              : CachedNetworkImage(
-                  imageUrl: poster,
-                  fit: BoxFit.cover,
-                  memCacheWidth:
-                      (width * MediaQuery.devicePixelRatioOf(context)).ceil(),
-                  placeholder: (_, _) => fallback,
-                  errorWidget: (_, _, _) => fallback,
-                ),
+              : posterImage(poster),
         ),
       ),
     );

@@ -25,15 +25,20 @@ Future<void> saveSkipId(
   String storageKey,
   String key,
   int maxEntries,
-  Object Function() buildValue,
-) async {
+  Object Function() buildValue, {
+  JsonDecoder decoder = const JsonDecoder(),
+}) async {
   if (storage == null) return;
   try {
     final raw = storage.getString(storageKey);
     final decoded = raw == null || raw.trim().isEmpty
         ? <String, dynamic>{}
-        : jsonDecode(raw);
-    final all = decoded is Map
+        : decoder.convert(raw);
+    // The standard decoder already owns this mutable, String-keyed map.
+    // Reuse it for this one upsert; no parsed disk state survives the write.
+    final all = decoded is Map<String, dynamic>
+        ? decoded
+        : decoded is Map
         ? decoded.map((k, v) => MapEntry(k.toString(), v))
         : <String, dynamic>{};
     all.remove(key);

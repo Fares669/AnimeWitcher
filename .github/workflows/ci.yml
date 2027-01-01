@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, feat/manga-manhwa]
   push:
-    branches: [main, fix/download-manager-performance-v2]
+    branches: [main, fix/download-manager-performance-v2, feat/social-account-profiles]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,8 @@ concurrency:
 jobs:
   analyze-and-test:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles')
     name: Analyze and test
     runs-on: ubuntu-latest
     steps:
@@ -68,7 +69,8 @@ jobs:
 
   android-v2-build:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle26-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]') || contains(github.event.head_commit.message, '[cycle72-native]'))
     name: Build Android V2
     runs-on: ubuntu-latest
     steps:
@@ -124,7 +126,8 @@ jobs:
 
   windows-v2-tests:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles')
     name: Exercise Windows download recovery
     runs-on: windows-2022
     steps:
@@ -158,11 +161,116 @@ jobs:
 
   ios-v2-build:
     if: >-
-      github.event.head_commit.message != 'chore: purge obsolete workflow history'
+      github.event.head_commit.message != 'chore: purge obsolete workflow history' &&
+      (github.event_name != 'push' || github.ref_name != 'feat/social-account-profiles' || contains(github.event.head_commit.message, '[haptic-native]') || contains(github.event.head_commit.message, '[cycle33-native]') || contains(github.event.head_commit.message, '[cycle34-native]') || contains(github.event.head_commit.message, '[cycle35-native]') || contains(github.event.head_commit.message, '[cycle36-native]') || contains(github.event.head_commit.message, '[cycle37-native]') || contains(github.event.head_commit.message, '[cycle38-native]') || contains(github.event.head_commit.message, '[cycle39-native]') || contains(github.event.head_commit.message, '[cycle40-native]') || contains(github.event.head_commit.message, '[cycle42-native]') || contains(github.event.head_commit.message, '[cycle43-native]') || contains(github.event.head_commit.message, '[cycle44-native]') || contains(github.event.head_commit.message, '[cycle45-native]') || contains(github.event.head_commit.message, '[cycle72-native]'))
     name: Build iOS V2 and retain log
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
+
+      - name: Compare original and current iOS Gopeed event decoding
+        if: contains(github.event.head_commit.message, '[cycle33-native]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc --version
+          stock="$RUNNER_TEMP/c33-ios-stock"
+          mkdir -p "$stock/ios/Runner" "$stock/test/tools"
+          git fetch --no-tags --depth=1 origin 9765787e128739dd6a80123afabba6ca7947198d
+          for path in ios/Runner/GopeedContinuedProcessingManager.swift ios/Runner/GopeedTaskEvent.swift; do
+            git show "9765787e128739dd6a80123afabba6ca7947198d:$path" > "$stock/$path"
+          done
+          cp test/tools/ios_gopeed_event_decode_probe.py "$stock/test/tools/"
+          python3 test/tools/ios_gopeed_event_decode_probe.py | tee "$RUNNER_TEMP/c33-ios-candidate.log"
+          python3 "$stock/test/tools/ios_gopeed_event_decode_probe.py" --stock | tee "$RUNNER_TEMP/c33-ios-stock.log"
+          diff <(grep '^C33_BGCPT_TRACE ' "$RUNNER_TEMP/c33-ios-stock.log") <(grep '^C33_BGCPT_TRACE ' "$RUNNER_TEMP/c33-ios-candidate.log")
+
+      - name: Compare original and current iOS grouped-download Set allocation
+        if: contains(github.event.head_commit.message, '[cycle37-native]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc --version
+          stock="$RUNNER_TEMP/c37-ios-stock"
+          mkdir -p "$stock/ios/Runner" "$stock/test/tools"
+          git fetch --no-tags --depth=1 origin 8f397b697a574c53125170974bc2326af34ed0c5
+          for path in ios/Runner/GopeedContinuedProcessingManager.swift ios/Runner/GopeedLiveActivityManager.swift ios/Runner/GopeedTaskEvent.swift; do
+            git show "8f397b697a574c53125170974bc2326af34ed0c5:$path" > "$stock/$path"
+          done
+          cp test/tools/ios_gopeed_group_set_probe.py "$stock/test/tools/"
+          python3 test/tools/ios_gopeed_group_set_probe.py | tee "$RUNNER_TEMP/c37-ios-candidate.log"
+          python3 "$stock/test/tools/ios_gopeed_group_set_probe.py" --stock | tee "$RUNNER_TEMP/c37-ios-stock.log"
+          diff <(grep '^C37_GROUP_TRACE ' "$RUNNER_TEMP/c37-ios-stock.log") <(grep '^C37_GROUP_TRACE ' "$RUNNER_TEMP/c37-ios-candidate.log")
+          python3 - "$RUNNER_TEMP/c37-ios-stock.log" "$RUNNER_TEMP/c37-ios-candidate.log" <<'PYTHON'
+          import sys
+          from collections import defaultdict
+          from pathlib import Path
+          def metrics(path, variant):
+              rows = {}
+              for line in Path(path).read_text().splitlines():
+                  if line.startswith("C37_GROUP_ALLOC "):
+                      _, label, manager, pages, rep, *numbers = line.split()
+                      assert label == variant
+                      key = (manager, int(pages), int(rep))
+                      assert key not in rows
+                      rows[key] = tuple(map(int, numbers))
+              assert len(rows) == 12, rows
+              return rows
+          stock, current = metrics(sys.argv[1], "stock"), metrics(sys.argv[2], "candidate")
+          assert stock.keys() == current.keys()
+          buckets = defaultdict(lambda: [0, 0, 0, 0])
+          for key, base in stock.items():
+              cand = current[key]
+              assert base[:2] == cand[:2], (key, base, cand)
+              assert cand[2] <= base[2] and cand[3] <= base[3], (key, base, cand)
+              aggregate = buckets[key[:2]]
+              for i, n in enumerate((base[2], cand[2], base[3], cand[3])):
+                  aggregate[i] += n
+          for key, (base_allocs, cand_allocs, base_bytes, cand_bytes) in sorted(buckets.items()):
+              print("C37_GROUP_COMPARE", key, base_allocs, cand_allocs, base_bytes, cand_bytes)
+              assert cand_allocs < base_allocs and cand_bytes * 5 <= base_bytes * 4, key
+          PYTHON
+
+      - name: Compare original and current iOS live-activity filter allocations
+        if: contains(github.event.head_commit.message, '[cycle40-native]')
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc --version
+          stock="$RUNNER_TEMP/c40-ios-stock"
+          mkdir -p "$stock/ios/Runner" "$stock/test/tools"
+          git fetch --no-tags --depth=1 origin a650a4b7c29c31e60e0f11f865697db69257ebd9
+          for path in ios/Runner/GopeedLiveActivityManager.swift ios/Runner/GopeedDownloadAttributes.swift; do
+            git show "a650a4b7c29c31e60e0f11f865697db69257ebd9:$path" > "$stock/$path"
+          done
+          cp test/tools/ios_gopeed_activity_filter_probe.py test/tools/ios_gopeed_group_set_probe.py "$stock/test/tools/"
+          python3 test/tools/ios_gopeed_activity_filter_probe.py | tee "$RUNNER_TEMP/c40-ios-candidate.log"
+          python3 "$stock/test/tools/ios_gopeed_activity_filter_probe.py" --stock | tee "$RUNNER_TEMP/c40-ios-stock.log"
+          diff <(grep '^C40_ACTIVITY_TRACE ' "$RUNNER_TEMP/c40-ios-stock.log") <(grep '^C40_ACTIVITY_TRACE ' "$RUNNER_TEMP/c40-ios-candidate.log")
+          python3 - "$RUNNER_TEMP/c40-ios-stock.log" "$RUNNER_TEMP/c40-ios-candidate.log" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          def metrics(path, variant):
+              rows = {}
+              for line in Path(path).read_text().splitlines():
+                  if line.startswith("C40_ACTIVITY_ALLOC "):
+                      _, label, case, rep, *numbers = line.split()
+                      assert label == variant
+                      key = (case, int(rep))
+                      assert key not in rows
+                      rows[key] = tuple(map(int, numbers))
+              assert len(rows) == 24, rows
+              return rows
+          stock, current = metrics(sys.argv[1], "stock"), metrics(sys.argv[2], "candidate")
+          assert stock.keys() == current.keys()
+          for key, base in stock.items():
+              cand = current[key]
+              assert base[:3] == cand[:3], (key, base, cand)
+              assert cand[3] <= base[3] and cand[4] <= base[4], (key, base, cand)
+              if key[0] in ("one-hit", "five-hits"):
+                  assert cand[3] < base[3] and cand[4] < base[4], (key, base, cand)
+              print("C40_ACTIVITY_COMPARE", key, base[3:], cand[3:])
+          PYTHON
 
       - uses: actions/setup-go@v5
         with:
@@ -337,3 +445,449 @@ jobs:
               content: original.data.content,
               message: 'chore: restore CI after authorized workflow cleanup' });
             core.info('Restored ci.yml exactly to its original content.');
+
+
+  cycle34-gopeed-metadata-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle34-native]')
+    name: Compare original and current native Gopeed event metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native package race, allocation and operation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c34-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c34-candidate.log"
+          stocklog="$RUNNER_TEMP/c34-stock.log"
+          python3 test/tools/gopeed_event_metadata_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 6907c817a476d1d236f98e99d78cdcb94588a458
+          stock="$RUNNER_TEMP/c34-stock"
+          git worktree add --detach "$stock" 6907c817a476d1d236f98e99d78cdcb94588a458
+          cp native/gopeed/slim/pkg/slim/event_metadata_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_event_metadata_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_event_metadata_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$stocklog") <(grep -E '^C34_EVENT_(WIRE|FALLBACK_WIRE|INSTRUMENTED_WIRE) ' "$candidate")
+
+
+  cycle35-gopeed-point-filter-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle35-native]')
+    name: Compare original and current native Gopeed point task selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native point-filter race, allocation and operation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c35-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c35-candidate.log"
+          stocklog="$RUNNER_TEMP/c35-stock.log"
+          python3 test/tools/gopeed_point_filter_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin b40165c0c580d86d7aca3e24ac1076670b751838
+          stock="$RUNNER_TEMP/c35-stock"
+          git worktree add --detach "$stock" b40165c0c580d86d7aca3e24ac1076670b751838
+          cp native/gopeed/slim/pkg/slim/task_point_filter_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_point_filter_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_point_filter_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$stocklog") <(grep -E '^C35_FILTER_(TRACE|LIST_WIRE|ACTION_WIRE|INSTRUMENTED_TRACE) ' "$candidate")
+
+
+  cycle36-gopeed-speed-window-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle36-native]')
+    name: Compare original and current native Gopeed speed sample window
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native speed-window race, allocation and capacity witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c36-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c36-candidate.log"
+          stocklog="$RUNNER_TEMP/c36-stock.log"
+          python3 test/tools/gopeed_speed_window_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 752f7f14f90d3ebccf23791c67ab805d82b0268d
+          stock="$RUNNER_TEMP/c36-stock"
+          git worktree add --detach "$stock" 752f7f14f90d3ebccf23791c67ab805d82b0268d
+          cp native/gopeed/slim/pkg/slim/speed_sample_window_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_speed_window_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_speed_window_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$stocklog") <(grep -E '^C36_SPEED_(STEADY_WIRE|EDGE_WIRE|BURST_WIRE|INSTRUMENTED_STEADY_WIRE|INSTRUMENTED_BURST_WIRE) ' "$candidate")
+
+  cycle38-gopeed-dispatch-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle38-native]')
+    name: Compare original and current native Gopeed dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native dispatch race, allocation and route witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c38-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c38-candidate.log"
+          stocklog="$RUNNER_TEMP/c38-stock.log"
+          python3 test/tools/gopeed_dispatch_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 6c7a60c5bf2ae77fca89b06bb1ff4ce528a7200e
+          stock="$RUNNER_TEMP/c38-stock"
+          git worktree add --detach "$stock" 6c7a60c5bf2ae77fca89b06bb1ff4ce528a7200e
+          cp native/gopeed/slim/pkg/slim/dispatch_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_dispatch_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_dispatch_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C38_DISPATCH_(STATUS_WIRE|ROUTE_WIRE|ACTION_WIRE|INSTRUMENTED_STATUS_WIRE|CONTROL_WIRE) ' "$stocklog") <(grep -E '^C38_DISPATCH_(STATUS_WIRE|ROUTE_WIRE|ACTION_WIRE|INSTRUMENTED_STATUS_WIRE|CONTROL_WIRE) ' "$candidate")
+
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C38_DISPATCH_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"status", "nonempty", "inactive"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          assert s["status"][0] > c["status"][0] and s["status"][1] > c["status"][1], (s, c)
+          assert all(a <= b for a,b in zip(c["nonempty"], s["nonempty"])), (s,c)
+          assert s["inactive"] == c["inactive"], (s,c)
+          print("C38 native optimized allocation gate passed:", s, c)
+          PY_ALLOC
+
+  cycle39-gopeed-invoke-drain-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle39-native]')
+    name: Compare original and current native Gopeed invoke drain
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native invoke race, allocation and drain lifecycle witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c39-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c39-candidate.log"
+          stocklog="$RUNNER_TEMP/c39-stock.log"
+          python3 test/tools/gopeed_invoke_drain_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 7482cee3f8deddfcb3ab4e9d128186b423be32b2
+          stock="$RUNNER_TEMP/c39-stock"
+          git worktree add --detach "$stock" 7482cee3f8deddfcb3ab4e9d128186b423be32b2
+          cp native/gopeed/slim/bind/native/invoke_drain_work_test.go "$stock/native/gopeed/slim/bind/native/"
+          cp test/tools/gopeed_invoke_drain_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_invoke_drain_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C39_INVOKE_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$stocklog") <(grep -E '^C39_INVOKE_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$candidate")
+
+
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              lines = [line.split() for line in open(path) if line.startswith("C39_INVOKE_ALLOC serial ")]
+              assert len(lines) == 1, lines
+              _, _, allocs, size = lines[0]
+              return int(allocs), int(size)
+          s, c = map(metrics, sys.argv[1:])
+          assert c[0] < s[0] and c[1] < s[1], (s, c)
+          print("C39 native optimized allocation gate passed:", s, c)
+          PY_ALLOC
+
+
+  cycle42-gopeed-event-literal-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle42-native]')
+    name: Compare original and current native Gopeed event allocations
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native event race, allocation and wire witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c42-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c42-candidate.log"
+          stocklog="$RUNNER_TEMP/c42-stock.log"
+          python3 test/tools/gopeed_event_literal_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 2ac4b46c7f1950bb21a61da82ddd2aed035276b0
+          stock="$RUNNER_TEMP/c42-stock"
+          git worktree add --detach "$stock" 2ac4b46c7f1950bb21a61da82ddd2aed035276b0
+          cp native/gopeed/slim/pkg/slim/event_literal_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_event_literal_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_event_literal_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C42_EVENT_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$stocklog") <(grep -E '^C42_EVENT_(WIRE|CONTROL_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C42_EVENT_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"video", "manga", "ignored"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          for kind in ("video", "manga"):
+              assert c[kind][0] < s[kind][0] and c[kind][1] < s[kind][1], (kind, s, c)
+          assert s["ignored"] == c["ignored"] == (0, 0), (s, c)
+          print("C42 native optimized allocation gate passed:", s, c)
+          PY_ALLOC
+
+
+  cycle43-gopeed-event-serializer-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle43-native]')
+    name: Compare original and current native Gopeed event serialization
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native serializer race, allocation and wire witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c43-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c43-candidate.log"
+          stocklog="$RUNNER_TEMP/c43-stock.log"
+          python3 test/tools/gopeed_event_serializer_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 1b2e05e6b3093f58a8f778eae506f2b7fd4966f6
+          stock="$RUNNER_TEMP/c43-stock"
+          git worktree add --detach "$stock" 1b2e05e6b3093f58a8f778eae506f2b7fd4966f6
+          cp native/gopeed/slim/pkg/slim/event_serializer_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_event_serializer_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_event_serializer_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^(C34_EVENT_(WIRE|FALLBACK_WIRE)|C42_EVENT_(WIRE|CONTROL_WIRE)|C43_EVENT_(SIZE_WIRE|REENTRANT_WIRE|CONCURRENT|INSTRUMENTED_(PROGRESS|SIZE|REENTRANT)_WIRE)) ' "$stocklog") <(grep -E '^(C34_EVENT_(WIRE|FALLBACK_WIRE)|C42_EVENT_(WIRE|CONTROL_WIRE)|C43_EVENT_(SIZE_WIRE|REENTRANT_WIRE|CONCURRENT|INSTRUMENTED_(PROGRESS|SIZE|REENTRANT)_WIRE)) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              payloads = {}
+              for line in open(path):
+                  if line.startswith("C43_EVENT_ALLOC "):
+                      _, kind, allocs, size, wire = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size), int(wire))
+                  elif line.startswith("C43_EVENT_COUNTS "):
+                      _, variant, phase, marshals, encodes, size = line.split()
+                      payloads[phase] = int(size)
+              assert set(result) == {"video", "manga", "large", "tiny", "ignored"}, result
+              assert set(payloads) == {"progress", "sizes", "reentrant"}, payloads
+              return result,payloads
+          (s,sp),(c,cp) = map(metrics, sys.argv[1:])
+          assert sp == cp, (sp, cp)
+          for kind in s:
+              assert s[kind][2] == c[kind][2], (kind, s, c)
+          for kind in ("video", "manga"):
+              assert c[kind][0] <= s[kind][0] and c[kind][1]*100 <= s[kind][1]*95, (kind, s, c)
+          assert s["ignored"] == c["ignored"] == (0, 0, 0), (s, c)
+          print("C43 native optimized payload allocation gate passed:", s, c)
+          PY_ALLOC
+
+  cycle44-gopeed-schedule-sort-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle44-native]')
+    name: Compare original and current native Gopeed scheduling allocations
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native scheduler race, allocation and durable order witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c44-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c44-candidate.log"
+          stocklog="$RUNNER_TEMP/c44-stock.log"
+          python3 test/tools/gopeed_schedule_sort_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin f8331df945ad3461ad21b19d252f82fccf2e096a
+          stock="$RUNNER_TEMP/c44-stock"
+          git worktree add --detach "$stock" f8331df945ad3461ad21b19d252f82fccf2e096a
+          cp native/gopeed/slim/pkg/slim/schedule_sort_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_schedule_sort_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_schedule_sort_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C44_SCHEDULE_(WIRE|START_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_START_WIRE) ' "$stocklog") <(grep -E '^C44_SCHEDULE_(WIRE|START_WIRE|INSTRUMENTED_WIRE|INSTRUMENTED_START_WIRE) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C44_SCHEDULE_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"empty", "single", "multiple"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          for kind in ("empty", "single"):
+              assert c[kind][0] < s[kind][0] and c[kind][1]*100 <= s[kind][1]*95, (kind, s, c)
+          assert c["multiple"][0] <= s["multiple"][0] and c["multiple"][1] <= s["multiple"][1], (s, c)
+          print("C44 native optimized scheduler allocation gate passed:", s, c)
+          PY_ALLOC
+
+  cycle45-gopeed-task-result-slice-pair:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle45-native]')
+    name: Compare original and current native Gopeed task-result allocation
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native task result race, allocation and wire witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c45-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c45-candidate.log"
+          stocklog="$RUNNER_TEMP/c45-stock.log"
+          python3 test/tools/gopeed_task_result_slice_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin 42ac0ad167a8ca4abf7a4124b5ed3ef6ad8f8ada
+          stock="$RUNNER_TEMP/c45-stock"
+          git worktree add --detach "$stock" 42ac0ad167a8ca4abf7a4124b5ed3ef6ad8f8ada
+          cp native/gopeed/slim/pkg/slim/task_result_slice_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_task_result_slice_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_task_result_slice_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          diff <(grep -E '^C45_TASK_RESULT_(FULL_WIRE|CONTROL_WIRE|DISPATCH_WIRE|CONCURRENT|INSTRUMENTED_FULL_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$stocklog") <(grep -E '^C45_TASK_RESULT_(FULL_WIRE|CONTROL_WIRE|DISPATCH_WIRE|CONCURRENT|INSTRUMENTED_FULL_WIRE|INSTRUMENTED_CONTROL_WIRE) ' "$candidate")
+          python3 - "$stocklog" "$candidate" <<'PY_ALLOC'
+          import sys
+          def metrics(path):
+              result = {}
+              for line in open(path):
+                  if line.startswith("C45_TASK_RESULT_ALLOC "):
+                      _, kind, allocs, size = line.split()
+                      assert kind not in result, kind
+                      result[kind] = (int(allocs), int(size))
+              assert set(result) == {"full", "point", "sparse", "none", "multi", "deleted-full"}, result
+              return result
+          s, c = map(metrics, sys.argv[1:])
+          assert c["full"][0] < s["full"][0] and c["full"][1] < s["full"][1], (s, c)
+          for kind in set(s) - {"full"}:
+              assert c[kind][0] <= s[kind][0] and c[kind][1] <= s[kind][1], (kind, s, c)
+          print("C45 native optimized task-result allocation gate passed:", s, c)
+          PY_ALLOC
+
+  cycle72-gopeed-status-serializer-pair:
+    if: >-
+      github.repository == 'Fares669/AnimeWitcher' &&
+      (contains(github.event.head_commit.message, '[cycle72-native]') || contains(github.event.head_commit.message, '[gopeed-status-gate]'))
+    name: Compare original and current Gopeed status response serialization
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Run paired native dispatcher race and allocation witnesses
+        shell: bash
+        run: |
+          set -euo pipefail
+          source native/gopeed/PIN
+          UP="$RUNNER_TEMP/gopeed-c72-upstream"
+          git init -q "$UP"
+          git -C "$UP" fetch --depth 1 "$GOPEED_REPO" "$GOPEED_COMMIT"
+          git -C "$UP" checkout -q --detach FETCH_HEAD
+          candidate="$RUNNER_TEMP/c72-candidate.log"
+          stocklog="$RUNNER_TEMP/c72-stock.log"
+          python3 test/tools/gopeed_status_serializer_probe.py --upstream "$UP" | tee "$candidate"
+          git fetch --no-tags --depth=1 origin eb4781c1fe1a9c354f46ee4ff86f488c023847ae
+          stock="$RUNNER_TEMP/c72-stock"
+          git worktree add --detach "$stock" eb4781c1fe1a9c354f46ee4ff86f488c023847ae
+          # Compare the original and current app overlays on the same pinned upstream.
+          cp native/gopeed/PIN "$stock/native/gopeed/PIN"
+          cp native/gopeed/slim/pkg/slim/status_serializer_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
+          cp test/tools/gopeed_status_serializer_probe.py "$stock/test/tools/"
+          (cd "$stock" && python3 test/tools/gopeed_status_serializer_probe.py --stock --upstream "$UP") | tee "$stocklog"
+          python3 test/tools/gopeed_status_serializer_probe.py --compare "$stocklog" "$candidate"

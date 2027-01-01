@@ -2,7 +2,6 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/storage/manga_reading_repository.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../details/presentation/widgets/episode_action_chip.dart';
@@ -70,9 +69,9 @@ class CompletedDownloadChapterCard extends ConsumerWidget {
       );
     }
 
-    ref.watch(mangaReadingRevisionProvider);
-    final repository = ref.watch(mangaReadingRepositoryProvider);
-    final progress = repository.get(chapter.mangaId, chapter.id);
+    final progress = ref.watch(
+      mangaChapterRowReadingProvider((chapter.mangaId, chapter.id)),
+    ).progress;
 
     return MangaChapterRow(
       chapter: chapter,

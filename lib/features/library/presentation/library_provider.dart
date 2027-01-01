@@ -368,7 +368,11 @@ class Library extends _$Library {
       loaded: loaded,
       total: total,
       hasMore:
-          (total == null || loaded < total) &&
+          (total == null ||
+              loaded < total ||
+              (kind == LibraryMediaKind.anime &&
+                  category == LibraryCategory.watching &&
+                  page.cursor?.totalIsConfirmed == false)) &&
           (page.hasMore ||
               page.loading ||
               page.loadFailed ||
@@ -705,11 +709,14 @@ class Library extends _$Library {
     final mutationVersion = page.mutationVersion;
     final elapsed = Stopwatch()..start();
     try {
-      final result = await service
-          .fetchLibraryPage(
-            category: shelf,
-            manga: kind == LibraryMediaKind.manga,
-          )
+      final result = await (kind == LibraryMediaKind.anime &&
+                  shelf == LibraryCategory.watching &&
+                  service.animeLibrarySessionIdentity != null
+              ? ref.read(animeWitcherWatchingShelfCacheProvider).readPage()
+              : service.fetchLibraryPage(
+                  category: shelf,
+                  manga: kind == LibraryMediaKind.manga,
+                ))
           .timeout(const Duration(seconds: 25));
       if (!ref.mounted ||
           account != service.accountUid ||
@@ -816,7 +823,11 @@ class Library extends _$Library {
       if (!page.hasMore || page.visibleLimit > pageSize) return;
     }
     final total = _knownTotal(mediaKind, category);
-    if (total != null && page.items.length >= total) {
+    if (total != null &&
+        page.items.length >= total &&
+        !(mediaKind == LibraryMediaKind.anime &&
+            category == LibraryCategory.watching &&
+            page.hasMore)) {
       page.hasMore = false;
       return;
     }
@@ -832,12 +843,17 @@ class Library extends _$Library {
         page.loadFailed = true;
         return;
       }
-      final result = await service
-          .fetchLibraryPage(
-            category: category,
-            manga: mediaKind == LibraryMediaKind.manga,
-            cursor: cursor,
-          )
+      final result = await (mediaKind == LibraryMediaKind.anime &&
+                  category == LibraryCategory.watching &&
+                  service.animeLibrarySessionIdentity != null
+              ? ref
+                    .read(animeWitcherWatchingShelfCacheProvider)
+                    .readPage(cursor: cursor)
+              : service.fetchLibraryPage(
+                  category: category,
+                  manga: mediaKind == LibraryMediaKind.manga,
+                  cursor: cursor,
+                ))
           .timeout(const Duration(seconds: 25));
       if (!ref.mounted ||
           account != service.accountUid ||
@@ -989,6 +1005,16 @@ class Library extends _$Library {
     String url,
   ) {
     final id = _mediaIdentity(url);
+    final repository = ref.read(libraryRepositoryProvider);
+    final projected = repository.runtimeType == LibraryRepository
+        ? repository.tryProjectMutationCard(
+            category: category,
+            manga: kind == LibraryMediaKind.manga,
+            identity: id,
+            identityFor: _mediaIdentity,
+          )
+        : null;
+    if (projected != null) return projected.item;
     for (final item in _localItems(kind, category)) {
       if (_mediaIdentity(item.url) == id) return item;
     }
@@ -1143,6 +1169,17 @@ class Library extends _$Library {
       return;
     }
     _requireSignedIn(allowWitanimeOnly: _usesWitanimeSync(providerId: item.provider, manga: manga) && !isWitanimeSyncedCategory(selected));
+    await _addNativeItem(item, selected, membership: membership);
+  }
+
+  Future<void> _addNativeItem(
+    MultimediaItem item,
+    LibraryCategory selected, {
+    LibraryMembership? membership,
+    bool Function()? isCurrent,
+  }) async {
+    if (isCurrent?.call() == false) return;
+    final manga = item.contentType == MultimediaContentType.manga;
     final kind = manga ? LibraryMediaKind.manga : LibraryMediaKind.anime;
     var tracked =
         _trackedCategoryForMutation(item.url, kind) ?? membership?.category;
@@ -1175,13 +1212,100 @@ class Library extends _$Library {
           item,
           category: selected,
           membership: membership,
+          isCurrent: isCurrent,
           onLocalChanged: () {
             syncLocal();
             refresh();
           },
         );
+    if (isCurrent?.call() == false) return;
     syncLocal();
     refresh();
+  }
+
+  /// Uses the same native shelf mutations as Details, but binds a quick
+  /// preview's confirmed, single-field change to the owner that chose it.
+  Future<void> editNativeAnimePreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return;
+    if (AnimeWitcherSyncIds.nativePreviewAnimeId(item) == null) {
+      throw ArgumentError.value(item.url, 'item', 'Not a native anime.');
+    }
+    await _editNativePreviewMembership(
+      item,
+      manga: false,
+      previous: previous,
+      next: next,
+      isCurrent: isCurrent,
+    );
+  }
+
+  Future<void> editNativeMangaPreviewMembership(
+    MultimediaItem item, {
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent()) return;
+    if (AnimeWitcherSyncIds.nativePreviewMangaId(item) == null) {
+      throw ArgumentError.value(item.url, 'item', 'Not a native manga.');
+    }
+    await _editNativePreviewMembership(
+      item,
+      manga: true,
+      previous: previous,
+      next: next,
+      isCurrent: isCurrent,
+    );
+  }
+
+  Future<void> _editNativePreviewMembership(
+    MultimediaItem item, {
+    required bool manga,
+    required LibraryMembership previous,
+    required LibraryMembership next,
+    required bool Function() isCurrent,
+  }) async {
+    final categoryChanged = next.category != previous.category;
+    final favoriteChanged = next.favorite != previous.favorite;
+    if (categoryChanged && favoriteChanged) {
+      throw ArgumentError('Change one library field at a time.');
+    }
+    if (!categoryChanged && !favoriteChanged) return;
+    _requireSignedIn();
+    if (favoriteChanged) {
+      await _setNativeFavorite(
+        item,
+        next.favorite,
+        membership: previous,
+        isCurrent: isCurrent,
+      );
+    } else if (next.category == null) {
+      await _clearNativeCategory(
+        item.url,
+        manga: manga,
+        previousCategory: previous.category,
+        isCurrent: isCurrent,
+      );
+    } else {
+      final category = next.category!;
+      final categories = manga
+          ? LibraryCategory.primaryValues
+          : LibraryCategory.assignmentValuesFor(item);
+      if (!categories.contains(category)) {
+        throw ArgumentError('List is unavailable for this title.');
+      }
+      await _addNativeItem(
+        item,
+        category,
+        membership: previous,
+        isCurrent: isCurrent,
+      );
+    }
   }
 
   /// Remove just the selected shelf membership, using that shelf's authority

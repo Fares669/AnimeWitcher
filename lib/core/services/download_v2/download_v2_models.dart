@@ -258,7 +258,25 @@ final class LogicalDownloadRecordV2 {
     if (enqueuedAtMillis > 0) 'enqueuedAtMillis': enqueuedAtMillis,
   };
 
-  static LogicalDownloadRecordV2? fromJson(Object? raw) {
+  static LogicalDownloadRecordV2? fromJson(Object? raw) => _decode(raw);
+
+  static LogicalDownloadRecordV2? fromJsonForCapacitySnapshot(Object? raw) =>
+      _decode(raw, omitCompleted: true);
+
+  static LogicalDownloadRecordV2? fromJsonForAdmissionSnapshot(Object? raw) =>
+      _decode(raw, admissionOnly: true);
+
+  static LogicalDownloadRecordV2? fromJsonForBatchTitleVideos(
+    Object? raw,
+    String title,
+  ) => _decode(raw, videoTitle: title);
+
+  static LogicalDownloadRecordV2? _decode(
+    Object? raw, {
+    bool omitCompleted = false,
+    bool admissionOnly = false,
+    String? videoTitle,
+  }) {
     if (raw is! Map) return null;
     final map = Map<String, Object?>.from(raw);
 
@@ -298,6 +316,24 @@ final class LogicalDownloadRecordV2 {
       return null;
     }
 
+    // Keep the original full source-map conversion before excluding a row.
+    // Malformed keys must still fail a snapshot even on a discarded record.
+    final sourceDescriptor = Map<String, Object?>.from(rawSource);
+    final completedAtMillis = _asInt(map['completedAtMillis']);
+    final awaitingAdmission = map['awaitingAdmission'] is bool
+        ? map['awaitingAdmission']! as bool
+        : false;
+    if ((omitCompleted && completedAtMillis != null) ||
+        (admissionOnly &&
+            (intent != DownloadUserIntent.active || !awaitingAdmission)) ||
+        (videoTitle != null &&
+            (mediaKind != DownloadMediaKind.videoEpisode ||
+                mediaId != videoTitle))) {
+      // Required fields have all been validated, including constructor
+      // invariants. No record or logical ID needs allocating just to discard.
+      return null;
+    }
+
     return LogicalDownloadRecordV2(
       schemaVersion: kLogicalDownloadSchemaVersionV2,
       logicalId: DownloadLogicalId(logicalId),
@@ -309,9 +345,9 @@ final class LogicalDownloadRecordV2 {
       taskId: taskId,
       intent: intent,
       destinationPath: destinationPath,
-      sourceDescriptor: Map<String, Object?>.from(rawSource),
+      sourceDescriptor: sourceDescriptor,
       expectedBytes: _asInt(map['expectedBytes']),
-      completedAtMillis: _asInt(map['completedAtMillis']),
+      completedAtMillis: completedAtMillis,
       failureCategory: _enumByName(
         DownloadFailureCategory.values,
         map['failureCategory'],
@@ -320,9 +356,7 @@ final class LogicalDownloadRecordV2 {
       allowPause: map['allowPause'] is bool ? map['allowPause']! as bool : true,
       retries: retries,
       parallelChunks: parallelChunks,
-      awaitingAdmission: map['awaitingAdmission'] is bool
-          ? map['awaitingAdmission']! as bool
-          : false,
+      awaitingAdmission: awaitingAdmission,
       updatedAtMillis: updatedAtMillis,
       enqueuedAtMillis: _asInt(map['enqueuedAtMillis']) ?? 0,
     );

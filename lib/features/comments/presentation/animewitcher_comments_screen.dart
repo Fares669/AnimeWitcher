@@ -6,6 +6,7 @@ import 'comment_thread_state.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/core/utils/catalog_text_direction.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
+import 'package:animewitcher/core/utils/relative_time.dart';
 import 'package:animewitcher/shared/widgets/mouse_drag_refresh_indicator.dart';
 import 'package:animewitcher/shared/widgets/apple_liquid_glass.dart';
 import 'package:animewitcher/shared/widgets/app_page_header.dart';
@@ -20,6 +21,7 @@ import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'animewitcher_replies_screen.dart';
 import 'widgets/animewitcher_comment_author_header.dart';
 import 'widgets/animewitcher_comment_sort_control.dart';
+import 'widgets/animewitcher_discussion_report_action.dart';
 import 'widgets/animewitcher_own_comment_menu.dart';
 import 'widgets/animewitcher_composer_field.dart';
 import 'widgets/comment_empty_body.dart';
@@ -146,6 +148,8 @@ class _AnimeWitcherCommentsScreenState
   final TextEditingController _commentController = TextEditingController();
   final Set<String> _revealedSpoilers = <String>{};
   final Set<String> _pendingLikes = <String>{};
+  final _pendingLikeChanges = ValueNotifier<int>(0);
+  ({bool signedIn, bool failureVisible})? _renderedComposerState;
   final _replyCountRequests = <String, Object>{};
   final Set<String> _pendingCommentActions = <String>{};
   bool _spoiler = false;
@@ -164,6 +168,7 @@ class _AnimeWitcherCommentsScreenState
     applePersistentGlassHeaderController.hide(this);
     disposeThreadScroll();
     _commentController.dispose();
+    _pendingLikeChanges.dispose();
     super.dispose();
   }
 
@@ -262,7 +267,7 @@ class _AnimeWitcherCommentsScreenState
     final route = ModalRoute.of(context);
     bool stillOwnsReaction() =>
         route?.isActive != false && owner == _mutationOwner();
-    setState(() => _pendingLikes.add(comment.path));
+    _setLikePending(comment.path, true);
     try {
       final updated = await service.toggleCommentLike(comment);
       if (!mounted || !stillOwnsReaction()) return;
@@ -288,8 +293,28 @@ class _AnimeWitcherCommentsScreenState
         showCommentMessage(_commentErrorText(context, error), isError: true);
       }
     } finally {
-      if (mounted) setState(() => _pendingLikes.remove(comment.path));
+      if (mounted) _setLikePending(comment.path, false);
     }
+  }
+
+  void _setLikePending(String path, bool pending) {
+    final changed = pending
+        ? _pendingLikes.add(path)
+        : _pendingLikes.remove(path);
+    if (!changed) return;
+    // Preserve the incidental composer update if the service's sign-in or
+    // owner changed before its account provider published the new snapshot.
+    final account = ref.read(animeWitcherAccountControllerProvider);
+    final service = ref.read(animeWitcherAccountServiceProvider);
+    final signedIn = account.asData?.value.isSignedIn ?? service.isSignedIn;
+    final failure = _publishFailure;
+    final composer = (
+      signedIn: signedIn,
+      failureVisible:
+          signedIn && failure != null && failure.owner == _mutationOwner(),
+    );
+    if (_renderedComposerState != composer) setState(() {});
+    _pendingLikeChanges.value++;
   }
 
   // Keep the list and scroll alive. An accepted send makes only the
@@ -568,24 +593,41 @@ class _AnimeWitcherCommentsScreenState
             if (!pager.loadingMore) return const SizedBox(height: 60);
             return const CommentListSkeleton.footer();
           }
-          return _buildCommentCard(context, pager.items[index]);
+          final comment = pager.items[index];
+          return _PendingCommentCard(
+            comment: comment,
+            changes: _pendingLikeChanges,
+            flags: () => (
+              pending: _pendingLikes.contains(comment.path),
+              owned: ref
+                  .read(animeWitcherAccountServiceProvider)
+                  .ownsComment(comment),
+            ),
+            builder: (context, flags) => _buildCommentCard(
+              context,
+              comment,
+              likePending: flags.pending,
+              ownsComment: flags.owned,
+            ),
+          );
         },
       ),
     );
   }
 
-  Widget _buildCommentCard(BuildContext context, AnimeWitcherComment comment) {
+  Widget _buildCommentCard(
+    BuildContext context,
+    AnimeWitcherComment comment, {
+    required bool likePending,
+    required bool ownsComment,
+  }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final reveal =
         _isReviews ||
         !comment.spoiler ||
         _revealedSpoilers.contains(comment.path);
-    final likePending = _pendingLikes.contains(comment.path);
     final actionPending = _pendingCommentActions.contains(comment.path);
-    final ownsComment = ref
-        .read(animeWitcherAccountServiceProvider)
-        .ownsComment(comment);
 
     return buildAnimeWitcherThreadCard(
       colors: colors,
@@ -610,7 +652,7 @@ class _AnimeWitcherCommentsScreenState
                           unawaited(_handleOwnCommentAction(comment, action));
                         },
                       )
-              : null,
+              : AnimeWitcherDiscussionReportAction(comment: comment),
         ),
         const SizedBox(height: 10),
         if (comment.mangaId case final id? when widget.showMangaTag) ...[
@@ -724,6 +766,10 @@ class _AnimeWitcherCommentsScreenState
         isSignedIn && failure != null && failure.owner == _mutationOwner()
         ? _publishFailureText(failure)
         : null;
+    _renderedComposerState = (
+      signedIn: isSignedIn,
+      failureVisible: notice != null,
+    );
     return buildCommentComposerFrame(
       context,
       child: Column(
@@ -808,6 +854,68 @@ class _AnimeWitcherCommentsScreenState
         ],
       ),
     );
+  }
+}
+
+typedef _CommentLikeFlags = ({bool pending, bool owned});
+
+class _PendingCommentCard extends StatefulWidget {
+  const _PendingCommentCard({
+    required this.comment,
+    required this.changes,
+    required this.flags,
+    required this.builder,
+  });
+
+  final AnimeWitcherComment comment;
+  final Listenable changes;
+  final _CommentLikeFlags Function() flags;
+  final Widget Function(BuildContext context, _CommentLikeFlags flags) builder;
+
+  @override
+  State<_PendingCommentCard> createState() => _PendingCommentCardState();
+}
+
+class _PendingCommentCardState extends State<_PendingCommentCard> {
+  _CommentLikeFlags? _renderedFlags;
+  Object? _renderedTime;
+
+  void _changed() {
+    // The old screen rebuild incidentally refreshed each card's timestamp
+    // and ownership. Only rows whose displayed inputs changed need repaint.
+    if (widget.flags() != _renderedFlags ||
+        relativeTimeBucket(widget.comment.date) != _renderedTime) {
+      setState(() {});
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.changes.addListener(_changed);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PendingCommentCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.changes, widget.changes)) {
+      oldWidget.changes.removeListener(_changed);
+      widget.changes.addListener(_changed);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final flags = widget.flags();
+    _renderedFlags = flags;
+    _renderedTime = relativeTimeBucket(widget.comment.date);
+    return widget.builder(context, flags);
+  }
+
+  @override
+  void dispose() {
+    widget.changes.removeListener(_changed);
+    super.dispose();
   }
 }
 

@@ -1247,9 +1247,10 @@ class _ChipWrap extends StatefulWidget {
 }
 
 class _ChipWrapState extends State<_ChipWrap> {
-  // Collapsed groups are small. Only retain a rendered snapshot for long
-  // groups, such as a 282-option expanded Studio picker.
-  static const int _cacheThreshold = 40;
+  // Keep the existing exact full-set comparison for long groups. Short
+  // groups (including collapsed previews) snapshot just their displayed
+  // membership: they should not retain unoffered draft selections.
+  static const int _longGroupThreshold = 40;
   ({
     List<String> values,
     Set<String> selected,
@@ -1277,12 +1278,11 @@ class _ChipWrapState extends State<_ChipWrap> {
         ? Directionality.of(context)
         : null;
     final colors = Theme.of(context).colorScheme;
-    final cache = values.length >= _cacheThreshold;
+    final longGroup = values.length >= _longGroupThreshold;
     final previous = _previous;
     final english = appUsesEnglish(context);
     final group = widget.group;
     final reusable =
-        cache &&
         previous != null &&
         perRow == previous.columns &&
         labelFallback == previous.labelFallback &&
@@ -1290,7 +1290,14 @@ class _ChipWrapState extends State<_ChipWrap> {
         group == previous.group &&
         colors == previous.colors &&
         listEquals(values, previous.values);
-    if (reusable && setEquals(selected, previous.selected)) {
+    if (reusable &&
+        (longGroup
+            ? setEquals(selected, previous.selected)
+            : values.every(
+                (value) =>
+                    selected.contains(value) ==
+                    previous.selected.contains(value),
+              ))) {
       return previous.layout;
     }
 
@@ -1299,7 +1306,7 @@ class _ChipWrapState extends State<_ChipWrap> {
         ? const EdgeInsets.symmetric(horizontal: 4, vertical: 6)
         : _chipPadding;
     // Reused pills and newly changed pills must share the same appearance
-    // objects for a stable palette. Small groups keep the lazy build path.
+    // objects for a stable palette.
     late final inactiveLabel = reusable
         ? previous.inactiveLabel
         : _chipLabel.copyWith(color: colors.onSurface);
@@ -1363,20 +1370,6 @@ class _ChipWrapState extends State<_ChipWrap> {
       );
     }
 
-    if (!cache) {
-      _previous = null;
-      Widget pillAt(int index) {
-        final value = values[index];
-        return chip(value, selected.contains(value));
-      }
-
-      return perRow == null
-          ? _wrap([
-              for (var index = 0; index < values.length; index++) pillAt(index),
-            ])
-          : _rows(values.length, perRow, pillAt);
-    }
-
     final pills = List<Widget>.generate(values.length, (index) {
       final value = values[index];
       final on = selected.contains(value);
@@ -1394,7 +1387,12 @@ class _ChipWrapState extends State<_ChipWrap> {
       values: reusable
           ? previous.values
           : List<String>.of(values, growable: false),
-      selected: Set<String>.of(selected),
+      selected: longGroup
+          ? Set<String>.of(selected)
+          : <String>{
+              for (final value in values)
+                if (selected.contains(value)) value,
+            },
       pills: pills,
       layout: layout,
       inactiveLabel: inactiveLabel,

@@ -16,6 +16,7 @@ import 'package:animewitcher/core/storage/secure_token_storage.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:animewitcher/features/notifications/presentation/animewitcher_notifications_screen.dart';
+import 'package:animewitcher/features/settings/presentation/animewitcher_profile_screen.dart';
 import 'package:animewitcher/shared/widgets/account_notifications_button.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
@@ -42,6 +43,8 @@ class _Service extends AnimeWitcherAccountService {
   int loads = 0;
   int deleted = 0;
   int clicked = 0;
+  int targetLoads = 0;
+  final profileLoads = <String>[];
   Completer<void>? deleting;
   Completer<void>? marking;
   int badge = 7;
@@ -110,8 +113,18 @@ class _Service extends AnimeWitcherAccountService {
   Future<AnimeWitcherComment?> loadNotificationTarget(
     AnimeWitcherNotification notification,
   ) async {
+    targetLoads++;
     if (targetError != null) throw targetError!;
     return target;
+  }
+
+  @override
+  Future<AnimeWitcherPublicProfile?> loadPublicProfile(String documentId) async {
+    profileLoads.add(documentId);
+    return AnimeWitcherPublicProfile(
+      documentId: documentId,
+      userName: 'Notification sender',
+    );
   }
 
   @override
@@ -172,6 +185,64 @@ typedef _RowParts = ({Text message, Text time, CircleAvatar avatar, Card card});
 const _stockReplay = bool.fromEnvironment('AW_C19_NOTIFICATIONS_STOCK');
 
 void main() {
+  testWidgets('notification avatar opens the actor, not the content', (
+    tester,
+  ) async {
+    final service = _Service()
+      ..items = [
+        AnimeWitcherNotification.fromDocument(
+          const FirestoreDocument(
+            id: 'sender-notification',
+            path: 'users/p/notifications/sender-notification',
+            fields: {
+              'type': 'review_like',
+              'user_id': 'verified-actor',
+              'user': {'name': 'سارة'},
+            },
+          ),
+        ),
+      ]
+      ..target = const AnimeWitcherComment(
+        id: 'parent',
+        path: 'anime_list/a/reviews/parent',
+        text: 'Original review',
+        userId: 'p',
+        userName: 'Recipient',
+        likes: 0,
+        replies: 0,
+        spoiler: false,
+      );
+    await tester.pumpWidget(_app(service));
+    await tester.pumpAndSettle();
+
+    final avatarLink = find.byKey(const ValueKey('animewitcher-profile-link'));
+    expect(avatarLink, findsOneWidget);
+    await tester.longPress(avatarLink);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('إلغاء التحديد'), findsOneWidget);
+    expect(avatarLink, findsNothing);
+    await tester.tap(find.byTooltip('إلغاء التحديد'));
+    await tester.pumpAndSettle();
+    expect(avatarLink, findsOneWidget);
+    await tester.tap(avatarLink);
+    await tester.pumpAndSettle();
+    final profile = tester.widget<AnimeWitcherProfileScreen>(
+      find.byType(AnimeWitcherProfileScreen),
+    );
+    expect(profile.profileId, 'verified-actor');
+    expect(service.profileLoads, contains('verified-actor'));
+    expect(service.targetLoads, 0);
+    expect(service.clicked, 0);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('سارة'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original review'), findsOneWidget);
+    expect(service.targetLoads, 1);
+    expect(service.clicked, 1);
+  });
+
   testWidgets('notification bell announces unread count in the chosen locale', (
     tester,
   ) async {

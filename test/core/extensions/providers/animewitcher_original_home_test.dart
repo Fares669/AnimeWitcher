@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
@@ -5,6 +7,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../../support/memory_storage_service.dart';
+
+const _mangaCardMaskStock = bool.fromEnvironment('AW_MANGA_CARD_MASK_STOCK');
 
 typedef _WireSection = (String, String, String, int, bool);
 const _sections = <_WireSection>[
@@ -177,7 +181,22 @@ void main() {
       expect(page.nextOffset, 20);
       expect(page.hasMore, isTrue);
       expect(b.mangaParams.last, contains('page=1'));
-      expect(b.mangaParams.last, isNot(contains('attributesToRetrieve')));
+      final params = Uri.splitQueryString(b.mangaParams.last);
+      if (_mangaCardMaskStock) {
+        expect(params.containsKey('attributesToRetrieve'), isFalse);
+      } else {
+        expect(jsonDecode(params['attributesToRetrieve']!), const [
+          'objectID', 'manga_id', 'mangaId', 'id', 'path',
+          'name', 'manga_name', 'title', 'type', 'manga_type',
+          'english_title', 'englishTitle', 'name_english', 'manga_name_english',
+          'mangalek_page_url', 'mangalekPageUrl',
+          'mal_id', 'malId', 'aniList_id', 'anilist_id', 'anilistId',
+          'details', 'rating', 'poster',
+          'image', 'poster_uri', 'posterUrl', 'poster_url', 'cover_uri', 'coverUrl',
+          'detailsState', 'statictes', 'status', 'state', 'year', 'tags',
+          'story', 'story_ar',
+        ]);
+      }
     },
   );
   test(

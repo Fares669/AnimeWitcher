@@ -53,6 +53,35 @@ void main() {
       expect(mixed.toString(), contains('operatingSystem: tizen'));
     });
 
+    test('runtime capabilities share identity and overrides remain live', () {
+      final runtime = PlatformCapabilities.current;
+      for (var i = 0; i < 100; i++) {
+        expect(PlatformCapabilities.current, same(runtime));
+        expect(platformCapabilities, same(runtime));
+      }
+
+      const tizen = PlatformCapabilities.forEnvironment(
+        isWeb: false,
+        operatingSystem: 'tizen',
+      );
+      const web = PlatformCapabilities.forEnvironment(
+        isWeb: true,
+        operatingSystem: 'linux',
+      );
+      PlatformCapabilities.debugOverride = tizen;
+      expect(PlatformCapabilities.current, same(tizen));
+      expect(platformCapabilities.isTizen, isTrue);
+
+      PlatformCapabilities.debugOverride = web;
+      expect(PlatformCapabilities.current, same(web));
+      expect(platformCapabilities.isTizen, isFalse);
+
+      PlatformCapabilities.debugOverride = null;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      expect(PlatformCapabilities.current, same(runtime));
+      expect(platformCapabilities, same(runtime));
+    });
+
     test('Android phone enables mobile, media, webview, and update support', () {
       const caps = PlatformCapabilities.forEnvironment(
         isWeb: false,

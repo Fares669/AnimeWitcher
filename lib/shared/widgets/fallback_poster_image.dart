@@ -41,6 +41,7 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
     this.queueStaticPosterDecode = false,
     this.quietNativeDisk = false,
     this.reuseDecodedCache = false,
+    this.showLoadingWhileResolvingEmpty = false,
     this.filterQuality = FilterQuality.medium,
     this.fadeInDuration = const Duration(milliseconds: 120),
   });
@@ -96,6 +97,11 @@ class FallbackPosterImage extends ConsumerStatefulWidget {
   /// decoded compatible entry (same URL, >= requested width and <= 2x) from
   /// Flutter's [imageCache] instead of re-decoding a nearly identical width.
   final bool reuseDecodedCache;
+
+  /// Open details can have no primary URL while an allowed artwork fallback
+  /// still has a lookup to finish. Only details opts into keeping that slot
+  /// visibly loading; catalog cards retain their existing missing-art state.
+  final bool showLoadingWhileResolvingEmpty;
   final FilterQuality filterQuality;
   final Duration fadeInDuration;
 
@@ -243,17 +249,23 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       _lookupRevision++;
       // Back to the catalog's own artwork, and anything found while the
       // lookup was on is dropped so the two states cannot be told apart.
-      if (_fallbackUrl == null && !_lookedUp) return;
+      if (_fallbackUrl == null && !_lookedUp &&
+          !(widget.showLoadingWhileResolvingEmpty &&
+              widget.imageUrl.trim().isEmpty)) {
+        return;
+      }
       setState(() {
         _artworkGeneration++;
-        _fallbackUrl = null;
+        _useFallback(null);
         _primaryFailed = false;
         _lookedUp = false;
+        _lookupFinished = false;
       });
       return;
     }
     if (_fallbackUrl != null) return;
     _lookedUp = false;
+    _lookupFinished = false;
     _adoptCachedFallback();
     if (_fallbackUrl != null) {
       setState(() {});
@@ -265,6 +277,10 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       unawaited(_resolveFallback());
     } else {
       _resolveWhenNothingToShow();
+      if (widget.showLoadingWhileResolvingEmpty &&
+          widget.imageUrl.trim().isEmpty) {
+        setState(() {});
+      }
     }
   }
 
@@ -289,6 +305,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       _fallbackUrl = null;
       _primaryFailed = false;
       _lookedUp = false;
+      _lookupFinished = false;
       _resetRetry();
       _adoptCachedFallback();
       _resolveWhenNothingToShow();
@@ -305,6 +322,18 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _retryTimer = null;
     _retry = 0;
     _failedUrl = null;
+  }
+
+  void _useFallback(String? fallback) {
+    // A pending retry belongs to the URL that actually failed. Adopting a
+    // different source must not evict the retired URL or re-key healthy art.
+    // Keep the existing retry count/backoff budget; only retire stale work.
+    if (_failedUrl != null && _failedUrl != (fallback ?? widget.imageUrl)) {
+      _retryTimer?.cancel();
+      _retryTimer = null;
+      _failedUrl = null;
+    }
+    _fallbackUrl = fallback;
   }
 
   /// [url] failed: try it again a little later, longer each time, and after
@@ -324,6 +353,10 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     _retryTimer?.cancel();
     _retryTimer = null;
     if (!mounted || _failedUrl != url) return;
+    if (url != (_fallbackUrl ?? widget.imageUrl)) {
+      _failedUrl = null;
+      return;
+    }
     unawaited(evictPosterForRetry(url).catchError((Object _) => false));
     setState(() {
       _failedUrl = null;
@@ -355,9 +388,10 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
       final art = service.cachedManga(malId, title);
       if (art == null) return;
       _lookedUp = true;
+      _lookupFinished = true;
       cached = widget.preferBanner ? art.banner : art.cover;
       if (cached == null || cached.isEmpty) return;
-      _fallbackUrl = cached;
+      _useFallback(cached);
       return;
     }
     if (malId != null && malId > 0) {
@@ -371,7 +405,8 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     }
     if (cached == null) return;
     _lookedUp = true;
-    if (cached.isNotEmpty) _fallbackUrl = cached;
+    _lookupFinished = true;
+    if (cached.isNotEmpty) _useFallback(cached);
   }
 
   /// Starts the lookup without waiting for a load to fail, when there is
@@ -400,32 +435,38 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final title = widget.title?.trim() ?? '';
     final revision = ++_lookupRevision;
 
-    final String? url;
-    if (widget.manga) {
-      if ((malId == null || malId <= 0) && title.isEmpty) return;
-      _lookedUp = true;
-      final preferBanner = widget.preferBanner;
-      final art = await service.mangaArtwork(malId: malId, title: title);
-      url = preferBanner ? art.banner : art.cover;
-    } else if (widget.preferBanner) {
-      if (malId == null || malId <= 0) return;
-      _lookedUp = true;
-      url = await service.bannerFor(malId);
-    } else if (malId != null && malId > 0) {
-      _lookedUp = true;
-      url = await service.posterFor(malId);
-    } else if (title.isNotEmpty) {
-      _lookedUp = true;
-      url = await service.posterForTitle(title);
-    } else {
-      // Nothing to look up by: the card shows its error picture.
-      if (mounted) {
-        setState(() {
-          _lookedUp = true;
-          _lookupFinished = true;
-        });
+    String? url;
+    try {
+      if (widget.manga) {
+        if ((malId == null || malId <= 0) && title.isEmpty) return;
+        _lookedUp = true;
+        final preferBanner = widget.preferBanner;
+        final art = await service.mangaArtwork(malId: malId, title: title);
+        url = preferBanner ? art.banner : art.cover;
+      } else if (widget.preferBanner) {
+        if (malId == null || malId <= 0) return;
+        _lookedUp = true;
+        url = await service.bannerFor(malId);
+      } else if (malId != null && malId > 0) {
+        _lookedUp = true;
+        url = await service.posterFor(malId);
+      } else if (title.isNotEmpty) {
+        _lookedUp = true;
+        url = await service.posterForTitle(title);
+      } else {
+        // Nothing to look up by: the card shows its error picture.
+        if (mounted) {
+          setState(() {
+            _lookedUp = true;
+            _lookupFinished = true;
+          });
+        }
+        return;
       }
-      return;
+    } catch (_) {
+      // An unavailable fallback is a settled lookup, not an eternal loading
+      // slot. The catalog's own URL/error behavior remains the same.
+      url = null;
     }
 
     // The service can still cache the answer for its original request, but
@@ -437,7 +478,7 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     }
     setState(() {
       _lookupFinished = true;
-      _fallbackUrl = url;
+      _useFallback(url);
     });
   }
 
@@ -482,22 +523,19 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final candidates = _decodedWidthsByUrl[(url, highQuality)];
     if (candidates != null && candidates.isNotEmpty) {
       int? bestSized;
-      var hasFullRes = false;
+      // The exact requested key was already checked. Cache status probes are
+      // read-only; only a smaller compatible cached width can beat the winner.
       for (final candidate in candidates) {
-        if (candidate == null) {
-          if (_isWidthCached(source, null)) hasFullRes = true;
+        if (candidate == null ||
+            candidate <= requested ||
+            candidate > requested * 2 ||
+            (bestSized != null && candidate >= bestSized)) {
           continue;
         }
-        if (candidate >= requested &&
-            candidate <= requested * 2 &&
-            _isWidthCached(source, candidate)) {
-          if (bestSized == null || candidate < bestSized) {
-            bestSized = candidate;
-          }
-        }
+        if (_isWidthCached(source, candidate)) bestSized = candidate;
       }
       if (bestSized != null) return bestSized;
-      if (hasFullRes) return null;
+      if (candidates.contains(null) && _isWidthCached(source, null)) return null;
     }
     _recordDecodedWidth(url, highQuality, requested);
     return requested;
@@ -505,6 +543,20 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
 
   ImageProvider<Object>? _displayProvider;
   bool _displayQueued = false;
+
+  bool get _waitingForEmptyLookup {
+    if (!widget.showLoadingWhileResolvingEmpty ||
+        !_lookupAllowed ||
+        _lookupFinished) {
+      return false;
+    }
+    final hasId = (widget.malId ?? 0) > 0;
+    final hasTitle = widget.title?.trim().isNotEmpty == true;
+    final hasIdentity = widget.manga || !widget.preferBanner
+        ? hasId || hasTitle
+        : hasId;
+    return hasIdentity && _service() != null;
+  }
 
   ImageProvider<Object> _displayProviderFor(
     String url,
@@ -552,7 +604,9 @@ class _FallbackPosterImageState extends ConsumerState<FallbackPosterImage> {
     final url = _fallbackUrl ?? widget.imageUrl;
     if (url.trim().isEmpty) {
       _displayProvider = null;
-      return widget.errorWidget(context);
+      return _waitingForEmptyLookup
+          ? widget.placeholder(context)
+          : widget.errorWidget(context);
     }
     // A host known to be blocked here is not asked at all: the request would
     // hang for twenty seconds holding one of the few download slots, and

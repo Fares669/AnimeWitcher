@@ -7,6 +7,7 @@ import 'package:animewitcher/features/home/presentation/widgets/continue_watchin
 import 'package:animewitcher/features/library/presentation/history_provider.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:octo_image/octo_image.dart';
 import 'package:crypto/crypto.dart';
 import 'package:file/file.dart' as package_file;
 import 'package:file/local.dart';
@@ -233,7 +234,7 @@ void main() {
       ).every((count) => count == 1),
     );
     final artworkConfigs = <ArtworkDecode>{};
-    final attachedImages = <CachedNetworkImage>{};
+    final attachedImages = <OctoImage>{};
     final frames = <String>[];
     Future<void> takeSample() async {
       final configs = tester.widgetList<ArtworkDecode>(
@@ -241,8 +242,8 @@ void main() {
       );
       expect(configs, hasLength(7));
       artworkConfigs.addAll(configs);
-      final leaves = tester.widgetList<CachedNetworkImage>(
-        find.byType(CachedNetworkImage),
+      final leaves = tester.widgetList<OctoImage>(
+        find.byType(OctoImage),
       );
       expect(leaves, hasLength(7));
       attachedImages.addAll(leaves);

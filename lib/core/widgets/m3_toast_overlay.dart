@@ -74,80 +74,90 @@ class _M3ToastOverlayState extends ConsumerState<M3ToastOverlay> {
         ),
         Positioned.fill(
           child: ListenableBuilder(
-            listenable: Listenable.merge([notificationService, _bottomSpace]),
+            listenable: notificationService,
             builder: (context, _) {
               final toasts = notificationService.toasts;
               if (toasts.isEmpty) {
                 return const SizedBox.shrink();
               }
 
-              // One layer for the visible stack only. Keep the screen-space
-              // origin so the slide, glow and backdrop use the same subpixels
-              // without walking the Navigator on every animation tick.
-              return RepaintBoundary(
-                child: SafeArea(
-                  bottom: false,
-                  child: Align(
-                    alignment: isDesktopOrTv
-                        ? Alignment.bottomRight
-                        : Alignment.bottomCenter,
-                    child: Padding(
-                      padding: EdgeInsets.only(
-                        left: isDesktopOrTv ? 24 : 16,
-                        right: isDesktopOrTv ? 24 : 16,
-                        // Pinned controls and the keyboard are already
-                        // measured from the window bottom; never add them.
-                        bottom:
-                            math.max(
-                              math.max(
-                                media.padding.bottom,
-                                media.viewInsets.bottom,
-                              ),
-                              _bottomSpace.value,
-                            ) +
-                            gap,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(
-                          maxWidth: M3FeedbackPill.maxWidth,
-                          minWidth: 160,
-                        ),
-                        // Keep the most recent card within reach if large
-                        // text or a short viewport cannot fit all the cards.
-                        child: ScrollConfiguration(
-                          behavior: ScrollConfiguration.of(context)
-                              .copyWith(scrollbars: false, overscroll: false),
-                          child: SingleChildScrollView(
-                            primary: false,
-                            reverse: true,
-                            hitTestBehavior: HitTestBehavior.deferToChild,
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              crossAxisAlignment: isDesktopOrTv
-                                  ? CrossAxisAlignment.end
-                                  : CrossAxisAlignment.center,
-                              children: [
-                                for (int i = 0; i < toasts.length; i++) ...[
-                                  if (i > 0) const SizedBox(height: 10),
-                                  _M3ToastCard(
-                                    key: ValueKey(toasts[i].id),
-                                    item: toasts[i],
-                                    onDismiss: () => notificationService
-                                        .dismissToast(toasts[i].id),
-                                    onPauseTimer: () => notificationService
-                                        .pauseTimer(toasts[i].id),
-                                    onResumeTimer: () => notificationService
-                                        .resumeTimer(toasts[i].id),
+              // The clearance owners keep measuring even when there is
+              // no toast. Subscribe to their position changes only while a
+              // stack is visible: its first frame can read the latest value,
+              // and inactive route/keyboard motion cannot rebuild an empty
+              // overlay or copy another empty toast list.
+              return ListenableBuilder(
+                listenable: _bottomSpace,
+                builder: (context, _) {
+                  // One layer for the visible stack only. Keep the screen-space
+                  // origin so the slide, glow and backdrop use the same subpixels
+                  // without walking the Navigator on every animation tick.
+                  return RepaintBoundary(
+                    child: SafeArea(
+                      bottom: false,
+                      child: Align(
+                        alignment: isDesktopOrTv
+                            ? Alignment.bottomRight
+                            : Alignment.bottomCenter,
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            left: isDesktopOrTv ? 24 : 16,
+                            right: isDesktopOrTv ? 24 : 16,
+                            // Pinned controls and the keyboard are already
+                            // measured from the window bottom; never add them.
+                            bottom:
+                                math.max(
+                                  math.max(
+                                    media.padding.bottom,
+                                    media.viewInsets.bottom,
                                   ),
-                                ],
-                              ],
+                                  _bottomSpace.value,
+                                ) +
+                                gap,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: M3FeedbackPill.maxWidth,
+                              minWidth: 160,
+                            ),
+                            // Keep the most recent card within reach if large
+                            // text or a short viewport cannot fit all the cards.
+                            child: ScrollConfiguration(
+                              behavior: ScrollConfiguration.of(context)
+                                  .copyWith(scrollbars: false, overscroll: false),
+                              child: SingleChildScrollView(
+                                primary: false,
+                                reverse: true,
+                                hitTestBehavior: HitTestBehavior.deferToChild,
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: isDesktopOrTv
+                                      ? CrossAxisAlignment.end
+                                      : CrossAxisAlignment.center,
+                                  children: [
+                                    for (int i = 0; i < toasts.length; i++) ...[
+                                      if (i > 0) const SizedBox(height: 10),
+                                      _M3ToastCard(
+                                        key: ValueKey(toasts[i].id),
+                                        item: toasts[i],
+                                        onDismiss: () => notificationService
+                                            .dismissToast(toasts[i].id),
+                                        onPauseTimer: () => notificationService
+                                            .pauseTimer(toasts[i].id),
+                                        onResumeTimer: () => notificationService
+                                            .resumeTimer(toasts[i].id),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
+                  );
+                },
               );
             },
           ),

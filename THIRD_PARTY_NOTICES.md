@@ -47,8 +47,8 @@ shader directory chosen for video playback.
 ## Gopeed
 
 The download engine embeds a slim HTTP+HLS-only `libgopeed` built from
-[GopeedLab/gopeed](https://github.com/GopeedLab/gopeed) v2.0.0
-(pinned commit `663a74bf`, full SHA `663a74bfa0395396935bd264b2a0d6861c49db2f`,
+[GopeedLab/gopeed](https://github.com/GopeedLab/gopeed) v2.1.0
+(pinned commit `d50349cc`, full SHA `d50349ccfd91d91e65c3fe4f3f36f192eb5b9825`,
 tracked in `native/gopeed/PIN`) overlaid with `native/gopeed/slim/`
 (omitting BitTorrent, ed2k, FTP, extensions, goja, wazero, go-git, archives,
 ffmpreg, MCP, REST server, and WebView/WebKit). Native bridge files adapted
@@ -58,4 +58,4 @@ from Gopeed (`ios/Runner/GopeedContinuedProcessingManager.swift`,
 Gopeed is licensed under the **GNU General Public License v3.0 (GPLv3)**
 (<https://www.gnu.org/licenses/gpl-3.0.html>). Source code for the pinned
 version is available at
-<https://github.com/GopeedLab/gopeed/tree/663a74bfa0395396935bd264b2a0d6861c49db2f>.
+<https://github.com/GopeedLab/gopeed/tree/d50349ccfd91d91e65c3fe4f3f36f192eb5b9825>.

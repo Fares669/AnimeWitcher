@@ -221,6 +221,98 @@ Future<int> _firstArtwork(WidgetTester tester, [String? url]) async {
 }
 
 void main() {
+  testWidgets('optional AniMap check starts after first ready frame and is not a startup dependency', (
+    tester,
+  ) async {
+    final storage = _Storage(
+      initDelay: const Duration(milliseconds: 120),
+      probedAt: DateTime.now(),
+    );
+    final gate = Completer<void>();
+    final probe = _Probe();
+    var starts = 0;
+    var readyWhenStarted = false;
+    const key = ValueKey('animap-startup');
+    Widget app() => AppRoot.test(
+      storage,
+      probe.call,
+      const Directionality(
+        textDirection: TextDirection.ltr,
+        child: Text('AniMap ready'),
+      ),
+      key: key,
+      setupDisplay: () async {},
+      setupAlwaysOnTop: (_) async {},
+      warmHeaderBackdrop: () async {},
+      launchAniMap: () {
+        starts++;
+        // Assert outside the best-effort callback (startup catches optional
+        // metadata errors by design).
+        readyWhenStarted = find.text('AniMap ready').evaluate().length == 1;
+        return gate.future;
+      },
+    );
+    addTearDown(() { if (!gate.isCompleted) gate.complete(); });
+
+    await tester.pumpWidget(app());
+    expect(starts, 0);
+    expect(find.text('AniMap ready'), findsNothing);
+    await tester.pump(const Duration(milliseconds: 120));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(find.text('AniMap ready'), findsOneWidget);
+    expect(starts, 1);
+    expect(readyWhenStarted, isTrue);
+    expect(gate.isCompleted, isFalse);
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(starts, 1);
+    gate.complete();
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a pending header shader cannot delay the app shell', (
+    tester,
+  ) async {
+    final backdropProgram = Completer<void>();
+    final probe = _Probe();
+    var warmups = 0;
+    await tester.pumpWidget(
+      AppRoot.test(
+        _Storage(
+          initDelay: const Duration(milliseconds: 100),
+          probedAt: DateTime.now(),
+        ),
+        probe.call,
+        const Text('Shell ready', textDirection: TextDirection.ltr),
+        warmHeaderBackdrop: () {
+          warmups++;
+          return backdropProgram.future;
+        },
+      ),
+    );
+    expect(warmups, 1);
+    expect(find.text('Shell ready'), findsNothing);
+
+    // The shell still waits on its required storage, but not on the shader
+    // warmup that is deliberately held open after storage becomes ready.
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump();
+    expect(find.text('Shell ready'), findsOneWidget);
+    expect(backdropProgram.isCompleted, isFalse);
+    expect(probe.lookupCalls, 0);
+
+    // An unavailable optional shader must not replace a working shell with
+    // the launch error page or emit an unhandled asynchronous error.
+    backdropProgram.completeError(StateError('test shader unavailable'));
+    await tester.pump();
+    expect(find.text('Shell ready'), findsOneWidget);
+    expect(warmups, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('optional desktop window mode does not delay app startup', (
     tester,
   ) async {

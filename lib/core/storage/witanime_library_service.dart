@@ -111,11 +111,20 @@ class WitanimeStoredLibraryEntry {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static WitanimeStoredLibraryEntry? fromJson(Object? raw) {
+  static WitanimeStoredLibraryEntry? fromJson(Object? raw) =>
+      _fromJson(raw, ownsItemMap: false);
+
+  static WitanimeStoredLibraryEntry? _fromJson(
+    Object? raw, {
+    required bool ownsItemMap,
+  }) {
     if (raw is! Map) return null;
     final itemRaw = raw['item'];
     if (itemRaw is! Map) return null;
-    final item = MultimediaItem.fromJson(Map<String, dynamic>.from(itemRaw));
+    final itemJson = ownsItemMap && itemRaw is Map<String, dynamic>
+        ? itemRaw
+        : Map<String, dynamic>.from(itemRaw);
+    final item = MultimediaItem.fromJson(itemJson);
     if (item.url.trim().isEmpty) return null;
     LibraryCategory? parseCat(Object? value) {
       final s = value?.toString().trim() ?? '';
@@ -159,7 +168,13 @@ class WitanimePendingMutation {
     'updatedAtMillis': updatedAtMillis,
   };
 
-  static WitanimePendingMutation? fromJson(Object? raw) {
+  static WitanimePendingMutation? fromJson(Object? raw) =>
+      _fromJson(raw, ownsItemMap: false);
+
+  static WitanimePendingMutation? _fromJson(
+    Object? raw, {
+    required bool ownsItemMap,
+  }) {
     if (raw is! Map) return null;
     final workUrl = raw['workUrl']?.toString().trim() ?? '';
     final field = raw['field']?.toString().trim() ?? '';
@@ -168,7 +183,14 @@ class WitanimePendingMutation {
     final catRaw = raw['category']?.toString().trim() ?? '';
     return WitanimePendingMutation(
       workUrl: workUrl,
-      item: MultimediaItem.fromJson(Map<String, dynamic>.from(itemRaw)),
+      // Only the journal's default JSON decoder owns the new item map.
+      // Public parsing still makes its defensive snapshot; nested fields
+      // and their validation are unchanged in MultimediaItem.fromJson.
+      item: MultimediaItem.fromJson(
+        ownsItemMap && itemRaw is Map<String, dynamic>
+            ? itemRaw
+            : Map<String, dynamic>.from(itemRaw),
+      ),
       field: field,
       category: catRaw.isEmpty ? null : LibraryCategory.fromStorageKey(catRaw),
       favorite: raw['favorite'] as bool?,
@@ -312,8 +334,7 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
     Map<String, dynamic> snapshotJson,
     dom.Document doc,
   })?
-  _parseLivewireComponent(String body, String componentName) {
-    final doc = html.parse(body);
+  _parseLivewireComponent(dom.Document doc, String body, String componentName) {
     final component = doc.querySelector('[wire\\:name="$componentName"]');
     final snapshotRaw = component?.attributes['wire:snapshot']?.trim();
     final csrf = _extractCsrfFromDoc(doc, body);
@@ -372,9 +393,9 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
         statusCode: resp.statusCode,
       );
     }
-    final ctx = _parseLivewireComponent(resp.body, 'watchlist-button');
+    final doc = html.parse(resp.body);
+    final ctx = _parseLivewireComponent(doc, resp.body, 'watchlist-button');
     if (ctx == null) {
-      final doc = html.parse(resp.body);
       if (doc.querySelector('form[action*="/login"]') != null) {
         throw const WitanimePermanentRejectionException(
           'انتهت جلسة Witanime أو يلزم تسجيل الدخول مجددًا.',
@@ -444,7 +465,8 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
       operation: 'library_read',
     );
     if (!resp.isSuccess) return null;
-    final ctx = _parseLivewireComponent(resp.body, 'watchlist-button');
+    final doc = html.parse(resp.body);
+    final ctx = _parseLivewireComponent(doc, resp.body, 'watchlist-button');
     if (ctx != null) {
       final data = ctx.snapshotJson['data'];
       if (data is Map) {
@@ -454,7 +476,6 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
         return (category: category, favorite: favorite);
       }
     }
-    final doc = html.parse(resp.body);
     final rawStatus =
         doc.querySelector('[data-user-list-status]')?.attributes['data-user-list-status'] ??
         doc.querySelector('select[name="list_status"] option[selected]')?.attributes['value'];
@@ -558,7 +579,7 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
       return byUrl.values.toList(growable: false);
     }
 
-    final listCtx = _parseLivewireComponent(resp.body, 'my-anime-list');
+    final listCtx = _parseLivewireComponent(doc, resp.body, 'my-anime-list');
     if (listCtx == null) {
       return const <WitanimeStoredLibraryEntry>[];
     }
@@ -713,21 +734,49 @@ class HttpWitanimeLibraryBackend implements WitanimeLibraryBackend {
   }
 }
 
+typedef _WitanimeEntryProjection = ({
+  String? raw,
+  Map<String, LibraryMembership> memberships,
+  Map<LibraryCategory, int> counts,
+});
+
+typedef _WitanimeEntryRead = ({
+  _WitanimeEntryProjection? projection,
+  Map<String, WitanimeStoredLibraryEntry>? entries,
+});
+
 class WitanimeLibraryService extends ChangeNotifier {
   WitanimeLibraryService({
     required StorageService storage,
     required WitanimeAccountService accountService,
     required WitanimeLibraryBackend backend,
     DateTime Function()? now,
+    JsonDecoder entriesDecoder = const JsonDecoder(),
   }) : _storage = storage,
        _accountService = accountService,
        _backend = backend,
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       _entriesDecoder = entriesDecoder;
 
   final StorageService _storage;
   final WitanimeAccountService _accountService;
   final WitanimeLibraryBackend _backend;
   final DateTime Function() _now;
+  final JsonDecoder _entriesDecoder;
+
+  // Retain a small primitive summary for only the active session. Do not
+  // retain parsed cards, pending edits, large raw documents or credentials.
+  static const _maxEntryProjectionRows = 1024;
+  static const _maxEntryProjectionRawLength = 1024 * 1024;
+  Expando<_WitanimeEntryProjection> _entryProjections = Expando();
+  bool _hasEntryProjection = false;
+
+  void _dropEntryProjection() {
+    if (!_hasEntryProjection) return;
+    _entryProjections = Expando();
+    _hasEntryProjection = false;
+  }
+
 
   final _epochs = LibraryMutationEpochs(canonicalWorkUrl);
   bool _isSyncing = false;
@@ -742,15 +791,24 @@ class WitanimeLibraryService extends ChangeNotifier {
   static String canonicalWorkUrl(String url) =>
       WitanimeProvider.parseCatalogLink(url)?.work.toString() ?? url.trim();
 
-  Map<String, WitanimeStoredLibraryEntry> _readEntries(String accountId) {
-    final raw = _storage.getString(_entriesKey(accountId));
+  Map<String, WitanimeStoredLibraryEntry> _readEntries(String accountId) =>
+      _decodeEntries(_storage.getString(_entriesKey(accountId)));
+
+  Map<String, WitanimeStoredLibraryEntry> _decodeEntries(String? raw) {
     if (raw == null || raw.isEmpty) return <String, WitanimeStoredLibraryEntry>{};
     try {
-      final decoded = jsonDecode(raw);
+      final decoded = _entriesDecoder.convert(raw);
       if (decoded is! Map) return <String, WitanimeStoredLibraryEntry>{};
+      // Only the default decoder owns newly parsed, String-keyed JSON maps.
+      // The public parser and arbitrary injected/reviver decoders retain the
+      // defensive copy; the model still parses and detaches nested fields.
+      final ownsItemMap = identical(_entriesDecoder, const JsonDecoder());
       final result = <String, WitanimeStoredLibraryEntry>{};
       for (final entry in decoded.entries) {
-        final parsed = WitanimeStoredLibraryEntry.fromJson(entry.value);
+        final parsed = WitanimeStoredLibraryEntry._fromJson(
+          entry.value,
+          ownsItemMap: ownsItemMap,
+        );
         if (parsed != null) result[entry.key.toString()] = parsed;
       }
       return result;
@@ -777,7 +835,9 @@ class WitanimeLibraryService extends ChangeNotifier {
       if (decoded is! List) return <WitanimePendingMutation>[];
       return [
         for (final row in decoded)
-          if (WitanimePendingMutation.fromJson(row) case final parsed?) parsed,
+          if (WitanimePendingMutation._fromJson(row, ownsItemMap: true)
+              case final parsed?)
+            parsed,
       ];
     } catch (_) {
       return <WitanimePendingMutation>[];
@@ -832,15 +892,55 @@ class WitanimeLibraryService extends ChangeNotifier {
     return _readPending(accountId).any((m) => m.workUrl == key);
   }
 
+  static bool _matchesShelf(
+    WitanimeStoredLibraryEntry entry,
+    LibraryCategory category,
+  ) => category == LibraryCategory.favorite
+      ? entry.favorite
+      : entry.category == category;
+
+  List<WitanimeStoredLibraryEntry> _readShelfEntries(
+    String accountId,
+    LibraryCategory category,
+  ) {
+    // A custom decoder can produce non-string keys that collide after
+    // stringification. Preserve the full keyed decode for that path.
+    if (!identical(_entriesDecoder, const JsonDecoder())) {
+      return _readEntries(accountId).values
+          .where((entry) => _matchesShelf(entry, category))
+          .toList();
+    }
+    final raw = _storage.getString(_entriesKey(accountId));
+    if (raw == null || raw.isEmpty) return <WitanimeStoredLibraryEntry>[];
+    try {
+      final decoded = _entriesDecoder.convert(raw);
+      if (decoded is! Map) return <WitanimeStoredLibraryEntry>[];
+      // The standard JSON decoder already resolves its string keys. Visit
+      // every row in the same order and fully validate even hidden rows,
+      // but keep just the selected models instead of a second full map.
+      final entries = <WitanimeStoredLibraryEntry>[];
+      for (final row in decoded.values) {
+        final parsed = WitanimeStoredLibraryEntry._fromJson(
+          row,
+          ownsItemMap: true,
+        );
+        if (parsed != null && _matchesShelf(parsed, category)) {
+          entries.add(parsed);
+        }
+      }
+      return entries;
+    } catch (_) {
+      // As in the complete keyed decode, one throwing row invalidates all.
+      return <WitanimeStoredLibraryEntry>[];
+    }
+  }
+
   List<MultimediaItem> itemsForCategory(LibraryCategory category) {
     final accountId = _activeAccountId;
     if (accountId == null || !isWitanimeSyncedCategory(category)) {
       return const <MultimediaItem>[];
     }
-    final entries = _readEntries(accountId).values.where((entry) {
-      if (category == LibraryCategory.favorite) return entry.favorite;
-      return entry.category == category;
-    }).toList()
+    final entries = _readShelfEntries(accountId, category)
       ..sort((a, b) => b.updatedAtMillis.compareTo(a.updatedAtMillis));
     return [for (final entry in entries) entry.item];
   }
@@ -848,16 +948,61 @@ class WitanimeLibraryService extends ChangeNotifier {
   int countForCategory(LibraryCategory category) =>
       itemsForCategory(category).length;
 
+  _WitanimeEntryRead? _readEntriesProjection() {
+    final accountId = _activeAccountId;
+    if (accountId == null) {
+      _dropEntryProjection();
+      return null;
+    }
+    final session = _accountService.session;
+    final owner = session?.accountId == accountId ? session : null;
+    final cached = owner == null ? null : _entryProjections[owner];
+    // Drop any former session's projection even for re-authentication with
+    // the same account ID. Expando does not hold the old session strongly.
+    if (cached == null) _dropEntryProjection();
+    final raw = _storage.getString(_entriesKey(accountId));
+    if (cached != null && cached.raw == raw) {
+      return (projection: cached, entries: null);
+    }
+    final entries = _decodeEntries(raw);
+    if (owner == null ||
+        entries.length > _maxEntryProjectionRows ||
+        (raw?.length ?? 0) > _maxEntryProjectionRawLength) {
+      _dropEntryProjection();
+      return (projection: null, entries: entries);
+    }
+    final projection = (
+      raw: raw,
+      memberships: <String, LibraryMembership>{
+        for (final entry in entries.entries)
+          entry.key: (category: entry.value.category, favorite: entry.value.favorite),
+      },
+      counts: _countEntries(entries.values),
+    );
+    _entryProjections[owner] = projection;
+    _hasEntryProjection = true;
+    return (projection: projection, entries: null);
+  }
+
   /// One validated read of the active account for all four badge counts.
   /// Keep this separate from card materialization and its sorted order.
   Map<LibraryCategory, int> badgeCounts() {
-    final accountId = _activeAccountId;
-    if (accountId == null) return const {};
+    final read = _readEntriesProjection();
+    if (read == null) return const {};
+    final projection = read.projection;
+    return projection == null
+        ? _countEntries(read.entries!.values)
+        : Map<LibraryCategory, int>.of(projection.counts);
+  }
+
+  Map<LibraryCategory, int> _countEntries(
+    Iterable<WitanimeStoredLibraryEntry> entries,
+  ) {
     var favorites = 0;
     var watching = 0;
     var planned = 0;
     var completed = 0;
-    for (final entry in _readEntries(accountId).values) {
+    for (final entry in entries) {
       if (entry.favorite) favorites++;
       switch (entry.category) {
         case LibraryCategory.watching:
@@ -879,9 +1024,12 @@ class WitanimeLibraryService extends ChangeNotifier {
   }
 
   LibraryMembership? cachedMembership(String workUrl) {
-    final accountId = _activeAccountId;
-    if (accountId == null) return null;
-    final entry = _readEntries(accountId)[canonicalWorkUrl(workUrl)];
+    final read = _readEntriesProjection();
+    if (read == null) return null;
+    final key = canonicalWorkUrl(workUrl);
+    final projection = read.projection;
+    if (projection != null) return projection.memberships[key];
+    final entry = read.entries![key];
     if (entry == null) return null;
     return (category: entry.category, favorite: entry.favorite);
   }
@@ -1136,18 +1284,26 @@ class WitanimeLibraryService extends ChangeNotifier {
     final fetchedByUrl = {
       for (final item in fetched) canonicalWorkUrl(item.item.url): item,
     };
+    // The pending journal was read once for this synchronous merge. Index
+    // its two known fields by their exact stored URL, instead of scanning
+    // the whole list twice for every remote or remaining local entry.
+    final pendingCategories = <String>{};
+    final pendingFavorites = <String>{};
+    for (final mutation in pending) {
+      if (mutation.field == 'category') {
+        pendingCategories.add(mutation.workUrl);
+      } else if (mutation.field == 'favorite') {
+        pendingFavorites.add(mutation.workUrl);
+      }
+    }
 
     for (final key in fetchedByUrl.keys) {
       if (changedSinceStart(accountId, key)) {
         continue;
       }
       final remote = fetchedByUrl[key]!;
-      final hasPendingCat = pending.any(
-        (m) => m.workUrl == key && m.field == 'category',
-      );
-      final hasPendingFav = pending.any(
-        (m) => m.workUrl == key && m.field == 'favorite',
-      );
+      final hasPendingCat = pendingCategories.contains(key);
+      final hasPendingFav = pendingFavorites.contains(key);
       final local = entries[key];
       entries[key] = remote.copyWith(
         category: hasPendingCat ? local?.category : remote.category,
@@ -1164,12 +1320,8 @@ class WitanimeLibraryService extends ChangeNotifier {
       if (changedSinceStart(accountId, key)) {
         continue;
       }
-      final hasPendingCat = pending.any(
-        (m) => m.workUrl == key && m.field == 'category',
-      );
-      final hasPendingFav = pending.any(
-        (m) => m.workUrl == key && m.field == 'favorite',
-      );
+      final hasPendingCat = pendingCategories.contains(key);
+      final hasPendingFav = pendingFavorites.contains(key);
       if (!hasPendingCat && !hasPendingFav) {
         entries.remove(key);
         continue;

@@ -554,7 +554,7 @@ void main() {
   );
 
   testWidgets(
-    'UI566 duplicate long-press callbacks cannot stack Continue Watching action sheets',
+    'UI566 duplicate long-press callbacks cannot stack Continue Watching previews',
     (t) async {
       final n = _FakeContinueWatching();
       await mount(t, n, section: false);
@@ -562,7 +562,7 @@ void main() {
       card.onLongPress!();
       card.onLongPress!();
       await t.pumpAndSettle();
-      await t.tap(find.text('إلغاء').hitTestable());
+      await t.tapAt(const Offset(2, 2));
       await t.pumpAndSettle();
       expect(find.text('عرض التفاصيل'), findsNothing);
       expect(n.removed, isEmpty);
@@ -692,7 +692,7 @@ void main() {
   });
 
   testWidgets(
-    'long-press menu appears above the taskbar and keeps its actions',
+    'long-press menu has no close button and dismisses above the taskbar',
     (tester) async {
       var taskbarTaps = 0;
       final continueWatching = _FakeContinueWatching();
@@ -718,15 +718,30 @@ void main() {
 
       expect(find.text('عرض التفاصيل'), findsOneWidget);
       expect(find.text('حذف من أكمل المشاهدة'), findsOneWidget);
-      expect(find.text('إلغاء'), findsOneWidget);
+      expect(find.text('فتح الحلقة'), findsOneWidget);
+      final preview = find.byKey(const ValueKey('continue-watching-preview'));
+      final artwork = find.byKey(const ValueKey('continue-preview-episode-art'));
+      expect(
+        find.descendant(of: preview, matching: find.byType(IconButton)),
+        findsNothing,
+      );
+      expect(find.byTooltip('إلغاء'), findsNothing);
+
+      // The former top-left close target is ordinary artwork in RTL.
+      await tester.tapAt(tester.getTopLeft(artwork) + const Offset(26, 26));
+      await tester.pumpAndSettle();
+      expect(preview, findsOneWidget);
       await tester.runAsync(
         () => _writeShot(tester, 'cw_longpress_menu_above_nav.png'),
       );
 
-      await tester.tap(find.text('إلغاء'));
+      final outside = tester.getCenter(find.text('taskbar'));
+      expect(tester.getRect(preview).contains(outside), isFalse);
+      await tester.tapAt(outside);
       await tester.pumpAndSettle();
 
-      expect(find.text('إلغاء'), findsNothing);
+      expect(preview, findsNothing);
+      expect(find.text('حذف من أكمل المشاهدة'), findsNothing);
       expect(taskbarTaps, 0);
     },
   );
@@ -753,9 +768,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('حذف من أكمل المشاهدة'));
     await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
+    // Deletion has a bounded shrink followed by a barrier fade. Advancing
+    // one huge frame starts, rather than necessarily finishes, the latter.
+    await tester.pumpAndSettle();
 
     expect(continueWatching.removed, <String>[history.item.url]);
     expect(find.text('حذف من أكمل المشاهدة'), findsNothing);
+    expect(find.byKey(const ValueKey('card-flight-preview-morph')), findsNothing);
   });
 }

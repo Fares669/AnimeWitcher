@@ -470,7 +470,7 @@ class _IntroDb extends Fake implements IntroDbService {
 
 class _SkipMappings extends Fake implements AnimeIdMappings {
   @override
-  Future<AnimeIds?> byMalId(int malId) async =>
+  Future<AnimeIds?> byMalId(int malId, {int? aniListId, bool? isMovie}) async =>
       const AnimeIds(imdbId: 'ttTest');
 }
 
@@ -568,6 +568,7 @@ class _CheckpointProbe {
   final requests = <_ProgressRow>[];
   final finished = <_ProgressRow>[];
   final waits = <Completer<void>>[];
+  final episodePosters = <String?>[];
 
   Future<void> checkpoint(_ProgressRow row) async {
     if (!hold) return;
@@ -603,12 +604,15 @@ class _ContinueWatching extends ContinueWatchingNotifier {
     String? episodeServerName,
     String? episodeServerNumber,
     String? episodePosterUrl,
-  }) => probe.checkpoint((
-    position: position,
-    duration: duration,
-    episodeUrl: lastEpisodeUrl,
-    streamUrl: lastStreamUrl,
-  ));
+  }) {
+    if (probe.hold) probe.episodePosters.add(episodePosterUrl);
+    return probe.checkpoint((
+      position: position,
+      duration: duration,
+      episodeUrl: lastEpisodeUrl,
+      streamUrl: lastStreamUrl,
+    ));
+  }
 }
 
 class _CheckpointPaths extends PathProviderPlatform {
@@ -2048,6 +2052,70 @@ void main() {
     checkpointProbe.finish();
     await flush();
     expect(duplicated, 1);
+  });
+
+  test('live history joins only an in-flight write for the same open and account', () async {
+    const primary = 'https://video.test/live/fixture.m3u8';
+    const backup = 'https://video.test/live/backup.m3u8';
+    final channel = _item([], type: MultimediaContentType.livestream).copyWith(
+      posterUrl: 'https://fixture.invalid/channel-poster.jpg',
+      bannerUrl: 'https://fixture.invalid/channel-banner.jpg',
+    );
+    await controller.init(
+      player: player,
+      item: channel,
+      videoUrl: primary,
+      selectedSource: const StreamResult(url: primary, source: 'Live'),
+    );
+    player.advance(const Duration(seconds: 5));
+    await flush();
+    expect(controller.hasConfirmedPlaybackFrame, isTrue);
+    checkpointProbe.hold = true;
+
+    for (var i = 0; i < 10; i++) {
+      controller.saveProgress();
+    }
+    expect(checkpointProbe.requests, hasLength(1));
+    checkpointProbe.waits.first.completeError(StateError('local write failed'));
+    await flush();
+    expect(checkpointProbe.requests, hasLength(2));
+    checkpointProbe.waits[1].complete();
+    await flush();
+
+    // A completed write is not a permanent skip. A retiring source's
+    // accepted request also must not retry after a replacement open.
+    controller.saveProgress();
+    controller.saveProgress();
+    expect(checkpointProbe.requests, hasLength(3));
+    final session = controller.currentState.sourceSessionId;
+    player.value = player.value.copyWith(position: Duration.zero);
+    expect(await controller.switchToSource(
+      const StreamResult(url: backup, source: 'Live backup'),
+    ), isTrue);
+    expect(player.opened.last, backup);
+    expect(controller.currentState.sourceSessionId, session);
+    checkpointProbe.waits[2].completeError(StateError('retired open failed'));
+    await flush();
+    expect(checkpointProbe.requests, hasLength(3));
+
+    controller.saveProgress();
+    expect(checkpointProbe.requests, hasLength(4));
+    container.read(accountDataRevisionProvider.notifier).bump();
+    controller.saveProgress();
+    expect(checkpointProbe.requests, hasLength(5));
+    controller.disposeController(player: player);
+    expect(checkpointProbe.requests, hasLength(5));
+
+    checkpointProbe.finish();
+    await flush();
+    expect(checkpointProbe.finished, hasLength(3));
+    expect(checkpointProbe.requests, everyElement((
+      position: 0,
+      duration: 0,
+      episodeUrl: null,
+      streamUrl: null,
+    )));
+    expect(checkpointProbe.episodePosters, List<String?>.filled(5, null));
   });
 
   test('close coalesces only the matching in-flight checkpoint', () async {

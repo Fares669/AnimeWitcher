@@ -60,6 +60,7 @@ class ViewAllScreen extends StatefulWidget {
 
   /// Marks titles currently in the signed-in user's Watching list.
   final bool highlightWatching;
+  final MultimediaCardTiming? cardTiming;
 
   const ViewAllScreen({
     super.key,
@@ -75,6 +76,7 @@ class ViewAllScreen extends StatefulWidget {
     this.fitHeaderTitle = false,
     this.emptyMessage,
     this.highlightWatching = false,
+    this.cardTiming,
   });
 
   @override
@@ -94,16 +96,36 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   int _emptyProviderPages = 0;
   int _sourceGeneration = 0;
   int _aspectProbeGeneration = 0;
+  bool _observingScroll = false;
 
   bool get _isProvider => widget.category == ViewAllCategory.providerContent;
+
+  // These are the existing automatic-scroll and page-request admission
+  // guards combined. A pending, failed or exhausted catalogue never needs
+  // a pagination callback for each scroll tick. The controller owns the
+  // position attachment; explicit retry and metrics/post-load fill remain
+  // independent entry points.
+  bool get _acceptsScrollDemand =>
+      _isProvider &&
+      widget.loadPage != null &&
+      _providerHasMore &&
+      !_providerLoading &&
+      _providerLoadError == null;
+
+  void _syncScrollObservation() {
+    final observe = _acceptsScrollDemand;
+    if (observe == _observingScroll) return;
+    _observingScroll = observe;
+    if (observe) {
+      _scrollController.addListener(_onScroll);
+    } else {
+      _scrollController.removeListener(_onScroll);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    if (_isProvider) {
-      _scrollController.addListener(_onScroll);
-    }
-
     _resetSource();
     _scheduleInitialPage();
   }
@@ -126,10 +148,6 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       }
       return;
     }
-    if (oldWidget.category == ViewAllCategory.providerContent) {
-      _scrollController.removeListener(_onScroll);
-    }
-    if (_isProvider) _scrollController.addListener(_onScroll);
     ++_sourceGeneration;
     _resetSource();
     _scheduleInitialPage();
@@ -181,6 +199,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
     }
 
     _resetAspectRatio();
+    _syncScrollObservation();
   }
 
   void _resetAspectRatio() {
@@ -283,6 +302,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
       _providerLoading = true;
       _providerLoadError = null;
     });
+    _syncScrollObservation();
 
     try {
       final page = await loader(requestedOffset)
@@ -319,6 +339,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
           );
         }
       });
+      _syncScrollObservation();
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (generation == _sourceGeneration) _ensureProviderFill();
@@ -329,6 +350,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
         _providerLoading = false;
         _providerLoadError = error;
       });
+      _syncScrollObservation();
     }
   }
 
@@ -380,9 +402,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   }
 
   void _onScroll() {
-    if (!_isProvider ||
-        !_scrollController.hasClients ||
-        _providerLoadError != null) {
+    if (!_acceptsScrollDemand || !_scrollController.hasClients) {
       return;
     }
     if (_scrollController.position.pixels <
@@ -394,7 +414,7 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
 
   @override
   void dispose() {
-    if (_isProvider) {
+    if (_observingScroll) {
       _scrollController.removeListener(_onScroll);
     }
     _scrollController.dispose();
@@ -404,9 +424,10 @@ class _ViewAllScreenState extends State<ViewAllScreen> {
   @override
   Widget build(BuildContext context) {
     final items = _isProvider ? _providerItems : widget.initialMediaList;
-    final timing = _isProvider && isLatestEpisodesSectionTitle(widget.title)
-        ? MultimediaCardTiming.latestEpisode
-        : MultimediaCardTiming.catalog;
+    final timing = widget.cardTiming ??
+        (_isProvider && isLatestEpisodesSectionTitle(widget.title)
+            ? MultimediaCardTiming.latestEpisode
+            : MultimediaCardTiming.catalog);
     final isLoading = _isProvider && _providerLoading;
     final hasProviderLoadError = _isProvider && _providerLoadError != null;
 

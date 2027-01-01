@@ -4,7 +4,7 @@
 
 import Foundation
 
-enum GopeedTaskEventType: Equatable {
+enum GopeedTaskEventType: Equatable, Sendable {
     case start
     case progress
     case pause
@@ -33,7 +33,7 @@ enum GopeedTaskEventType: Equatable {
     }
 }
 
-struct GopeedTaskEvent {
+struct GopeedTaskEvent: Sendable {
     let type: GopeedTaskEventType
     let taskID: String
     let name: String

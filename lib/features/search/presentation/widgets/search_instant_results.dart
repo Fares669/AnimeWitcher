@@ -12,6 +12,7 @@ import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../shared/widgets/card_flight.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
+import '../../../../shared/widgets/native_details_warmup.dart';
 import '../../../../shared/widgets/poster_plate.dart';
 import '../search_text_direction.dart';
 import 'search_preview_metadata.dart';
@@ -621,6 +622,7 @@ class _CharacterBubble extends StatelessWidget {
                         malId: null,
                         memCacheWidth: 170,
                         quietNativeDisk: true,
+                        coverDecodeSize: _previewCoverSize(context, const Size.square(68)),
                         placeholder: (_) => PosterPlate(seed: character.name),
                         errorWidget: (_) => PosterPlate(seed: character.name),
                       ),
@@ -683,35 +685,38 @@ class _Poster extends StatelessWidget {
     final imageUrl = item.posterUrl;
     final malId = item.artworkLookupMalId;
     final lookupTitle = item.artworkLookupTitle;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: SizedBox(
-        width: width,
-        height: width * 1.45,
-        child: FallbackPosterImage(
-          // The top slot stays mounted across tabs. Its pending lookup must
-          // not paint into a poster now showing different artwork inputs.
-          key: ValueKey((imageUrl, malId, lookupTitle)),
-          imageUrl: imageUrl,
-          malId: malId,
-          title: lookupTitle,
-          memCacheWidth: (width * 2.5).round(),
-          quietNativeDisk: true,
-          coverDecodeSize: _previewCoverSize(context, width),
-          placeholder: (_) => PosterPlate(seed: item.title),
-          errorWidget: (_) => PosterPlate(seed: item.title),
+    return NativeDetailsWarmup(
+      item: item,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: SizedBox(
+          width: width,
+          height: width * 1.45,
+          child: FallbackPosterImage(
+            // The top slot stays mounted across tabs. Its pending lookup must
+            // not paint into a poster now showing different artwork inputs.
+            key: ValueKey((imageUrl, malId, lookupTitle)),
+            imageUrl: imageUrl,
+            malId: malId,
+            title: lookupTitle,
+            memCacheWidth: (width * 2.5).round(),
+            quietNativeDisk: true,
+            coverDecodeSize: _previewCoverSize(context, Size(width, width * 1.45)),
+            placeholder: (_) => PosterPlate(seed: item.title),
+            errorWidget: (_) => PosterPlate(seed: item.title),
+          ),
         ),
       ),
     );
   }
 }
 
-Size? _previewCoverSize(BuildContext context, double width) {
+Size? _previewCoverSize(BuildContext context, Size logicalSize) {
   final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
   // At DPR 2 the old 2.5× decode already leaves just 25% headroom.
   // Preserve exact cache keys on high-density screens and on web.
   if (kIsWeb || dpr >= 2 || dpr <= 0 || !dpr.isFinite) return null;
-  return Size(width, width * 1.45) * (dpr * 1.25);
+  return logicalSize * (dpr * 1.25);
 }
 
 class _Score extends StatelessWidget {

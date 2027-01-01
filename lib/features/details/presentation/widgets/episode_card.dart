@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:animewitcher/core/network/queued_poster_image_provider.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:octo_image/octo_image.dart';
 import 'package:flutter/material.dart';
 import 'package:animewitcher/core/utils/catalog_episode_display.dart';
 import 'package:flutter/services.dart';
@@ -26,12 +29,65 @@ import 'package:animewitcher/core/utils/localized_text.dart';
 
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/shimmer_placeholder.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
 import '../../../library/presentation/history_provider.dart';
 import '../details_controller.dart';
 import 'episode_action_chip.dart';
 import 'episode_actions.dart';
 import 'witanime_report_dialog.dart';
 import '../../../../l10n/generated/app_localizations.dart';
+
+/// Retain the authoritative row inputs, not Episode's narrower equality
+/// (which excludes dub status and the name used by special/legacy marks).
+/// The same mounted row can reuse the family across unrelated rebuilds,
+/// while enriched/replaced models are projected afresh.
+final class _EpisodeCardWatchQuery {
+  const _EpisodeCardWatchQuery(this.item, this.episode);
+
+  final MultimediaItem item;
+  final Episode episode;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _EpisodeCardWatchQuery &&
+      identical(item, other.item) &&
+      identical(episode, other.episode);
+
+  @override
+  int get hashCode =>
+      Object.hash(identityHashCode(item), identityHashCode(episode));
+}
+
+/// A watch-history refresh can replace the entire history list without
+/// changing any mounted episode row. Recompute the same authoritative
+/// projection but notify a card only when its displayed watch state differs.
+final _episodeCardWatchProvider = Provider.autoDispose
+    .family<EpisodeWatchSnapshot, _EpisodeCardWatchQuery>((ref, query) {
+      ref.watch(watchHistoryProvider);
+      ref.watch(episodeWatchRevisionProvider);
+      ref.watch(accountDataRevisionProvider);
+      final historyRepo = ref.watch(historyRepositoryProvider);
+      final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
+      final item = query.item;
+      final episode = query.episode;
+      final explicitWatchState = episodeExplicitStateFor(
+        episodeWatchRepo,
+        item,
+        episode,
+      );
+      // An explicit false is just as authoritative as a true mark.
+      final isWatched =
+          explicitWatchState ??
+          episodeIsWatchedFor(episodeWatchRepo, item, episode);
+      // Watched rows paint a full meter and badge; ignore history inputs
+      // that cannot affect either.
+      return episode.watchSnapshot(
+        isWatched ? null : historyRepo.getWatchHistoryItem(item),
+        isWatched ? 0.0 : episode.historyProgress(historyRepo, item).progress,
+        isWatched: isWatched,
+        explicitWatchState: explicitWatchState,
+      );
+    });
 
 extension _EpisodeContentTrack on Widget {
   Widget withEpisodeTrackWidth(double? maxWidth) {
@@ -395,33 +451,16 @@ class EpisodeCard extends HookConsumerWidget {
         : rawEpisodeNumberLabel;
     final hasPrimaryLabel = episodeNumberLabel.isNotEmpty;
     final hasServerName = episodeTitle.isNotEmpty;
-    final historyRepo = ref.watch(historyRepositoryProvider);
-    ref.watch(watchHistoryProvider);
+    // Preserve the existing explicit-mark and account invalidations at
+    // the row boundary. Frequent whole-history updates instead reach
+    // the row only through its equal-by-value visual projection.
     ref.watch(episodeWatchRevisionProvider);
     ref.watch(accountDataRevisionProvider);
-    final episodeWatchRepo = ref.watch(episodeWatchRepositoryProvider);
-
-    final explicitWatchState = episodeExplicitStateFor(
-      episodeWatchRepo,
-      parentItem,
-      episode,
+    final watchSnapshot = ref.watch(
+      _episodeCardWatchProvider(_EpisodeCardWatchQuery(parentItem, episode)),
     );
-    // A visible explicit mark is authoritative, including false. Do not
-    // resolve the same local digest again just to find the watch status.
-    final isWatched =
-        explicitWatchState ??
-        episodeIsWatchedFor(episodeWatchRepo, parentItem, episode);
-    // A watched row paints a full meter and the watched badge regardless
-    // of saved progress or the last episode. Read those only when needed.
-    final watch = episode.watchPresentation(
-      l10n,
-      isWatched ? null : historyRepo.getWatchHistoryItem(parentItem),
-      isWatched
-          ? 0.0
-          : episode.historyProgress(historyRepo, parentItem).progress,
-      isWatched: isWatched,
-      explicitWatchState: explicitWatchState,
-    );
+    final isWatched = watchSnapshot.isWatched;
+    final watch = watchSnapshot.localized(l10n);
 
     final download = useEpisodeDownloadAction(
       context,
@@ -444,7 +483,19 @@ class EpisodeCard extends HookConsumerWidget {
           )
         : (selection!.active, selection!.selected);
 
-    final isFocused = useState(false);
+    // Only the animated outline and tint depend on this passive focus
+    // observation. Keep the episode content and its provider subscriptions
+    // out of the focus-driven rebuild, without changing focus admission or
+    // the existing ensureVisible animation.
+    final isFocused = useValueNotifier(false);
+    // A virtual model may expose live getters. Retain its previous whole-row
+    // focus refresh; ordinary catalogue rows have fixed display inputs.
+    useListenable<Listenable>(
+      episode.runtimeType == Episode &&
+              parentItem.runtimeType == MultimediaItem
+          ? const AlwaysStoppedAnimation<bool>(false)
+          : isFocused,
+    );
     final downloadFocusNode = useFocusNode(debugLabel: 'ep_download');
     final bodyFocusNode = useFocusNode(debugLabel: 'ep_body');
     final theme = Theme.of(context);
@@ -463,20 +514,25 @@ class EpisodeCard extends HookConsumerWidget {
           : theme.colorScheme.onSurface,
     );
 
-    void updateSelection() {
-      HapticFeedback.selectionClick();
+    bool updateSelection() {
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) {
+        return false;
+      }
       final rowSelection = selection;
       if (rowSelection != null) {
         rowSelection.toggle();
       } else {
         ref.read(detailsProvider.notifier).toggleEpisodeSelection(episode);
       }
+      return true;
     }
 
-    void handleEpisodeTap() {
+    void handleEpisodeTap({bool tapFeedback = true}) {
       if (selection?.active ??
           ref.read(detailsProvider).selectedEpisodeKeys.isNotEmpty) {
-        updateSelection();
+        if (updateSelection() && tapFeedback) {
+          unawaited(HapticFeedback.selectionClick());
+        }
         return;
       }
       final play = onPlay;
@@ -553,7 +609,7 @@ class EpisodeCard extends HookConsumerWidget {
             } else if (event is KeyUpEvent) {
               if (selectKeyDown.value && !longPressTriggered.value) {
                 // Short press plays normally, or toggles when selecting.
-                handleEpisodeTap();
+                handleEpisodeTap(tapFeedback: false);
               }
               selectKeyDown.value = false;
               longPressTriggered.value = false;
@@ -563,39 +619,43 @@ class EpisodeCard extends HookConsumerWidget {
 
           return KeyEventResult.ignored;
         },
-        child: InkWell(
+        child: TouchLongPressInkWell(
           onTap: handleEpisodeTap,
           onLongPress: updateSelection,
           borderRadius: BorderRadius.circular(12),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: width,
-            decoration: BoxDecoration(
-              color: isSelected
-                  ? primary.withValues(alpha: 0.24)
-                  : isFocused.value || isCurrent
-                  ? primary.withValues(alpha: 0.18)
-                  : plain
-                  ? Colors.transparent
-                  : isWatched
-                  ? watchedCardColor
-                  : normalCardColor,
-              borderRadius: BorderRadius.circular(12.0),
-              border: Border.all(
-                color: isSelected || isFocused.value
-                    ? primary
+          child: ValueListenableBuilder<bool>(
+            valueListenable: isFocused,
+            builder: (context, focused, child) => AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: width,
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? primary.withValues(alpha: 0.24)
+                    : focused || isCurrent
+                    ? primary.withValues(alpha: 0.18)
                     : plain
                     ? Colors.transparent
-                    : Theme.of(context).dividerColor.withValues(
-                        alpha: Theme.of(context).brightness == Brightness.dark
-                            ? 0.1
-                            : 0.5,
-                      ),
-                width: isSelected || isFocused.value ? _focusedBorderWidth : 1,
+                    : isWatched
+                    ? watchedCardColor
+                    : normalCardColor,
+                borderRadius: BorderRadius.circular(12.0),
+                border: Border.all(
+                  color: isSelected || focused
+                      ? primary
+                      : plain
+                      ? Colors.transparent
+                      : theme.dividerColor.withValues(
+                          alpha: theme.brightness == Brightness.dark
+                              ? 0.1
+                              : 0.5,
+                        ),
+                  width: isSelected || focused ? _focusedBorderWidth : 1,
+                ),
               ),
+              clipBehavior: Clip.antiAlias,
+              padding: const EdgeInsets.all(LayoutConstants.spacingSm),
+              child: child,
             ),
-            clipBehavior: Clip.antiAlias,
-            padding: const EdgeInsets.all(LayoutConstants.spacingSm),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -813,11 +873,6 @@ class EpisodeCard extends HookConsumerWidget {
         .colorScheme
         .surfaceContainerHighest;
     final isEpisodeStill = episodePosterUrl != null;
-    final reusePortraitArtwork =
-        plain &&
-        !vertical &&
-        ResponsiveBreakpoints.isHandset(context) &&
-        !context.isHandsetLandscape;
 
     Widget buildThumbnailImage(double paintedWidth) {
       if (imageUrl == null || imageUrl.isEmpty) {
@@ -827,8 +882,10 @@ class EpisodeCard extends HookConsumerWidget {
         paintedWidth: paintedWidth,
         sizeHighQualityToDisplay: true,
         bucketStandardDecode: true,
-        builder: (BuildContext context, int? decodeWidth) => CachedNetworkImage(
-          imageUrl: imageUrl,
+        builder: (BuildContext context, int? decodeWidth) => OctoImage(
+          image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+              ? QueuedPosterImageProvider.defaultCacheDisk(imageUrl)
+              : CachedNetworkImageProvider(imageUrl),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
@@ -836,9 +893,9 @@ class EpisodeCard extends HookConsumerWidget {
           filterQuality: FilterQuality.medium,
           fadeInDuration: Duration.zero,
           fadeOutDuration: Duration.zero,
-          useOldImageOnUrlChange: true,
-          placeholder: (_, _) => ColoredBox(color: placeholderColor),
-          errorWidget: (_, _, _) => isEpisodeStill
+          gaplessPlayback: true,
+          placeholderBuilder: (_) => ColoredBox(color: placeholderColor),
+          errorBuilder: (_, _, _) => isEpisodeStill
               ? ColoredBox(color: placeholderColor)
               : const ThumbnailErrorPlaceholder(),
         ),
@@ -862,15 +919,13 @@ class EpisodeCard extends HookConsumerWidget {
               // The still needn't rebuild with badges or selection. Reuse
               // the LayoutBuilder, not dimensions or an image: changes to the
               // actual constraints, DPR or artwork quality still propagate.
-              child: reusePortraitArtwork
-                  ? HookBuilder(
-                      builder: (_) => useMemoized(buildArtwork, [
-                        imageUrl,
-                        isEpisodeStill,
-                        placeholderColor,
-                      ]),
-                    )
-                  : buildArtwork(),
+              child: HookBuilder(
+                builder: (_) => useMemoized(buildArtwork, [
+                  imageUrl,
+                  isEpisodeStill,
+                  placeholderColor,
+                ]),
+              ),
             ),
           ),
         ),

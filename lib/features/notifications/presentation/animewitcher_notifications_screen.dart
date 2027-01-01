@@ -13,8 +13,10 @@ import '../../../core/utils/avatar_image.dart';
 import '../../../core/utils/localized_text.dart';
 import '../../../core/utils/relative_time.dart';
 import '../../../shared/widgets/account_notifications_button.dart';
+import '../../../shared/widgets/animewitcher_profile_link.dart';
 import '../../../shared/widgets/app_page_header.dart';
 import '../../../shared/widgets/mouse_drag_refresh_indicator.dart';
+import '../../../shared/widgets/touch_long_press_feedback.dart';
 import '../../comments/presentation/animewitcher_replies_screen.dart';
 
 // The inbox only needs to know whether the signed-in owner changed.
@@ -43,6 +45,7 @@ class _NotificationsState
   final _selectionFailure = GlobalKey();
   final _generation = RequestGeneration();
   final _pending = <String>{};
+  final _pendingChanges = ValueNotifier<int>(0);
   List<AnimeWitcherNotification> _items = [];
   FirestoreDocument? _cursor;
   CancelToken? _pageRead;
@@ -50,9 +53,14 @@ class _NotificationsState
   bool _initialLoadScheduled = false;
   bool _loadingMore = false;
   bool _hasMore = false;
+  bool _observingScroll = false;
   _InboxFailure? _error;
   Future<void>? _refresh;
   Set<String>? _selected;
+  // Individual changes within selection mode only affect row checkmarks
+  // and the dock. Mode boundaries and account changes still rebuild the
+  // screen, immediately retiring its previous selection and rows.
+  final _selectionChanges = ValueNotifier<int>(0);
   bool _confirmingDelete = false;
   bool _applyingSelection = false;
   _BulkInboxAction? _retrySelection;
@@ -75,7 +83,6 @@ class _NotificationsState
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_onScroll);
     _scheduleInitialLoad();
   }
 
@@ -94,7 +101,10 @@ class _NotificationsState
   @override
   void dispose() {
     _cancelPageRead();
+    if (_observingScroll) _scroll.removeListener(_onScroll);
     _scroll.dispose();
+    _selectionChanges.dispose();
+    _pendingChanges.dispose();
     super.dispose();
   }
 
@@ -106,6 +116,20 @@ class _NotificationsState
 
   bool _current(int generation, String? accountId) =>
       mounted && _generation.isCurrent(generation) && _accountId == accountId;
+
+  // These are exactly the paging callback's existing state guards. A
+  // pending, failed or finished inbox need not inspect every scroll tick.
+  // Explicit retry and refresh continue to use their own admission rules.
+  void _syncScrollObservation() {
+    final observe = !_loading && !_loadingMore && _hasMore && _error == null;
+    if (_observingScroll == observe) return;
+    _observingScroll = observe;
+    if (observe) {
+      _scroll.addListener(_onScroll);
+    } else {
+      _scroll.removeListener(_onScroll);
+    }
+  }
 
   void _onScroll() {
     if (_scroll.position.extentAfter < 300 &&
@@ -149,8 +173,10 @@ class _NotificationsState
         _loadingMore = false;
       }
     });
+    _syncScrollObservation();
     if (accountId == null) {
       setState(() => _loading = false);
+      _syncScrollObservation();
       return;
     }
     final request = CancelToken();
@@ -184,6 +210,7 @@ class _NotificationsState
         _loading = false;
         _loadingMore = false;
       });
+      _syncScrollObservation();
       if (!more) {
         // A successful fetch is not yet a displayed inbox.
         await WidgetsBinding.instance.endOfFrame;
@@ -198,6 +225,7 @@ class _NotificationsState
         _loadingMore = false;
         _error = more ? _InboxFailure.append : _InboxFailure.refresh;
       });
+      _syncScrollObservation();
     }
   }
 
@@ -261,7 +289,17 @@ class _NotificationsState
     final generation = _generation.current;
     final accountId = _accountId;
     if (accountId == null) return;
-    setState(() => _pending.add(item.path));
+    void changePending(VoidCallback change) {
+      if (action == 'open') {
+        // Opening a row has no feed mutation while its target is pending.
+        // Menu writes still use their existing screen-level publication.
+        change();
+        _pendingChanges.value++;
+      } else {
+        setState(change);
+      }
+    }
+    changePending(() => _pending.add(item.path));
     final navigator = Navigator.of(context);
     try {
       final service = ref.read(animeWitcherAccountServiceProvider);
@@ -340,20 +378,21 @@ class _NotificationsState
       }
     } finally {
       if (_current(generation, accountId)) {
-        setState(() => _pending.remove(item.path));
+        changePending(() => _pending.remove(item.path));
       }
     }
   }
 
-  void _beginSelection(AnimeWitcherNotification item) {
+  bool _beginSelection(AnimeWitcherNotification item) {
     if (!_inFront ||
         _loading ||
         _selected != null ||
         _pending.isNotEmpty ||
         !_items.contains(item)) {
-      return;
+      return false;
     }
     setState(() => _selected = {item.path});
+    return true;
   }
 
   void _endSelection() {
@@ -372,23 +411,21 @@ class _NotificationsState
         !_items.contains(item)) {
       return;
     }
-    setState(() {
-      if (!selected.add(item.path)) selected.remove(item.path);
-      _retrySelection = null;
-    });
+    if (!selected.add(item.path)) selected.remove(item.path);
+    _retrySelection = null;
+    _selectionChanges.value++;
   }
 
   void _toggleAllLoaded() {
     final selected = _selected;
     if (selected == null || !_inFront || _applyingSelection) return;
-    setState(() {
-      if (selected.length == _items.length) {
-        selected.clear();
-      } else {
-        selected.addAll(_items.map((item) => item.path));
-      }
-      _retrySelection = null;
-    });
+    if (selected.length == _items.length) {
+      selected.clear();
+    } else {
+      selected.addAll(_items.map((item) => item.path));
+    }
+    _retrySelection = null;
+    _selectionChanges.value++;
   }
 
   Future<void> _actOnSelection(_BulkInboxAction action) async {
@@ -537,6 +574,7 @@ class _NotificationsState
         _retrySelection = null;
         _items = [];
         _loading = true;
+        _syncScrollObservation();
         _scheduleInitialLoad();
       }
     });
@@ -568,7 +606,9 @@ class _NotificationsState
               icon: const Icon(Icons.close_rounded),
             )
           else
-            IconButton(
+            ValueListenableBuilder<int>(
+              valueListenable: _pendingChanges,
+              builder: (_, _, _) => IconButton(
               tooltip: appText(context, english: 'Refresh', arabic: 'تحديث'),
               onPressed: _loading || _pending.isNotEmpty ? null : () => _load(),
               icon: _loading && _items.isNotEmpty
@@ -585,17 +625,21 @@ class _NotificationsState
                     )
                   : const Icon(Icons.refresh_rounded),
             ),
+            ),
         ],
       ),
       bottomNavigationBar: selected != null
-          ? _InboxSelectionBar(
-              count: selected.length,
-              allLoaded: selected.length == _items.length,
-              busy: _applyingSelection,
-              retry: _retrySelection,
-              retryNoticeKey: _selectionFailure,
-              onSelectAll: _toggleAllLoaded,
-              onAction: _actOnSelection,
+          ? ValueListenableBuilder<int>(
+              valueListenable: _selectionChanges,
+              builder: (_, _, _) => _InboxSelectionBar(
+                count: selected.length,
+                allLoaded: selected.length == _items.length,
+                busy: _applyingSelection,
+                retry: _retrySelection,
+                retryNoticeKey: _selectionFailure,
+                onSelectAll: _toggleAllLoaded,
+                onAction: _actOnSelection,
+              ),
             )
           : stale
           ? SafeArea(
@@ -618,7 +662,9 @@ class _NotificationsState
                           arabic: 'تعذّر تحديث الإشعارات',
                         ),
                       ),
-                      TextButton(
+                      ValueListenableBuilder<int>(
+                        valueListenable: _pendingChanges,
+                        builder: (_, _, _) => TextButton(
                         onPressed: _pending.isEmpty ? () => _load() : null,
                         child: Text(
                           appText(
@@ -627,6 +673,7 @@ class _NotificationsState
                             arabic: 'إعادة المحاولة',
                           ),
                         ),
+                      ),
                       ),
                     ],
                   ),
@@ -744,8 +791,10 @@ class _NotificationsState
     return _NotificationRow(
       key: ValueKey(item.path),
       item: item,
-      busy: _pending.contains(item.path),
-      selected: selected?.contains(item.path),
+      pendingPaths: _pending,
+      pendingChanges: _pendingChanges,
+      selectedPaths: selected,
+      selectionChanges: selected == null ? null : _selectionChanges,
       onStartSelection: _loading || selected != null
           ? null
           : () => _beginSelection(item),
@@ -899,17 +948,21 @@ class _NotificationRow extends StatefulWidget {
   const _NotificationRow({
     required super.key,
     required this.item,
-    required this.busy,
-    required this.selected,
+    required this.pendingPaths,
+    required this.pendingChanges,
+    required this.selectedPaths,
+    required this.selectionChanges,
     required this.onStartSelection,
     required this.onToggleSelection,
     required this.onAction,
   });
 
   final AnimeWitcherNotification item;
-  final bool busy;
-  final bool? selected;
-  final VoidCallback? onStartSelection;
+  final Set<String> pendingPaths;
+  final Listenable pendingChanges;
+  final Set<String>? selectedPaths;
+  final Listenable? selectionChanges;
+  final bool Function()? onStartSelection;
   final VoidCallback? onToggleSelection;
   final void Function(AnimeWitcherNotification item, String action)? onAction;
 
@@ -921,6 +974,44 @@ class _NotificationRowState extends State<_NotificationRow> {
   late Widget _message;
   bool? _largeType;
   bool _english = false;
+  bool? _selected;
+  late bool _busy;
+  Object? _renderedTimeBucket;
+
+  bool get _currentBusy => widget.pendingPaths.contains(widget.item.path);
+
+  bool? get _currentSelection => widget.selectedPaths?.contains(widget.item.path);
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = _currentSelection;
+    _busy = _currentBusy;
+    widget.pendingChanges.addListener(_updatePending);
+    widget.selectionChanges?.addListener(_updateSelection);
+  }
+
+  void _updatePending() {
+    final busy = _currentBusy;
+    // Preserve the incidental timestamp refresh of the old inbox build.
+    // A stable bucket needs no string formatting or row reconstruction.
+    if (busy != _busy ||
+        relativeTimeBucket(widget.item.date) != _renderedTimeBucket) {
+      setState(() => _busy = busy);
+    }
+  }
+
+  void _updateSelection() {
+    final selected = _currentSelection;
+    if (selected != _selected) setState(() => _selected = selected);
+  }
+
+  @override
+  void dispose() {
+    widget.pendingChanges.removeListener(_updatePending);
+    widget.selectionChanges?.removeListener(_updateSelection);
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -941,6 +1032,18 @@ class _NotificationRowState extends State<_NotificationRow> {
   @override
   void didUpdateWidget(covariant _NotificationRow oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.pendingChanges, widget.pendingChanges)) {
+      oldWidget.pendingChanges.removeListener(_updatePending);
+      widget.pendingChanges.addListener(_updatePending);
+    }
+    _busy = _currentBusy;
+    if (!identical(oldWidget.selectionChanges, widget.selectionChanges)) {
+      oldWidget.selectionChanges?.removeListener(_updateSelection);
+      widget.selectionChanges?.addListener(_updateSelection);
+    }
+    // Account replacement, mode boundaries and acknowledged bulk mutations
+    // arrive as new row configurations, not as an in-mode selection tick.
+    _selected = _currentSelection;
     final old = oldWidget.item;
     final item = widget.item;
     if (identical(old, item)) return;
@@ -988,9 +1091,11 @@ class _NotificationRowState extends State<_NotificationRow> {
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final busy = widget.busy;
+    final busy = _busy;
+    final now = DateTime.now();
+    _renderedTimeBucket = relativeTimeBucket(item.date, now: now);
     final onAction = widget.onAction;
-    final selected = widget.selected;
+    final selected = _selected;
     final colors = Theme.of(context).colorScheme;
     final selectionInk = selected == true ? colors.onSecondaryContainer : null;
     final card = Card(
@@ -1002,7 +1107,7 @@ class _NotificationRowState extends State<_NotificationRow> {
           ? colors.surfaceContainerLow
           : colors.primaryContainer.withValues(alpha: 0.25),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
+      child: TouchLongPressInkWell(
         onTap: busy
             ? null
             : selected != null
@@ -1016,34 +1121,38 @@ class _NotificationRowState extends State<_NotificationRow> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Stack(
-                children: [
-                  _avatar,
-                  if (!item.clicked)
-                    PositionedDirectional(
-                      end: 0,
-                      bottom: 0,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: colors.surface,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(
-                            Icons.circle,
-                            size: 10,
-                            color: colors.onSurface,
-                            semanticLabel: appText(
-                              context,
-                              english: 'Unread',
-                              arabic: 'غير مقروء',
+              AnimeWitcherProfileLink(
+                profileId: item.actorProfileId,
+                enabled: !busy && selected == null,
+                child: Stack(
+                  children: [
+                    _avatar,
+                    if (!item.clicked)
+                      PositionedDirectional(
+                        end: 0,
+                        bottom: 0,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: colors.surface,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Icon(
+                              Icons.circle,
+                              size: 10,
+                              color: colors.onSurface,
+                              semanticLabel: appText(
+                                context,
+                                english: 'Unread',
+                                arabic: 'غير مقروء',
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1063,6 +1172,7 @@ class _NotificationRowState extends State<_NotificationRow> {
                         formatRelativeTime(
                           item.date,
                           english: appUsesEnglish(context),
+                          now: now,
                         ),
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                           color: selectionInk ?? colors.onSurfaceVariant,

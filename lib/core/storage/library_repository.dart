@@ -3,6 +3,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../account/account_providers.dart';
 import '../account/animewitcher_account_service.dart';
+import '../account/animewitcher_watching_shelf_cache.dart';
 import '../domain/entity/multimedia_item.dart';
 import 'background_sync.dart';
 import 'library_category.dart';
@@ -15,20 +16,28 @@ LibraryRepository libraryRepository(Ref ref) {
   return LibraryRepository(
     ref.watch(storageServiceProvider),
     ref.watch(animeWitcherAccountServiceProvider),
+    watchingShelf: ref.watch(animeWitcherWatchingShelfCacheProvider),
   );
 }
 
 class LibraryRepository {
   final StorageService _storageService;
   final AnimeWitcherAccountService _accountService;
-  LibraryRepository(this._storageService, this._accountService);
+  final AnimeWitcherWatchingShelfCache? _watchingShelf;
+  LibraryRepository(
+    this._storageService,
+    this._accountService, {
+    AnimeWitcherWatchingShelfCache? watchingShelf,
+  }) : _watchingShelf = watchingShelf;
 
   Future<void> addToLibrary(
     MultimediaItem item, {
     LibraryCategory? category,
     LibraryMembership? membership,
     VoidCallback? onLocalChanged,
+    bool Function()? isCurrent,
   }) async {
+    if (isCurrent?.call() == false) return;
     final target = category ?? getSelectedCategory();
     if (target == LibraryCategory.favorite) {
       await setFavorite(
@@ -36,6 +45,7 @@ class LibraryRepository {
         true,
         membership: membership,
         onLocalChanged: onLocalChanged,
+        isCurrent: isCurrent,
       );
       return;
     }
@@ -58,15 +68,27 @@ class LibraryRepository {
         return;
       }
     }
+    final owner = _accountService.animeLibrarySessionIdentity;
     await _storageService.addToLibrary(
       item,
       category: target.storageKey,
       favorite: membership?.favorite,
     );
+    // A preview opened by one owner must not upload its local change using a
+    // replacement account after the storage write yields.
+    if (isCurrent?.call() == false) return;
     _saveNative(item, (
       category: target,
       favorite: _storageService.isLibraryItemFavorite(item.url),
     ), changeFavorite: membership == null ? null : false);
+    if (!isManga) {
+      _watchingShelf?.applyCategory(
+        owner: owner,
+        url: item.url,
+        item: item,
+        category: target,
+      );
+    }
     onLocalChanged?.call();
   }
 
@@ -98,12 +120,21 @@ class LibraryRepository {
       return;
     }
     if (isManga) _requireMangaCloudSession();
+    final owner = _accountService.animeLibrarySessionIdentity;
     await _storageService.setLibraryItemCategory(url, category.storageKey);
     if (item != null) {
       _saveNative(item, (
         category: category,
         favorite: _storageService.isLibraryItemFavorite(url),
       ));
+      if (!isManga) {
+        _watchingShelf?.applyCategory(
+          owner: owner,
+          url: url,
+          item: item,
+          category: category,
+        );
+      }
     }
     onLocalChanged?.call();
   }
@@ -118,11 +149,15 @@ class LibraryRepository {
     final isManga =
         manga || _findItem(url)?.contentType == MultimediaContentType.manga;
     if (isManga) _requireMangaCloudSession();
+    final owner = _accountService.animeLibrarySessionIdentity;
     await _storageService.setLibraryItemCategory(url, null);
     // A local write can yield while the account changes. Never send that
     // removal to the replacement account.
     if (isCurrent?.call() == false) return;
     _deleteNative(url, manga: isManga, keepFavorite: true);
+    if (!isManga) {
+      _watchingShelf?.applyCategory(owner: owner, url: url, category: null);
+    }
     onLocalChanged?.call();
   }
 
@@ -164,8 +199,12 @@ class LibraryRepository {
     final item = _findItem(url);
     final isManga = item?.contentType == MultimediaContentType.manga;
     if (isManga) _requireMangaCloudSession();
+    final owner = _accountService.animeLibrarySessionIdentity;
     await _storageService.removeFromLibrary(url);
     _deleteNative(url, manga: isManga);
+    if (!isManga) {
+      _watchingShelf?.applyCategory(owner: owner, url: url, category: null);
+    }
     onLocalChanged?.call();
   }
 
@@ -187,6 +226,18 @@ class LibraryRepository {
   List<MultimediaItem> getLibraryItems({LibraryCategory? category}) {
     return _storageService.getLibraryItems(category: category?.storageKey);
   }
+
+  ({MultimediaItem? item})? tryProjectMutationCard({
+    required LibraryCategory category,
+    required bool manga,
+    required String identity,
+    required String Function(String url) identityFor,
+  }) => runtimeType == LibraryRepository && _storageService.runtimeType == StorageService
+      ? _storageService.tryProjectLibraryMutationCard(
+          category: category.storageKey, manga: manga,
+          identity: identity, identityFor: identityFor,
+        )
+      : null;
 
   ({List<MultimediaItem> items, int total}) getLocalShelf({
     required LibraryCategory category,

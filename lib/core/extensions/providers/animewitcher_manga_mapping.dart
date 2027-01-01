@@ -33,6 +33,8 @@ List<Object?> _list(Object? value) =>
 
 String _stripHtml(Object? value) {
   final text = _htmlUnescape.convert(_text(value));
+  // Check only after decoding entities: they can introduce markup.
+  if (!text.contains('<')) return text.trim();
   return text.replaceAll(RegExp(r'<[^>]+>'), '').trim();
 }
 
@@ -40,9 +42,15 @@ String _firstText(
   Map<String, Object?> source,
   Iterable<String> keys, {
   bool preserveWhitespace = false,
+  Map<String, Object?>? fallback,
 }) {
   for (final key in keys) {
-    final value = _text(source[key], preserveWhitespace: preserveWhitespace);
+    // A present null/blank source alias masks the same key in details, just
+    // as the old spread overlay did.
+    final raw = fallback != null && !source.containsKey(key)
+        ? fallback[key]
+        : source[key];
+    final value = _text(raw, preserveWhitespace: preserveWhitespace);
     if (value.trim().isNotEmpty) return value;
   }
   return '';
@@ -71,8 +79,7 @@ String _posterUrl(Map<String, Object?> source) {
   ]);
 }
 
-int? _year(Map<String, Object?> source) {
-  final details = _map(source['details']);
+int? _year(Map<String, Object?> source, Map<String, Object?> details) {
   final candidates = <Object?>[
     details['year'],
     details['release_year'],
@@ -85,15 +92,17 @@ int? _year(Map<String, Object?> source) {
   return null;
 }
 
-ShowStatus _status(Map<String, Object?> source) {
-  final details = _map(source['details']);
-  final value = _firstText(
-    <String, Object?>{
-      'detailsState': details['state'] ?? details['status'],
-      ...source,
-    },
-    const <String>['detailsState', 'statictes', 'status', 'state'],
-  ).toLowerCase();
+ShowStatus _status(Map<String, Object?> source, Map<String, Object?> details) {
+  // Preserve the special detailsState overlay, including an explicitly
+  // null/blank source key suppressing its nested default.
+  final detailsState = source.containsKey('detailsState')
+      ? source['detailsState']
+      : details['state'] ?? details['status'];
+  final preferred = _text(detailsState);
+  final value = (preferred.isNotEmpty
+          ? preferred
+          : _firstText(source, const <String>['statictes', 'status', 'state']))
+      .toLowerCase();
 
   if (value.contains('مكتمل') ||
       value.contains('منتهي') ||
@@ -178,22 +187,23 @@ MultimediaItem mapAnimeWitcherMangaHit(
 }) {
   final id = _stableMangaId(source);
   final details = _map(source['details']);
+  // The original spread maps had normal string-key equality, even if a
+  // caller supplied a custom Map. Normalize once for all overlay reads.
+  final overlaySource = _map(source);
   final title = _firstText(
     source,
     const <String>['name', 'manga_name', 'title'],
   ).replaceFirst(RegExp(r'^!\s*'), '');
   final type = _firstText(source, const <String>['type', 'manga_type']);
   final englishTitle = _firstText(
-    <String, Object?>{
-      ...details,
-      ...source,
-    },
+    overlaySource,
     const <String>[
       'english_title',
       'englishTitle',
       'name_english',
       'manga_name_english',
     ],
+    fallback: details,
   );
   final mangalekPageUrl = _firstText(source, const <String>[
     'mangalek_page_url',
@@ -206,10 +216,11 @@ MultimediaItem mapAnimeWitcherMangaHit(
     'anilistId',
   ]);
   final rating = _map(source['rating']);
-  final year = _year(source);
+  final year = _year(source, details);
   final state = _firstText(
-    <String, Object?>{...details, ...source},
+    overlaySource,
     const <String>['state', 'status', 'statictes'],
+    fallback: details,
   );
   final malScore = _firstText(
     details,
@@ -238,7 +249,7 @@ MultimediaItem mapAnimeWitcherMangaHit(
     contentType: MultimediaContentType.manga,
     provider: 'com.fares669.animewitcher.native',
     year: year,
-    status: _status(source),
+    status: _status(overlaySource, details),
     tags: _tags(source),
     catalogType: _optional(type),
     syncData: <String, String>{
@@ -353,8 +364,13 @@ DateTime? _publishedAt(String block) {
 String _chapterId(String url, String name) {
   final uri = Uri.tryParse(url);
   if (uri != null) {
-    final segments = uri.pathSegments.where((part) => part.isNotEmpty).toList();
-    if (segments.isNotEmpty) return segments.last;
+    // Uri already supplies an eagerly decoded path-segment list. Find the
+    // last nonempty segment without staging a second filtered list.
+    final segments = uri.pathSegments;
+    for (var index = segments.length - 1; index >= 0; index--) {
+      final segment = segments[index];
+      if (segment.isNotEmpty) return segment;
+    }
   }
   return Uri.encodeComponent(name);
 }
@@ -410,12 +426,17 @@ List<MangaChapter> parseMangaLekChapters({
 }
 
 double? _archiveChapterNumber(String label, String url, String slug) {
-  final arabic = RegExp(
+  // The last Arabic chapter match wins. Consume the same ordered matcher
+  // fully, but retain only that final match.
+  RegExpMatch? lastArabic;
+  for (final match in RegExp(
     r'الفصل\s*(\d+(?:[.,]\d+)?)',
     caseSensitive: false,
-  ).allMatches(label).toList();
-  if (arabic.isNotEmpty) {
-    return double.tryParse(arabic.last.group(1)!.replaceAll(',', '.'));
+  ).allMatches(label)) {
+    lastArabic = match;
+  }
+  if (lastArabic != null) {
+    return double.tryParse(lastArabic.group(1)!.replaceAll(',', '.'));
   }
 
   final translated = RegExp(
@@ -466,10 +487,13 @@ String _archiveSlug(Uri uri) {
 /// current public site exposes each series through tag/category archives whose
 /// chapter posts live at the site root. Restricting links to the series slug
 /// keeps navigation, related posts and pagination out of the chapter list.
+/// By default, return this archive page in descending chapter order. The
+/// native multi-page loader can retain encounter order before its final sort.
 List<MangaChapter> parseMangaLekArchiveChapters({
   required String html,
   required String mangaId,
   required String documentUrl,
+  bool sortDescending = true,
 }) {
   final base = Uri.tryParse(documentUrl);
   if (base == null) return const <MangaChapter>[];
@@ -510,7 +534,9 @@ List<MangaChapter> parseMangaLekArchiveChapters({
     );
   }
 
-  chapters.sort((a, b) => (b.number ?? -1).compareTo(a.number ?? -1));
+  if (sortDescending) {
+    chapters.sort((a, b) => (b.number ?? -1).compareTo(a.number ?? -1));
+  }
   return chapters;
 }
 
@@ -527,6 +553,10 @@ String? parseMangaLekArchiveNextPage({
     dotAll: true,
   ).allMatches(html)) {
     final attrs = anchor.group(1) ?? '';
+    // A matching class substring or rel token necessarily contains this
+    // literal after lowercasing. Keep every positive on the original parser
+    // (including legacy attribute suffixes and non-decoded attribute values).
+    if (!attrs.toLowerCase().contains('next')) continue;
     final cssClass = _attribute(attrs, 'class').toLowerCase();
     final rel = _attribute(attrs, 'rel').toLowerCase();
     final isNext =
@@ -559,11 +589,11 @@ List<MangaPage> parseMangaLekPages({
   final seen = <String>{};
 
   void addImage(String attrs) {
-    final rawUrl = <String>[
-      _attribute(attrs, 'data-src'),
-      _attribute(attrs, 'data-lazy-src'),
-      _attribute(attrs, 'src'),
-    ].firstWhere((value) => value.isNotEmpty, orElse: () => '');
+    // These fixed attribute probes read only a String. The first nonempty
+    // alias wins even when later filtering rejects that URL.
+    var rawUrl = _attribute(attrs, 'data-src');
+    if (rawUrl.isEmpty) rawUrl = _attribute(attrs, 'data-lazy-src');
+    if (rawUrl.isEmpty) rawUrl = _attribute(attrs, 'src');
     if (rawUrl.isEmpty || rawUrl.startsWith('data:')) return;
 
     final imageUrl = base.resolve(

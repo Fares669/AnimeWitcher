@@ -5,6 +5,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/logger/app_logger.dart';
 import '../../../core/network/dio_client_provider.dart';
+import '../../../core/services/animap_service.dart';
 import '../../../core/storage/storage_service.dart';
 import 'skip_id_persistence.dart';
 
@@ -135,8 +136,9 @@ class MalIdParsers {
 class MalIdResolver {
   final Dio _dio;
   final StorageService? _storage;
+  final AniMapService? _aniMap;
 
-  MalIdResolver(this._dio, [this._storage]);
+  MalIdResolver(this._dio, [this._storage, this._aniMap]);
 
   static const String _aniListEndpoint = 'https://graphql.anilist.co';
   static const String _kitsuEndpoint = 'https://kitsu.io/api/edge/anime';
@@ -252,8 +254,14 @@ query ($search: String) {
     return null;
   }
 
-  /// Resolves a MyAnimeList id from AniList or AniDB ids via ani.zip.
+  /// Resolves a MyAnimeList ID from AniList or AniDB IDs, via the exact
+  /// local public mapping when unambiguous, then the original ani.zip path.
   Future<int?> resolveExternalIds({int? aniListId, int? aniDbId}) async {
+    final service = _aniMap;
+    if (aniListId != null && aniListId > 0 && service != null) {
+      final local = await service.lookup(aniListId: aniListId);
+      if (local != null) return local.malId;
+    }
     for (final entry in <(String param, String prefix, int? id)>[
       ('anilist_id', 'anilist', aniListId),
       ('anidb_id', 'anidb', aniDbId),
@@ -363,6 +371,9 @@ query ($search: String) {
           queryParameters: <String, dynamic>{
             'filter[text]': search,
             'page[limit]': 10,
+            // Only title identity is read before fetching the chosen ID's
+            // mappings. Keep every spelling used by kitsuMatchingId.
+            'fields[anime]': 'canonicalTitle,titles,abbreviatedTitles',
           },
           options: Options(headers: {'Accept': 'application/vnd.api+json'}),
         );
@@ -381,7 +392,11 @@ query ($search: String) {
         // is how the id is reached while AniList's own API is refusing.
         final aniListId = MalIdParsers.kitsuAniListId(mappings.data);
         if (aniListId == null) return null;
-        return _fromAniZipBy('anilist_id', aniListId);
+        final service = _aniMap;
+        final local = service == null
+            ? null
+            : await service.lookup(aniListId: aniListId);
+        return local?.malId ?? await _fromAniZipBy('anilist_id', aniListId);
       } on DioException catch (e) {
         _noteFailure(_kitsuEndpoint, e, 'Kitsu');
         final status = e.response?.statusCode ?? 0;
@@ -455,5 +470,6 @@ MalIdResolver malIdResolver(Ref ref) {
   return MalIdResolver(
     ref.watch(dioClientProvider),
     ref.watch(storageServiceProvider),
+    ref.watch(aniMapServiceProvider),
   );
 }

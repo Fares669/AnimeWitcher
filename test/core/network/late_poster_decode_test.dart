@@ -148,4 +148,151 @@ void main() {
       );
     });
   }
+
+  for (final (status, samePath) in [(304, true), (200, true), (304, false)]) {
+    test('a static refresh only reuses confirmed unchanged pixels '
+        '(status: $status, same path: $samePath)', () async {
+      final cache = _LocalFixtureCache();
+      const url = 'https://fixture.invalid/revalidated-poster';
+      final provider = QueuedPosterImageProvider.withCache(
+        url,
+        cacheManager: cache,
+        reportProgress: false,
+      );
+      final key = await provider.obtainKey(ImageConfiguration.empty);
+      final bytes = await _fixture();
+      final fs = MemoryFileSystem();
+      final cached = _LateFile(fs.file('/cached')..writeAsBytesSync(bytes));
+      final refreshed = _LateFile(
+        fs.file(samePath ? '/cached' : '/replacement')
+          ..writeAsBytesSync(bytes),
+      );
+      var decodes = 0;
+      final completer = provider.loadImage(key, (buffer, {getTargetSize}) {
+        decodes++;
+        return ui.instantiateImageCodecFromBuffer(buffer);
+      });
+      final frames = <(int, int)>[];
+      final first = Completer<void>();
+      final second = Completer<void>();
+      final listener = ImageStreamListener((info, _) {
+        frames.add((info.image.width, info.image.height));
+        info.dispose();
+        if (frames.length == 1) first.complete();
+        if (frames.length == 2) second.complete();
+      });
+      completer.addListener(listener);
+      addTearDown(() => completer.removeListener(listener));
+      cache.responses.add(
+        FileInfo(cached, FileSource.Cache, DateTime(2000), url),
+      );
+      await first.future.timeout(const Duration(seconds: 8));
+      expect(cached.reads, 1);
+      expect(decodes, 1);
+
+      cache.responses.add(
+        FileInfo(
+          refreshed,
+          FileSource.Online,
+          DateTime(2099),
+          url,
+          statusCode: status,
+        ),
+      );
+      final unchanged = status == 304 && samePath;
+      if (!unchanged) {
+        await second.future.timeout(const Duration(seconds: 8));
+      }
+      await cache.responses.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.deliveredFiles, 2, reason: 'disk refresh is drained');
+      expect(refreshed.reads, unchanged ? 0 : 1);
+      expect(decodes, unchanged ? 1 : 2);
+      expect(frames, unchanged ? [(2, 3)] : [(2, 3), (2, 3)]);
+    });
+  }
+
+  for (final readInProgress in [false, true]) {
+    test(
+      'discarded refresh failure preserves a newer same-key poster '
+      '(read in progress: $readInProgress)',
+      () async {
+        const url = 'https://fixture.invalid/reopened-poster';
+        final firstCache = _LocalFixtureCache();
+        final first = QueuedPosterImageProvider.withCache(
+          url,
+          cacheManager: firstCache,
+          reportProgress: false,
+        );
+        final key = await first.obtainKey(ImageConfiguration.empty);
+        final fs = MemoryFileSystem();
+        final png = fs.file('/poster.png')..writeAsBytesSync(await _fixture());
+
+        // This older resolution has only a display listener, with no keepAlive
+        // handle. A later resolution is free to take the same image cache key.
+        final oldImage = first.loadImage(key, (buffer, {getTargetSize}) {
+          return ui.instantiateImageCodecFromBuffer(buffer);
+        });
+        final oldVisible = Completer<void>();
+        final oldListener = ImageStreamListener((info, _) {
+          info.dispose();
+          oldVisible.complete();
+        }, onError: oldVisible.completeError);
+        oldImage.addListener(oldListener);
+        firstCache.responses.add(
+          FileInfo(png, FileSource.Cache, DateTime(2000), url),
+        );
+        await oldVisible.future.timeout(const Duration(seconds: 8));
+
+        final failedRead = Completer<Uint8List>();
+        if (readInProgress) {
+          final late = _LateFile(png, pending: failedRead.future);
+          firstCache.responses.add(
+            FileInfo(late, FileSource.Online, DateTime(2099), url),
+          );
+          await late.readStarted.future.timeout(const Duration(seconds: 8));
+        }
+        oldImage.removeListener(oldListener);
+
+        final replacementCache = _LocalFixtureCache();
+        final replacement = QueuedPosterImageProvider.withCache(
+          url,
+          cacheManager: replacementCache,
+          reportProgress: false,
+        );
+        final stream = replacement.resolve(ImageConfiguration.empty);
+        final replacementVisible = Completer<void>();
+        final replacementListener = ImageStreamListener((info, _) {
+          info.dispose();
+          replacementVisible.complete();
+        }, onError: replacementVisible.completeError);
+        stream.addListener(replacementListener);
+        addTearDown(() {
+          stream.removeListener(replacementListener);
+          imageCache.evict(key);
+        });
+        replacementCache.responses.add(
+          FileInfo(png, FileSource.Cache, DateTime(2099), url),
+        );
+        await replacementVisible.future.timeout(const Duration(seconds: 8));
+        expect(imageCache.statusForKey(key).keepAlive, isTrue);
+
+        final error = StateError('old cache refresh failed');
+        if (readInProgress) {
+          failedRead.completeError(error);
+        } else {
+          firstCache.responses.addError(error);
+        }
+        await firstCache.responses.close();
+        await replacementCache.responses.close();
+        await Future<void>.delayed(Duration.zero);
+
+        // The former completer cannot invalidate a valid decoded image now
+        // owned by the new completer. Returning to this card stays a cache hit.
+        expect(imageCache.statusForKey(key).keepAlive, isTrue);
+        final revisited = replacement.resolve(ImageConfiguration.empty);
+        expect(revisited.completer, same(stream.completer));
+      },
+    );
+  }
 }

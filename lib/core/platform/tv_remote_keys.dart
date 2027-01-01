@@ -36,19 +36,19 @@ String _normalizedLabel(LogicalKeyboardKey key, String? keyLabel) {
   return (keyLabel ?? key.keyLabel).trim().toLowerCase();
 }
 
+bool _isLogicalBackKey(LogicalKeyboardKey key) =>
+    key == LogicalKeyboardKey.escape ||
+    key == LogicalKeyboardKey.goBack ||
+    key == LogicalKeyboardKey.browserBack;
+
 /// Returns `true` for TV back/return keys (`escape`, `goBack`, `browserBack`,
 /// or an explicit `XF86Back` / `XF86Return` key label).
 ///
 /// Bare `'Return'` is intentionally excluded because desktop keyboards may use
 /// that label for the Enter/confirm key rather than Samsung TV's Return button.
-bool isBackKey(LogicalKeyboardKey key, {String? keyLabel}) {
-  if (key == LogicalKeyboardKey.escape ||
-      key == LogicalKeyboardKey.goBack ||
-      key == LogicalKeyboardKey.browserBack) {
-    return true;
-  }
-  return _backKeyLabels.contains(_normalizedLabel(key, keyLabel));
-}
+bool isBackKey(LogicalKeyboardKey key, {String? keyLabel}) =>
+    _isLogicalBackKey(key) ||
+    _backKeyLabels.contains(_normalizedLabel(key, keyLabel));
 
 /// Returns `true` for TV exit keys (`exit` or an explicit `XF86Exit` key
 /// label).
@@ -105,6 +105,32 @@ bool isColorYellowKey(LogicalKeyboardKey key) =>
 bool isColorBlueKey(LogicalKeyboardKey key) =>
     key == LogicalKeyboardKey.colorF3Blue;
 
+// A remote's ordinary D-pad/repeat events are mostly NOT media actions.
+// Index the typed actions once rather than traversing all the predicates on
+// every unmatched key. The public predicates remain independently usable.
+final _typedRemoteActions = <LogicalKeyboardKey, TvRemoteAction>{
+  LogicalKeyboardKey.select: TvRemoteAction.select,
+  LogicalKeyboardKey.enter: TvRemoteAction.select,
+  LogicalKeyboardKey.numpadEnter: TvRemoteAction.select,
+  LogicalKeyboardKey.gameButtonA: TvRemoteAction.select,
+  LogicalKeyboardKey.mediaPlayPause: TvRemoteAction.playPause,
+  LogicalKeyboardKey.mediaPlay: TvRemoteAction.play,
+  LogicalKeyboardKey.play: TvRemoteAction.play,
+  LogicalKeyboardKey.mediaPause: TvRemoteAction.pause,
+  LogicalKeyboardKey.pause: TvRemoteAction.pause,
+  LogicalKeyboardKey.mediaStop: TvRemoteAction.stop,
+  LogicalKeyboardKey.mediaRewind: TvRemoteAction.rewind,
+  LogicalKeyboardKey.mediaSkipBackward: TvRemoteAction.rewind,
+  LogicalKeyboardKey.mediaFastForward: TvRemoteAction.fastForward,
+  LogicalKeyboardKey.mediaSkipForward: TvRemoteAction.fastForward,
+  LogicalKeyboardKey.mediaTrackNext: TvRemoteAction.nextTrack,
+  LogicalKeyboardKey.mediaTrackPrevious: TvRemoteAction.previousTrack,
+  LogicalKeyboardKey.colorF0Red: TvRemoteAction.colorRed,
+  LogicalKeyboardKey.colorF1Green: TvRemoteAction.colorGreen,
+  LogicalKeyboardKey.colorF2Yellow: TvRemoteAction.colorYellow,
+  LogicalKeyboardKey.colorF3Blue: TvRemoteAction.colorBlue,
+};
+
 /// Classifies a [LogicalKeyboardKey] into a [TvRemoteAction], or `null` if the
 /// key is not a mapped TV remote action.
 ///
@@ -115,20 +141,13 @@ TvRemoteAction? classifyTvRemoteKey(
   LogicalKeyboardKey key, {
   String? keyLabel,
 }) {
-  if (isBackKey(key, keyLabel: keyLabel)) return TvRemoteAction.back;
-  if (isExitKey(key, keyLabel: keyLabel)) return TvRemoteAction.exit;
-  if (isSelectKey(key)) return TvRemoteAction.select;
-  if (isPlayPauseKey(key)) return TvRemoteAction.playPause;
-  if (isPlayKey(key)) return TvRemoteAction.play;
-  if (isPauseKey(key)) return TvRemoteAction.pause;
-  if (isStopKey(key)) return TvRemoteAction.stop;
-  if (isRewindKey(key)) return TvRemoteAction.rewind;
-  if (isFastForwardKey(key)) return TvRemoteAction.fastForward;
-  if (isNextTrackKey(key)) return TvRemoteAction.nextTrack;
-  if (isPreviousTrackKey(key)) return TvRemoteAction.previousTrack;
-  if (isColorRedKey(key)) return TvRemoteAction.colorRed;
-  if (isColorGreenKey(key)) return TvRemoteAction.colorGreen;
-  if (isColorYellowKey(key)) return TvRemoteAction.colorYellow;
-  if (isColorBlueKey(key)) return TvRemoteAction.colorBlue;
-  return null;
+  if (_isLogicalBackKey(key)) return TvRemoteAction.back;
+  // Raw Back retains precedence even over a typed Exit or media key. Keep
+  // the same label matching, but do not trim/lowercase or read it twice.
+  final label = _normalizedLabel(key, keyLabel);
+  if (_backKeyLabels.contains(label)) return TvRemoteAction.back;
+  if (key == LogicalKeyboardKey.exit || _exitKeyLabels.contains(label)) {
+    return TvRemoteAction.exit;
+  }
+  return _typedRemoteActions[key];
 }

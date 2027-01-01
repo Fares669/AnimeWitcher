@@ -2,8 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart'
+    show animeWitcherNativeProviderId;
 import 'package:animewitcher/core/utils/digit_normalization.dart';
-import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:animewitcher/core/utils/localized_text.dart';
 import 'package:animewitcher/features/search/presentation/search_filter_display_label.dart';
@@ -11,6 +12,7 @@ import 'package:animewitcher/features/search/presentation/search_filter_display_
 import '../details_ratings.dart';
 import 'countdown_unit_visibility.dart';
 import 'details_ratings_row.dart';
+import 'details_text_skeleton.dart';
 
 String _detailsText(
   BuildContext context, {
@@ -21,7 +23,19 @@ String _detailsText(
 class MetadataBar extends ConsumerWidget {
   final MultimediaItem item;
   final bool isLoading;
-  const MetadataBar({super.key, required this.item, this.isLoading = false});
+  final bool provisional;
+  final bool centered;
+  final bool cinematic;
+  final MultimediaItem? fallbackItem;
+  const MetadataBar({
+    super.key,
+    required this.item,
+    this.isLoading = false,
+    this.provisional = false,
+    this.centered = false,
+    this.cinematic = false,
+    this.fallbackItem,
+  });
 
   String? _clean(dynamic raw) {
     if (raw == null) return null;
@@ -30,7 +44,11 @@ class MetadataBar extends ConsumerWidget {
     return value;
   }
 
-  String _statusLabel(BuildContext context, Map<String, String> data) {
+  String _statusLabel(
+    BuildContext context,
+    Map<String, String> data, {
+    bool includeSchedule = true,
+  }) {
     final raw = _clean(data['awState']);
     late final String label;
     if (raw != null) {
@@ -57,7 +75,7 @@ class MetadataBar extends ConsumerWidget {
         (raw == null && item.status == ShowStatus.ongoing);
     final showTime = _clean(data['awShowTime']);
     final display = searchFilterDisplayLabel(context, 'statuses', label);
-    if (isOngoing && showTime != null) {
+    if (includeSchedule && isOngoing && showTime != null) {
       if (appUsesEnglish(context)) return '$display ($showTime)';
       // AnimeWitcher constructs this as "(show_time) state". The Arabic
       // bidirectional renderer displays it as "state (show_time)".
@@ -124,7 +142,7 @@ class MetadataBar extends ConsumerWidget {
   }
 
   String _typeLabel(BuildContext context, Map<String, String> data) {
-    final raw = _clean(data['awType']);
+    final raw = _clean(data['awType']) ?? _clean(item.catalogType);
     if (raw != null) return searchFilterDisplayLabel(context, 'types', raw);
 
     if (item.contentType == MultimediaContentType.manga) {
@@ -147,8 +165,219 @@ class MetadataBar extends ConsumerWidget {
     return count;
   }
 
+  String? _cinematicYear(Map<String, String> data) {
+    for (final raw in [
+      item.year?.toString(),
+      data['awYear'],
+      data['awStartDate'],
+      data['awSeason'],
+      data['awSeasonName'],
+      fallbackItem?.year?.toString(),
+      fallbackItem?.syncData?['awYear'],
+    ]) {
+      final normalized = normalizeLocalizedDigits(raw?.trim() ?? '');
+      final year = RegExp(r'(?:19|20|21)[0-9]{2}').stringMatch(normalized);
+      if (year != null) return year;
+    }
+    return null;
+  }
+
+  /// Show one authoritative rating in the cinematic line. A supplied MAL
+  /// mean is already a real score even if a provider omitted the MAL id;
+  /// an untagged item score remains untagged. Never synthesize a value.
+  ({String value, String? source, String semantics})? _cinematicRating(
+    BuildContext context,
+    MultimediaItem sourceItem,
+    Map<String, String> data,
+  ) {
+    final ratings = AnimeDetailsRatings.fromItem(sourceItem);
+    double? tenPoint(double? value) =>
+        value != null && value.isFinite && value > 0 && value <= 10
+        ? value
+        : null;
+    if (tenPoint(ratings.malMean) case final score?) {
+      return (
+        value: formatRatingScore(score),
+        source: 'MAL',
+        semantics: 'MyAnimeList',
+      );
+    }
+    if (tenPoint(ratings.imdbScore) case final score?) {
+      return (
+        value: formatRatingScore(score),
+        source: 'IMDb',
+        semantics: 'IMDb',
+      );
+    }
+    final aniList = double.tryParse(
+      normalizeLocalizedDigits(data['awAniListScore']?.trim() ?? ''),
+    );
+    if (aniList != null && aniList.isFinite && aniList > 0 && aniList <= 100) {
+      return (
+        value: '${formatRatingScore(aniList)}%',
+        source: 'AniList',
+        semantics: 'AniList',
+      );
+    }
+    final score = tenPoint(ratings.witcherScore) ?? tenPoint(sourceItem.score);
+    if (score == null) return null;
+    return (
+      value: formatRatingScore(score),
+      source: null,
+      semantics: appText(context, english: 'Rating', arabic: 'التقييم'),
+    );
+  }
+
+  Widget _cinematicLine(
+    BuildContext context,
+    Map<String, String> data,
+    String? ageRating,
+    TextStyle? metadataStyle,
+    TextStyle? separatorStyle, {
+    required bool includeStatus,
+    required bool includeType,
+  }) {
+    final style = metadataStyle ??
+        const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.2);
+    final year = _cinematicYear(data);
+    final rawType = _clean(data['awType']) ?? _clean(item.catalogType);
+    final type = rawType == null
+        ? _typeLabel(context, data)
+        : searchFilterDisplayLabel(context, 'types', rawType);
+    final status = _statusLabel(context, data, includeSchedule: false);
+    final card = fallbackItem;
+    final rating =
+        _cinematicRating(context, item, data) ??
+        (card == null
+            ? null
+            : _cinematicRating(
+                context,
+                card,
+                card.syncData ?? const <String, String>{},
+              ));
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    const spacing = 5.0;
+    final separator = Text('•', style: separatorStyle);
+
+    Widget label(String id, String value) => Text(
+      value,
+      key: ValueKey('cinematic-anime-meta-$id'),
+      maxLines: 1,
+      softWrap: false,
+      style: style,
+    );
+
+    double measure(String value, TextStyle paintStyle) {
+      final painter = TextPainter(
+        text: TextSpan(text: value, style: paintStyle),
+        textDirection: direction,
+        textScaler: scaler,
+        locale: locale,
+        maxLines: 1,
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tokenWidths = <double>[
+          if (year != null) measure(year, style),
+          if (includeType) measure(type, style),
+          if (includeStatus) measure(status, style),
+          if (rating != null)
+            measure(rating.value, style) +
+                (rating.source == null
+                    ? scaler.scale((style.fontSize ?? 14) + 2)
+                    : measure(rating.source!, style)) +
+                4,
+        ];
+        final gapWidth = spacing * 2 + measure('•', separatorStyle ?? style);
+        final contentWidth =
+            tokenWidths.fold<double>(0, (sum, width) => sum + width) +
+            (tokenWidths.length - 1).clamp(0, tokenWidths.length) * gapWidth;
+        final available = constraints.maxWidth;
+        final includeAge = ageRating != null &&
+            contentWidth + gapWidth + measure(ageRating, style) <= available;
+        final tokens = <Widget>[
+          if (year != null) label('year', year),
+          if (includeType) label('type', type),
+          if (includeStatus) label('status', status),
+          if (rating != null)
+            Semantics(
+              key: const ValueKey('cinematic-anime-rating'),
+              label: '${rating.semantics}: ${rating.value}',
+              excludeSemantics: true,
+              child: Tooltip(
+                message: '${rating.semantics}: ${rating.value}',
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  textDirection: TextDirection.ltr,
+                  children: [
+                    if (rating.source case final source?)
+                      Text(source, maxLines: 1, style: style)
+                    else
+                      Icon(
+                        Icons.star_rounded,
+                        size: scaler.scale((style.fontSize ?? 14) + 2),
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    const SizedBox(width: 4),
+                    Text(rating.value, maxLines: 1, style: style),
+                  ],
+                ),
+              ),
+            ),
+          if (includeAge && ageRating != null) label('age', ageRating),
+        ];
+        if (tokens.isEmpty) {
+          return isLoading
+              ? const DetailsTextSkeleton(
+                  key: ValueKey('cinematic-anime-metadata-loading'),
+                  maxWidth: 140,
+                  widthFactors: [1],
+                  fontSize: 14,
+                )
+              : const SizedBox.shrink();
+        }
+        final line = Row(
+          key: const ValueKey('cinematic-anime-metadata'),
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            for (var i = 0; i < tokens.length; i++) ...[
+              if (i != 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: spacing),
+                  child: separator,
+                ),
+              tokens[i],
+            ],
+          ],
+        );
+        // Keep the required values on a single row. Modest size reduction
+        // is fine at normal text scale; very narrow windows or accessibility
+        // sizes retain readable full labels in a horizontal scrolling row.
+        if (contentWidth > available &&
+            (scaler.scale(14) > 18 || available < contentWidth * 0.85)) {
+          return Center(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: line,
+            ),
+          );
+        }
+        return Center(child: FittedBox(fit: BoxFit.scaleDown, child: line));
+      },
+    );
+  }
+
   Widget _buildMetadataRow(List<Widget> entries, TextStyle? separatorStyle) {
     return Wrap(
+      alignment: centered ? WrapAlignment.center : WrapAlignment.start,
       spacing: 8,
       runSpacing: 7,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -186,9 +415,40 @@ class MetadataBar extends ConsumerWidget {
       fontWeight: FontWeight.w600,
     );
 
-    final statusEntry = Text(_statusLabel(context, data), style: style);
+    // MultimediaItem's default status and content type are not evidence
+    // about a cold or sparse card. Keep known values, never show a guessed
+    // "ongoing" or "movie" while the authoritative details are pending.
+    final unconfirmed = provisional || isLoading;
+    final native = item.provider == animeWitcherNativeProviderId ||
+        item.provider == 'AnimeWitcher' ||
+        ((item.provider?.trim().isEmpty ?? true) &&
+            item.url.contains('animewitcher.com/'));
+    final statusEntry = !unconfirmed ||
+            _clean(data['awState']) != null ||
+            item.status != ShowStatus.ongoing
+        ? Text(_statusLabel(context, data), style: style)
+        : null;
     final seasonEntry = season == null ? null : Text(season, style: style);
-    final typeEntry = Text(_typeLabel(context, data), style: style);
+    final typeEntry = !unconfirmed ||
+            _clean(data['awType']) != null ||
+            _clean(item.catalogType) != null ||
+            (!native &&
+                item.title != item.url &&
+                item.contentType != MultimediaContentType.movie &&
+                item.contentType != MultimediaContentType.other)
+        ? Text(_typeLabel(context, data), style: style)
+        : null;
+    if (cinematic) {
+      return _cinematicLine(
+        context,
+        data,
+        ageRating,
+        style,
+        separatorStyle,
+        includeStatus: statusEntry != null,
+        includeType: typeEntry != null,
+      );
+    }
     final ageEntry = ageRating == null ? null : Text(ageRating, style: style);
     final episodeEntry = episodeCount == null
         ? null
@@ -209,44 +469,50 @@ class MetadataBar extends ConsumerWidget {
           );
 
     final firstRow = <Widget>[
-      ...[if (seasonEntry != null) seasonEntry, statusEntry],
+      if (seasonEntry != null) seasonEntry,
+      if (statusEntry != null) statusEntry,
     ];
     final secondRow = <Widget>[
       ...[
         if (ageEntry != null) ageEntry,
         if (episodeEntry != null) episodeEntry,
-        typeEntry,
+        if (typeEntry != null) typeEntry,
       ],
     ];
 
-    if (firstRow.isEmpty && secondRow.isEmpty && isLoading) {
-      return Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: List.generate(
-          4,
-          (_) => ShimmerPlaceholder.rectangular(
-            width: 72,
-            height: 20,
-            borderRadius: 4,
-          ),
-        ),
-      );
-    }
-
-    // Visibility and the rendered badges share one fresh projection.
     final ratings = AnimeDetailsRatings.fromItem(item);
+    Widget loadingLine(String key, double width) => DetailsTextSkeleton(
+      key: ValueKey(key),
+      maxWidth: width,
+      widthFactors: const [1],
+      fontSize: style?.fontSize ?? 14,
+      lineHeight: 1.2,
+    );
+
+    // Keep known values in their real rows. Each unresolved row uses a thin
+    // line at the same text rhythm instead of equal-sized rectangular tiles.
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: centered
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
-        _buildMetadataRow(firstRow, separatorStyle),
-        if (secondRow.isNotEmpty) ...[
+        if (firstRow.isNotEmpty)
+          _buildMetadataRow(firstRow, separatorStyle)
+        else if (isLoading)
+          loadingLine('details-metadata-loading', 82),
+        if (secondRow.isNotEmpty || isLoading) ...[
           const SizedBox(height: 2),
-          _buildMetadataRow(secondRow, separatorStyle),
+          if (secondRow.isNotEmpty)
+            _buildMetadataRow(secondRow, separatorStyle)
+          else
+            loadingLine('details-metadata-type-loading', 67),
         ],
-        if (ratings.hasSummary) ...[
+        if (ratings.hasSummary || isLoading) ...[
           const SizedBox(height: 2),
-          DetailsRatingsSummary(ratings: ratings),
+          if (ratings.hasSummary)
+            DetailsRatingsSummary(ratings: ratings, centered: centered)
+          else
+            loadingLine('details-metadata-rating-loading', 49),
         ],
       ],
     );

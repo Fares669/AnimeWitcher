@@ -39,6 +39,28 @@ void main() {
     expect(storage.writes, isEmpty);
   });
 
+  test('new upcoming shelf fits legacy saved order without changing edits', () async {
+    final storage = _Storage()
+      ..settings['home_section_preferences'] =
+          '{"order":["featured","continue_watching","news","recent"],"hidden":[]}';
+    final container = _container(storage);
+    final prefs = container.read(homeSectionPreferencesProvider);
+    const id = upcomingEpisodesHomeSectionId;
+    const available = ['featured', 'continue_watching', id, 'recent', 'news'];
+    expect(prefs.arrange(available, (id) => id), [
+      'featured', 'continue_watching', id, 'news', 'recent',
+    ]);
+    expect(storage.writes, isEmpty);
+    await container.read(homeSectionPreferencesProvider.notifier).save(
+      order: [id, 'featured', 'continue_watching', 'news', 'recent'],
+      hidden: {id},
+    );
+    final revised = container.read(homeSectionPreferencesProvider);
+    expect(revised.arrange(available, (id) => id),
+        ['featured', 'continue_watching', 'news', 'recent']);
+    expect(revised.arrange(available, (id) => id, includeHidden: true).first, id);
+  });
+
   test(
     'one persisted draft reorders and hides sections without phantom rows',
     () async {

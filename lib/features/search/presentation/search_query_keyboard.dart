@@ -18,34 +18,43 @@ KeyEventResult handleSearchQueryKey(
   if (value.isComposingRangeValid && !value.composing.isCollapsed) {
     return KeyEventResult.ignored;
   }
-  if (event.logicalKey == LogicalKeyboardKey.escape && value.text.isNotEmpty) {
+  final key = event.logicalKey;
+  if (key == LogicalKeyboardKey.escape && value.text.isNotEmpty) {
     onEscape();
     return KeyEventResult.handled;
   }
 
-  final direction = searchTextDirection(
-    value.text,
-    fallback: fallbackDirection,
-  );
-  final endArrow = direction == TextDirection.rtl
-      ? LogicalKeyboardKey.arrowLeft
-      : LogicalKeyboardKey.arrowRight;
-  final keyboard = HardwareKeyboard.instance;
-  final selection = value.selection;
-  if (event.logicalKey == endArrow &&
-      value.text.isNotEmpty &&
-      selection.isCollapsed &&
-      selection.extentOffset == value.text.length &&
-      !keyboard.isShiftPressed &&
-      !keyboard.isControlPressed &&
-      !keyboard.isAltPressed &&
-      !keyboard.isMetaPressed &&
-      clearButton.context != null &&
-      clearButton.canRequestFocus) {
-    clearButton.requestFocus();
-    return KeyEventResult.handled;
+  // Only an unmodified horizontal arrow at the end of the query can
+  // cross into Clear. Ordinary typing, selection and caret motion do
+  // not need to scan the query's Unicode direction.
+  if (key == LogicalKeyboardKey.arrowLeft ||
+      key == LogicalKeyboardKey.arrowRight) {
+    final selection = value.selection;
+    if (value.text.isNotEmpty &&
+        selection.isCollapsed &&
+        selection.extentOffset == value.text.length) {
+      final keyboard = HardwareKeyboard.instance;
+      if (!keyboard.isShiftPressed &&
+          !keyboard.isControlPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isMetaPressed) {
+        final direction = searchTextDirection(
+          value.text,
+          fallback: fallbackDirection,
+        );
+        final endArrow = direction == TextDirection.rtl
+            ? LogicalKeyboardKey.arrowLeft
+            : LogicalKeyboardKey.arrowRight;
+        if (key == endArrow &&
+            clearButton.context != null &&
+            clearButton.canRequestFocus) {
+          clearButton.requestFocus();
+          return KeyEventResult.handled;
+        }
+      }
+    }
   }
-  if (event.logicalKey == LogicalKeyboardKey.arrowDown && focusResults()) {
+  if (key == LogicalKeyboardKey.arrowDown && focusResults()) {
     return KeyEventResult.handled;
   }
   return KeyEventResult.ignored;

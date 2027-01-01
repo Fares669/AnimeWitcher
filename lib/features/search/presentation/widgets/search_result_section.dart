@@ -8,8 +8,11 @@ import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/router/app_router.dart';
 import 'package:animewitcher/shared/widgets/desktop_scroll_wrapper.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
+import 'package:animewitcher/shared/widgets/native_details_warmup.dart';
 import 'package:animewitcher/shared/widgets/paged_rail.dart';
 import 'package:animewitcher/shared/widgets/anime_catalog_shimmer.dart';
+
+import '../search_page_index.dart';
 
 class SearchResultSection extends ConsumerStatefulWidget {
   final String providerName;
@@ -34,10 +37,38 @@ class SearchResultSection extends ConsumerStatefulWidget {
       _SearchResultSectionState();
 }
 
+class _AppendResultIndexes {
+  _AppendResultIndexes(this.generation);
+  final Object generation;
+  final _first = <String, int>{};
+  Map<String, int>? _second;
+  int _indexedLength = 0;
+
+  int? find(List<MultimediaItem> results, int count, String url) {
+    for (var index = _indexedLength; index < count; index++) {
+      final raw = results[index].url;
+      if (_first.containsKey(raw)) {
+        final repeated = _second ??= <String, int>{};
+        repeated[raw] ??= index;
+      } else {
+        _first[raw] = index;
+      }
+    }
+    if (count > _indexedLength) _indexedLength = count;
+    final first = _first[url];
+    if (first == null || first >= count) return null;
+    final second = _second?[url];
+    // Older delegates and bounded previews see only their own immutable prefix.
+    return second != null && second < count ? null : first;
+  }
+}
+
 class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
+  _AppendResultIndexes? _appendIndexes;
   final ScrollController _scrollController = ScrollController();
   final FocusManager _focusManager = FocusManager.instance;
   String? _entryFocusUrl;
+  bool _observingEntryBlur = false;
 
   int get _itemCount {
     final length = widget.results.length;
@@ -61,8 +92,15 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
   void initState() {
     super.initState();
     _entryFocusUrl = _firstResultUrl;
-    if (widget.firstCardFocusNode != null) {
+  }
+
+  void _observeEntryBlur(bool observe) {
+    if (_observingEntryBlur == observe) return;
+    _observingEntryBlur = observe;
+    if (observe) {
       _focusManager.addListener(_resetEntryAfterBlur);
+    } else {
+      _focusManager.removeListener(_resetEntryAfterBlur);
     }
   }
 
@@ -71,28 +109,33 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     super.didUpdateWidget(oldWidget);
     final node = widget.firstCardFocusNode;
     final previous = oldWidget.firstCardFocusNode;
-    if (node != previous) {
-      if (previous == null) _focusManager.addListener(_resetEntryAfterBlur);
-      if (node == null) _focusManager.removeListener(_resetEntryAfterBlur);
-    }
     if (node == null || node != previous || !node.hasPrimaryFocus) {
       _entryFocusUrl = _firstResultUrl;
+      _observeEntryBlur(false);
       return;
     }
     // The entry node belongs to the active card until focus leaves it. A
     // refresh must not make Enter open a different title that became first.
-    if (_entryIndex(_itemCount) != null) return;
+    if (_entryIndex(_itemCount) != null) {
+      // Only a relocated entry needs global focus changes. Keep listening to
+      // the manager (not just the node) while pinned, because a detached
+      // sliver child may no longer receive its own focus notifications.
+      _observeEntryBlur(_entryFocusUrl != _firstResultUrl);
+      return;
+    }
     _entryFocusUrl = _firstResultUrl;
+    _observeEntryBlur(false);
     if (_entryFocusUrl != null) _restoreEntryAfterRemoval(node);
   }
 
   void _resetEntryAfterBlur() {
     final node = widget.firstCardFocusNode;
-    if (node == null || node.hasFocus || _entryFocusUrl == _firstResultUrl) {
-      return;
-    }
+    if (node == null || node.hasFocus) return;
+    _observeEntryBlur(false);
+    final first = _firstResultUrl;
+    if (_entryFocusUrl == first) return;
     // A fresh Down from the search field should enter the new first card.
-    setState(() => _entryFocusUrl = _firstResultUrl);
+    setState(() => _entryFocusUrl = first);
   }
 
   void _restoreEntryAfterRemoval(FocusNode node) {
@@ -122,9 +165,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
 
   @override
   void dispose() {
-    if (widget.firstCardFocusNode != null) {
-      _focusManager.removeListener(_resetEntryAfterBlur);
-    }
+    _observeEntryBlur(false);
     _scrollController.dispose();
     super.dispose();
   }
@@ -136,7 +177,6 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     FocusNode? entryFocus,
   }) {
     return MultimediaCard.fromItem(
-      key: ValueKey(item.url),
       item: item,
       heroTag: heroTagWithUrl('search_${widget.providerId}', item, rIndex),
       compact: compact,
@@ -147,18 +187,60 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
     );
   }
 
+  Widget _warmResultCard(
+    MultimediaItem item,
+    int index, {
+    bool compact = false,
+    FocusNode? entryFocus,
+  }) {
+    final results = widget.results;
+    final count = _itemCount;
+    // Only the search chunk intersecting the viewport is eligible, never
+    // every accumulated result. At most 30 already-loaded cards per chunk.
+    final start =
+        index ~/ NativeDetailsWarmupCoordinator.batchSize *
+        NativeDetailsWarmupCoordinator.batchSize;
+    final end = (start + NativeDetailsWarmupCoordinator.batchSize)
+        .clamp(start, count)
+        .toInt();
+    return NativeDetailsWarmup(
+      key: ValueKey(item.url),
+      item: item,
+      group: (results, start, end),
+      nearbyItems: () => results.getRange(start, end),
+      child: _resultCard(
+        item,
+        index,
+        compact: compact,
+        entryFocus: entryFocus,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final results = widget.results;
     final itemCount = _itemCount;
     if (itemCount == 0) {
+      _appendIndexes = null;
       return const SliverToBoxAdapter(child: SizedBox.shrink());
     }
+    final generation = searchPageGenerationOf(results);
+    final previousIndexes = _appendIndexes;
+    final appendIndexes = generation == null
+        ? null
+        : previousIndexes != null &&
+              identical(previousIndexes.generation, generation) &&
+              previousIndexes._indexedLength <= itemCount
+        ? previousIndexes
+        : _AppendResultIndexes(generation);
+    _appendIndexes = appendIndexes;
     final entryNode = widget.firstCardFocusNode;
     final entryIndex = entryNode == null ? null : _entryIndex(itemCount);
     Map<String, int?>? resultIndexes;
     int? findResultIndex(Key key) {
       if (key is! ValueKey<String>) return null;
+      if (appendIndexes != null) return appendIndexes.find(results, itemCount, key.value);
       // Build only when a sliver reconciles existing keyed cards.
       // A duplicated URL does not identify a unique card to move.
       final indexes = resultIndexes ??= <String, int?>{};
@@ -210,7 +292,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               if (rIndex >= itemCount) {
                 return const RepaintBoundary(child: AnimePosterShimmer());
               }
-              return _resultCard(
+              return _warmResultCard(
                 results[rIndex],
                 rIndex,
                 compact: isLarge,
@@ -257,7 +339,7 @@ class _SearchResultSectionState extends ConsumerState<SearchResultSection> {
               return Padding(
                 key: _SearchRailResultKey(item.url),
                 padding: const EdgeInsets.only(right: spacing),
-                child: _resultCard(
+                child: _warmResultCard(
                   item,
                   rIndex,
                   entryFocus: rIndex == entryIndex ? entryNode : null,

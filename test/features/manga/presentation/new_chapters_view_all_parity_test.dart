@@ -39,6 +39,55 @@ import '../../../support/memory_storage_service.dart';
 const _recentIndex = 'fixture_chapters_live';
 const _shelfLimit = 7;
 const _shelfShot = ValueKey<String>('new-chapters-shelf-fixture');
+const _mangaPreviewPrefix =
+    'projects/animewitcher-1c66d/databases/(default)/documents/manga_list';
+const _mangaPreviewFields = {
+  'name',
+  'manga_name',
+  'title',
+  'english_title',
+  'englishTitle',
+  'name_english',
+  'manga_name_english',
+  'details.english_title',
+  'details.englishTitle',
+  'details.name_english',
+  'details.manga_name_english',
+  'story',
+  'story_ar',
+  'details.story',
+  'tags',
+  'poster.large',
+  'poster.medium',
+  'poster.small',
+  'poster.url',
+  'poster.uri',
+  'image',
+  'poster_uri',
+  'posterUrl',
+  'poster_url',
+  'cover_uri',
+  'coverUrl',
+  'mal_id',
+  'malId',
+  'aniList_id',
+  'anilist_id',
+  'anilistId',
+};
+
+int? _previewMangaNumber(Object? name) {
+  if (name is! String || !name.startsWith('$_mangaPreviewPrefix/m')) {
+    return null;
+  }
+  final number = int.tryParse(name.substring(_mangaPreviewPrefix.length + 2));
+  if (number == null ||
+      number < 1 ||
+      number > 200 ||
+      name != '$_mangaPreviewPrefix/m$number') {
+    return null;
+  }
+  return number;
+}
 
 const _fields = <String, Object>{
   'sections': {
@@ -81,6 +130,34 @@ class _Catalogue {
   int homeSectionReads = 0;
   final searches = <Map<String, String>>[];
   final unexpectedPaths = <String>[];
+  final previewBatches = <List<int>>[];
+
+  Set<int> get warmedManga => previewBatches.expand((batch) => batch).toSet();
+
+  void expectVisiblePreviewWarmup({required bool jumpedToEnd}) {
+    expect(previewBatches, isNotEmpty);
+    // Each successful public metadata read is cached, including when a
+    // previously painted card appears in the compact shelf or View All.
+    expect(
+      warmedManga,
+      hasLength(previewBatches.fold<int>(0, (n, batch) => n + batch.length)),
+    );
+    expect(warmedManga, containsAll([1, 2]));
+    // This test paints the initial viewport, then optionally jumps to the
+    // final one. The 200-item chapter feed must never warm its unseen middle.
+    expect(
+      warmedManga,
+      everyElement(
+        predicate<int>(
+          (number) => number <= 24 || (jumpedToEnd && number >= 176),
+          'a title from the painted end of the fixture feed',
+        ),
+      ),
+    );
+    if (jumpedToEnd) {
+      expect(warmedManga.any((number) => number >= 185), isTrue);
+    }
+  }
   static const _publishedSeconds = 1789916400;
 
   Future<void> _intercept(
@@ -119,6 +196,62 @@ class _Catalogue {
         },
       });
       return;
+    }
+    if (options.uri.host == 'firestore.googleapis.com' &&
+        options.uri.path ==
+            '/v1/projects/animewitcher-1c66d/databases/(default)/documents:batchGet') {
+      final body = options.data;
+      final names = body is Map ? body['documents'] : null;
+      final mask = body is Map ? body['mask'] : null;
+      final fields = mask is Map ? mask['fieldPaths'] : null;
+      // Model only the exact, bounded native manga preview read. A full
+      // document fetch, another collection, chapter data, or any separate
+      // unexpected request is still a failure, even if it is swallowed by
+      // the app's speculative network path.
+      final valid = options.method == 'POST' &&
+          options.responseType == ResponseType.plain &&
+          body is Map &&
+          body.length == 2 &&
+          names is List &&
+          names.isNotEmpty &&
+          names.length <= 12 &&
+          names.toSet().length == names.length &&
+          names.every((name) => _previewMangaNumber(name) != null) &&
+          mask is Map &&
+          mask.length == 1 &&
+          fields is List &&
+          fields.length == _mangaPreviewFields.length &&
+          fields.toSet().containsAll(_mangaPreviewFields);
+      if (valid && names is List) {
+        final ids = names.map((name) => _previewMangaNumber(name)!).toList();
+        previewBatches.add(ids);
+        handler.resolve(
+          Response<dynamic>(
+            requestOptions: options,
+            statusCode: 200,
+            data: jsonEncode([
+              for (final id in ids)
+                {
+                  'found': {
+                    'name': '$_mangaPreviewPrefix/m$id',
+                    'fields': {
+                      'name': {'stringValue': _mangaName(id)},
+                      'story': {'stringValue': 'Preview of manga $id'},
+                      'tags': {
+                        'arrayValue': {
+                          'values': [
+                            {'stringValue': 'Fantasy'},
+                          ],
+                        },
+                      },
+                    },
+                  },
+                },
+            ]),
+          ),
+        );
+        return;
+      }
     }
     if (options.uri.path.endsWith('/indexes/$_recentIndex/query')) {
       final request = Uri.splitQueryString(
@@ -416,6 +549,11 @@ Future<void> _openNewChapters(
   expect(tester.widget<PagedRail>(rail).controller!.position, same(position));
   expect(position.pixels, closeTo(anchor, .5));
   expect(fixture.searches, hasLength(1));
+  expect(
+    fixture.warmedManga,
+    everyElement(inInclusiveRange(1, _shelfLimit)),
+    reason: 'Opening a chapter from the compact shelf must not warm the full feed.',
+  );
 
   await tester.tap(seeAll);
   await tester.pump();
@@ -544,6 +682,7 @@ void main() {
           hasLength(_shelfLimit),
         );
         expect(fixture.searches, hasLength(2));
+        fixture.expectVisiblePreviewWarmup(jumpedToEnd: true);
         expect(fixture.unexpectedPaths, isEmpty);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -576,6 +715,7 @@ void main() {
       ('0', '200'),
       ('0', '200'),
     ]);
+    fixture.expectVisiblePreviewWarmup(jumpedToEnd: false);
     expect(fixture.unexpectedPaths, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });

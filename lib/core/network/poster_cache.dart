@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import '../utils/artwork_host_fallback.dart';
@@ -12,7 +13,7 @@ import 'poster_warm_queue.dart';
 /// search; scrolling back found them gone and downloaded them again. Posters
 /// are small (MyAnimeList's are about 30 KB) and rarely change, so this keeps
 /// thousands, for two months.
-final CacheManager posterCacheManager = CacheManager(
+final CacheManager posterCacheManager = _PosterCacheManager(
   Config(
     'animewitcher_posters',
     stalePeriod: const Duration(days: 60),
@@ -34,6 +35,55 @@ final _posterWarmQueue = PosterWarmQueue(
   // A blocked host can hold a download slot until its request times out.
   isBlocked: (url) => malArtworkUnreachable.value && isMalArtworkUrl(url),
 );
+
+final class _PosterCacheManager extends CacheManager {
+  _PosterCacheManager(super.config);
+
+  @override
+  Stream<FileResponse> getFileStream(
+    String url, {
+    String? key,
+    Map<String, String>? headers,
+    bool withProgress = false,
+  }) {
+    return observePosterRawRead(
+      super.getFileStream(
+        url,
+        key: key,
+        headers: headers,
+        withProgress: withProgress,
+      ),
+      queue: _posterWarmQueue,
+      url: url,
+      key: key,
+      headers: headers,
+    );
+  }
+}
+
+/// Respect the exact URL, default key and header scope of the warm queue.
+/// Custom requests retain their original stream and caching semantics.
+@visibleForTesting
+Stream<FileResponse> observePosterRawRead(
+  Stream<FileResponse> source, {
+  required PosterWarmQueue queue,
+  required String url,
+  String? key,
+  Map<String, String>? headers,
+}) {
+  if ((key != null && key != url) ||
+      (headers?.isNotEmpty ?? false) ||
+      !url.startsWith('http') ||
+      url != url.trim()) {
+    return source;
+  }
+  return source.map((response) {
+    if (response is FileInfo && response.validTill.isAfter(DateTime.now())) {
+      queue.noteRawFileAvailable(url);
+    }
+    return response;
+  });
+}
 
 /// Constrains speculative reads only; direct image loads own their requests.
 void configurePosterWarmMemoryClass({required bool lowRamAndroid}) =>

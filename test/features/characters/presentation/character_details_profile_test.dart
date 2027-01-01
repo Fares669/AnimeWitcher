@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_service.dart';
 import 'package:animewitcher/core/account/animewitcher_character_models.dart';
@@ -23,6 +25,9 @@ import 'package:animewitcher/shared/widgets/card_flight.dart';
 import 'package:animewitcher/shared/widgets/multimedia_card.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:crypto/crypto.dart';
+import 'package:animewitcher/core/services/notification_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +78,18 @@ class _Native extends AnimeWitcherNativeProvider {
     calls.add('cast:$id:$role');
     return [Actor(id: _characterId, name: _name, image: '')];
   }
+
+  @override
+  Future<AnimeWitcherCastPage> getAnimeCharacterPage(
+    String animeId, {
+    String? role,
+    AnimeWitcherCastCursor? cursor,
+    bool forceRefresh = false,
+  }) async => AnimeWitcherCastPage(
+    items: role == null
+        ? await getAnimeCharacters(animeId)
+        : await getAnimeCharactersByRole(animeId, role),
+  );
 
   @override
   Future<AnimeWitcherCharacterDocument?> getCharacterDocument(String id) async {
@@ -133,6 +150,16 @@ class _Account extends AnimeWitcherAccountService {
     : super(storage: storage, secureStorage: SecureTokenStorage(storage));
 
   bool favorite = false;
+  int favoriteReads = 0;
+  String? favoriteUid;
+  int favoriteSession = 0;
+  Future<bool> Function()? holdFavoriteRead;
+  Future<bool> Function()? holdFavoriteWrite;
+
+  @override
+  String? get accountUid => favoriteUid;
+  @override
+  Object? get animeLibrarySessionIdentity => favoriteUid == null ? null : (favoriteUid, favoriteSession);
   final favoriteWrites = <String>[];
   final openedComments = <AnimeWitcherCommentTarget>[];
 
@@ -140,11 +167,17 @@ class _Account extends AnimeWitcherAccountService {
   bool get isSignedIn => true;
 
   @override
-  Future<bool> isFavoriteCharacter(String id) async => favorite;
+  Future<bool> isFavoriteCharacter(String id) async {
+    favoriteReads++;
+    final hold = holdFavoriteRead;
+    return hold == null ? favorite : await hold();
+  }
 
   @override
   Future<bool> toggleFavoriteCharacter(String id) async {
     favoriteWrites.add(id);
+    final hold = holdFavoriteWrite;
+    if (hold != null) return hold();
     return favorite = !favorite;
   }
 
@@ -187,6 +220,8 @@ Future<(_Account, _Launcher)> _openFromCast(
   bool light = false,
   bool reduceMotion = false,
   List<String> animeRoles = const ['Main'],
+  String? initialFavoriteUid,
+  Key? screenBoundary,
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -204,7 +239,7 @@ Future<(_Account, _Launcher)> _openFromCast(
     followSystemLanguage ? AppLanguage.system.preference : locale.languageCode,
   );
   final native = _Native(storage, includeProfile, animeRoles);
-  final account = _Account(storage);
+  final account = _Account(storage)..favoriteUid = initialFavoriteUid;
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
@@ -226,7 +261,7 @@ Future<(_Account, _Launcher)> _openFromCast(
               textScaler: TextScaler.linear(textScale),
               disableAnimations: reduceMotion,
             ),
-            child: child!,
+            child: screenBoundary == null ? child! : RepaintBoundary(key: screenBoundary, child: child!),
           ),
           home: const AnimeCharactersScreen(
             animeId: 'original-series',
@@ -631,6 +666,236 @@ void main() {
     expect(find.bySemanticsLabel('Remove from favorites'), findsOneWidget);
     await _tapVisible(tester, find.text('Show more'));
     expect(tester.widget<Text>(find.text(_bio)).maxLines, isNull);
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('character favorite changes rebuild only shortcuts', (tester) async {
+    const boundary = ValueKey('character-favorite-trace');
+    final (account, _) = await _openFromCast(
+      tester,
+      viewport: const Size(650, 1500),
+      initialFavoriteUid: 'fixture-owner-a',
+      screenBoundary: boundary,
+      animeRoles: const ['Main', 'Supporting'],
+    );
+    final page = find.byType(CharacterDetailsScreen);
+    final profile = find.byType(CharacterProfilePanel);
+    final shortcuts = find.byType(CharacterShortcuts);
+    final works = find.byType(CharacterAnimesGrid);
+    final container = ProviderScope.containerOf(tester.element(page), listen: false);
+    final native = container.read(activeProviderProvider)! as _Native;
+    final requests = List<String>.of(native.calls);
+    final pageElement = tester.element(page);
+    final profileElement = tester.element(profile);
+    final worksElement = tester.element(works);
+    final profileRect = tester.getRect(profile);
+    final shortcutsRect = tester.getRect(shortcuts);
+    final worksRect = tester.getRect(works);
+    final scroll = tester.state<ScrollableState>(find.descendant(
+      of: page, matching: find.byType(Scrollable),
+    ).first).position;
+    final offset = scroll.pixels;
+    final semantics = tester.ensureSemantics();
+    try {
+      Finder favorite(bool value) => find.byTooltip(value ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة');
+      final favoriteElement = tester.element(favorite(false));
+      final favoriteRect = tester.getRect(favorite(false));
+      void expectState(bool selected, bool busy) {
+        final bar = tester.widget<CharacterShortcuts>(shortcuts);
+        expect(bar.isFavorite, selected);
+        expect(bar.onFavorite == null, busy);
+        expect(bar.onComments, isNotNull);
+        expect(bar.onMore, isNotNull);
+        expect(favorite(selected), findsOneWidget);
+        if (!busy) expect(favorite(selected).hitTestable(), findsOneWidget);
+        expect(favorite(!selected), findsNothing);
+        expect(find.bySemanticsLabel(selected ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة'), findsOneWidget);
+        expect(tester.element(favorite(selected)), same(favoriteElement));
+        expect(tester.getRect(favorite(selected)), favoriteRect);
+        expect(tester.element(profile), same(profileElement));
+        expect(tester.element(works), same(worksElement));
+        expect(tester.getRect(profile), profileRect);
+        expect(tester.getRect(shortcuts), shortcutsRect);
+        expect(tester.getRect(works), worksRect);
+        expect(scroll.pixels, offset);
+        expect(Directionality.of(pageElement), TextDirection.rtl);
+      }
+      Future<String> pixels() async => (await tester.runAsync(() async {
+        final canvas = tester.renderObject<RenderRepaintBoundary>(find.byKey(boundary));
+        final frame = await canvas.toImage();
+        try {
+          final data = (await frame.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+          return sha256.convert(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes)).toString();
+        } finally {
+          frame.dispose();
+        }
+      }))!;
+      expectState(false, false);
+      final initial = await pixels();
+      String? favorited;
+      String? busyPixels;
+      var pageBuilds = 0;
+      var profileBuilds = 0;
+      final previous = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previous?.call(element, builtOnce);
+        if (identical(element, pageElement)) pageBuilds++;
+        if (identical(element, profileElement)) profileBuilds++;
+      };
+      const baseline = bool.fromEnvironment('CHARACTER_FAVORITE_SHORTCUT_BASELINE');
+      const toggles = 6;
+      const revisions = 8;
+      try {
+        for (var i = 0; i < toggles; i++) {
+          final next = i.isEven;
+          final gate = Completer<bool>();
+          account.holdFavoriteWrite = () => gate.future;
+          await tester.tap(favorite(!next));
+          await tester.pumpAndSettle();
+          expectState(next, true);
+          expect(account.favoriteWrites, hasLength(i + 1));
+          await tester.tap(favorite(next));
+          await tester.pumpAndSettle();
+          expect(account.favoriteWrites, hasLength(i + 1));
+          if (i == 0) busyPixels = await pixels();
+          account.favorite = next;
+          gate.complete(next);
+          await tester.pumpAndSettle();
+          expectState(next, false);
+          final frame = await pixels();
+          if (next) {
+            favorited ??= frame;
+            expect(frame, favorited);
+            expect(frame, isNot(initial));
+          } else {
+            expect(frame, initial);
+          }
+        }
+        debugPrint('CHARACTER_FAVORITE_LAYOUT toggles=$toggles page_builds=$pageBuilds profile_builds=$profileBuilds');
+        expect(pageBuilds, baseline ? toggles * 2 : 0);
+        expect(profileBuilds, baseline ? toggles * 2 : 0);
+        account.holdFavoriteWrite = null;
+        final focus = Focus.of(tester.element(find.text('المفضلة')));
+        focus.requestFocus();
+        await tester.pumpAndSettle();
+        expect(focus.hasPrimaryFocus, isTrue);
+        final focused = await pixels();
+        final reads = account.favoriteReads;
+        pageBuilds = 0;
+        profileBuilds = 0;
+        for (var i = 0; i < revisions; i++) {
+          container.read(accountDataRevisionProvider.notifier).bump(progressOnly: true);
+          await tester.pumpAndSettle();
+          expectState(false, false);
+          expect(focus.hasPrimaryFocus, isTrue);
+          expect(await pixels(), focused);
+        }
+        debugPrint('CHARACTER_FAVORITE_REVISION reads=$revisions page_builds=$pageBuilds profile_builds=$profileBuilds');
+        expect(account.favoriteReads, reads + revisions);
+        expect(pageBuilds, baseline ? revisions : 0);
+        expect(profileBuilds, baseline ? revisions : 0);
+        debugPrint('CHARACTER_FAVORITE_PIXELS initial=$initial favorited=$favorited busy=$busyPixels focused=$focused');
+        pageBuilds = 0;
+        profileBuilds = 0;
+        account.favorite = true;
+        container.read(accountDataRevisionProvider.notifier).bump();
+        await tester.pumpAndSettle();
+        expectState(true, false);
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(pageBuilds, baseline ? 1 : 0);
+        expect(profileBuilds, baseline ? 1 : 0);
+      } finally {
+        debugOnRebuildDirtyWidget = previous;
+      }
+      expect(account.favoriteWrites, List.filled(toggles, _characterId));
+      expect(native.calls, requests);
+      expect(tester.takeException(), isNull);
+    } finally {
+      semantics.dispose();
+    }
+  });
+
+  testWidgets('character favorite shortcut retires former session results', (tester) async {
+    final (account, _) = await _openFromCast(
+      tester,
+      viewport: const Size(650, 1300),
+      initialFavoriteUid: 'fixture-owner-a',
+    );
+    final page = find.byType(CharacterDetailsScreen);
+    final shortcuts = find.byType(CharacterShortcuts);
+    final container = ProviderScope.containerOf(tester.element(page), listen: false);
+    final revision = container.read(accountDataRevisionProvider.notifier);
+    final toasts = container.read(notificationServiceProvider);
+    Finder favorite(bool selected) => find.byTooltip(selected ? 'إزالة من المفضلة' : 'إضافة إلى المفضلة');
+    void expectFavorite(bool selected, bool busy) {
+      final bar = tester.widget<CharacterShortcuts>(shortcuts);
+      expect(bar.isFavorite, selected);
+      expect(bar.onFavorite == null, busy);
+      expect(favorite(selected), findsOneWidget);
+    }
+    expectFavorite(false, false);
+    final oldRead = Completer<bool>();
+    account.holdFavoriteRead = () => oldRead.future;
+    final reads = account.favoriteReads;
+    revision.bump();
+    await tester.pump();
+    expect(account.favoriteReads, reads + 1);
+    final oldWrite = Completer<bool>();
+    account.holdFavoriteWrite = () => oldWrite.future;
+    await tester.tap(favorite(false));
+    await tester.pumpAndSettle();
+    expectFavorite(true, true);
+    final newRead = Completer<bool>();
+    account.favoriteUid = 'fixture-owner-b';
+    account.favoriteSession++;
+    account.favorite = false;
+    account.holdFavoriteRead = () => newRead.future;
+    revision.bump();
+    await tester.pumpAndSettle();
+    expect(account.favoriteReads, reads + 2);
+    expectFavorite(false, false);
+    account.favorite = true;
+    newRead.complete(true);
+    await tester.pumpAndSettle();
+    expectFavorite(true, false);
+    oldRead.complete(false);
+    oldWrite.complete(false);
+    await tester.pumpAndSettle();
+    expectFavorite(true, false);
+    expect(account.favoriteWrites, [_characterId]);
+    account.holdFavoriteRead = null;
+    final failedWrite = Completer<bool>();
+    account.holdFavoriteWrite = () => failedWrite.future;
+    await tester.tap(favorite(true));
+    await tester.pumpAndSettle();
+    expectFavorite(false, true);
+    failedWrite.completeError(StateError('fixture write failed'));
+    await tester.pumpAndSettle();
+    expectFavorite(true, false);
+    expect(toasts.toasts.last.type, ToastType.error);
+    expect(toasts.toasts.last.message, 'تعذر تحديث المفضلة');
+    await tester.pump(NotificationService.errorDuration);
+    final retiredSessionRead = Completer<bool>();
+    account.holdFavoriteRead = () => retiredSessionRead.future;
+    revision.bump();
+    await tester.pumpAndSettle();
+    account.favoriteSession++;
+    account.favorite = false;
+    account.holdFavoriteRead = null;
+    revision.bump();
+    await tester.pumpAndSettle();
+    expectFavorite(false, false);
+    retiredSessionRead.complete(true);
+    await tester.pumpAndSettle();
+    expectFavorite(false, false);
+    final disposedWrite = Completer<bool>();
+    account.holdFavoriteWrite = () => disposedWrite.future;
+    await tester.tap(favorite(false));
+    await tester.pumpAndSettle();
+    expectFavorite(true, true);
+    expect(account.favoriteWrites, List.filled(3, _characterId));
+    await tester.pumpWidget(const SizedBox.shrink());
+    disposedWrite.completeError(StateError('late after disposal'));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 }

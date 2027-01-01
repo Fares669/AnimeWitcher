@@ -8,7 +8,9 @@ import 'dart:io';
 
 import '../../../../core/services/download_v2/download_task_status.dart';
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart' show listEquals, setEquals;
+import 'package:octo_image/octo_image.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform, listEquals, setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:animewitcher/shared/widgets/app_side_menu.dart';
@@ -50,6 +52,22 @@ import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/file_size_formatter.dart';
 import '../../../../shared/widgets/loading_indicator.dart';
 import '../../../../shared/widgets/underline_segment_tabs.dart';
+import '../../../../shared/widgets/touch_long_press_feedback.dart';
+
+Widget _downloadNetworkPoster(String url, int? decodeWidth, Widget Function() placeholder) => OctoImage(
+  image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+      ? QueuedPosterImageProvider.defaultCacheDisk(url)
+      : CachedNetworkImageProvider(url),
+  width: 80,
+  height: 120,
+  fit: BoxFit.cover,
+  memCacheWidth: decodeWidth,
+  filterQuality: FilterQuality.medium,
+  // CachedNetworkImage supplies this empty placeholder even when callers
+  // omit one, preserving its normal fade transition.
+  placeholderBuilder: (_) => Container(),
+  errorBuilder: (_, _, _) => placeholder(),
+);
 
 Future<String?> _resolveLocalPlaybackUrl(
   WidgetRef ref,
@@ -249,7 +267,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     return selected;
   }
 
-  void _toggleSelected(DownloadItem item) {
+  bool _toggleSelected(DownloadItem item) {
+    if (!_inForeground ||
+        (_tabIndex == 1) != (item.status == TaskStatus.complete)) {
+      return false;
+    }
     setState(() {
       if (_isSelected(item)) {
         _selection.remove(item.id);
@@ -258,9 +280,11 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
     });
     _afterSelectionChanged();
+    return true;
   }
 
-  void _toggleGroupSelection(List<DownloadItem> items) {
+  bool _toggleGroupSelection(List<DownloadItem> items) {
+    if (items.isEmpty) return false;
     setState(() {
       final remove = items.every(_isSelected);
       for (final item in items) {
@@ -272,11 +296,12 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
       }
     });
     _afterSelectionChanged();
+    return true;
   }
 
-  void _toggleArchiveGroupSelection(List<DownloadItem> items) {
-    if (_tabIndex != 1 || !_inForeground) return;
-    _toggleGroupSelection(items);
+  bool _toggleArchiveGroupSelection(List<DownloadItem> items) {
+    if (_tabIndex != 1 || !_inForeground) return false;
+    return _toggleGroupSelection(items);
   }
 
   void _afterSelectionChanged() {
@@ -568,9 +593,14 @@ class _DownloadsTabState extends ConsumerState<DownloadsTab>
     // A group removed while the queue is visible must not reopen if it
     // later returns. Transient loading and errors are not removals.
     final missing = _expandedArchiveGroups.toSet();
+    final keys = _ArchivePruneKeyMemo();
     for (final item in _visibleRowsFor(downloads.value)) {
       if (item.status != TaskStatus.complete) continue;
-      missing.remove(_archiveGroupKey(item));
+      final key = _archiveGroupKey(item, pruneMemo: keys);
+      // Adjacent rows in the same archive group cannot remove anything
+      // else from this shrinking set. Still read each row's current fields.
+      if (keys.reused) continue;
+      missing.remove(key);
       if (missing.isEmpty) return;
     }
     _expandedArchiveGroups.removeAll(missing);
@@ -1129,7 +1159,7 @@ class _DownloadsEmptyState extends StatelessWidget {
   }
 }
 
-class _ActiveDownloadsList extends StatelessWidget {
+class _ActiveDownloadsList extends StatefulWidget {
   const _ActiveDownloadsList({
     required this.items,
     required this.emptyMessage,
@@ -1143,18 +1173,63 @@ class _ActiveDownloadsList extends StatelessWidget {
   final String emptyMessage;
   final Set<String> selectedIds;
   final Set<_QueueControlKey> pendingControls;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
   final Widget? header;
 
   @override
+  State<_ActiveDownloadsList> createState() => _ActiveDownloadsListState();
+}
+
+/// A single delegate's lazy lookup, indexed without the optional header.
+/// Only the owned pane snapshot with ordinary immutable task identities can
+/// share the already-built table with another delegate of the same list.
+class _ActiveDownloadIndexes {
+  _ActiveDownloadIndexes(this.rows);
+
+  final List<DownloadItem> rows;
+  Map<String, int>? _byId;
+  bool _ordinary = true;
+
+  bool reusableFor(List<DownloadItem> next) =>
+      identical(rows, next) && _byId != null && _ordinary;
+
+  int? find(String id) {
+    var indexes = _byId;
+    if (indexes == null) {
+      indexes = <String, int>{};
+      for (var i = 0; i < rows.length; i++) {
+        final row = rows[i];
+        // Preserve the original map's last position for a repeated key.
+        indexes[row.id] = i;
+        if (row.runtimeType != DownloadItem) _ordinary = false;
+      }
+      _byId = indexes;
+    }
+    return indexes[id];
+  }
+}
+
+class _ActiveDownloadsListState extends State<_ActiveDownloadsList> {
+  _ActiveDownloadIndexes? _indexes;
+
+  @override
   Widget build(BuildContext context) {
+    // Capture the exact widget for this delegate, including its callbacks and
+    // header. A later instance must not alter an older delegate's indices.
+    final config = widget;
+    final items = config.items;
     if (items.isEmpty) {
-      return _DownloadsEmptyState(message: emptyMessage);
+      _indexes = null;
+      return _DownloadsEmptyState(message: config.emptyMessage);
     }
 
-    final header = this.header;
+    final header = config.header;
     final rowStart = header == null ? 0 : 1;
-    Map<String, int>? rowIndices;
+    final previous = _indexes;
+    final rowIndices = previous != null && previous.reusableFor(items)
+        ? previous
+        : _ActiveDownloadIndexes(items);
+    _indexes = rowIndices;
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ListView.separated(
@@ -1163,9 +1238,8 @@ class _ActiveDownloadsList extends StatelessWidget {
         itemCount: items.length + rowStart,
         findItemIndexCallback: (key) {
           if (key is! ValueKey<String>) return null;
-          return (rowIndices ??= {
-            for (var i = 0; i < items.length; i++) items[i].id: i + rowStart,
-          })[key.value];
+          final index = rowIndices.find(key.value);
+          return index == null ? null : index + rowStart;
         },
         separatorBuilder: (context, index) => const SizedBox(height: 16),
         itemBuilder: (context, index) {
@@ -1174,12 +1248,12 @@ class _ActiveDownloadsList extends StatelessWidget {
           return _ActiveDownloadRow(
             key: ValueKey(download.id),
             item: download,
-            selecting: selectedIds.isNotEmpty,
-            selected: selectedIds.contains(download.id),
+            selecting: config.selectedIds.isNotEmpty,
+            selected: config.selectedIds.contains(download.id),
             controlInFlight:
-                pendingControls.isNotEmpty &&
-                pendingControls.contains(_queueControlKey(download)),
-            onToggleSelection: onToggleSelection,
+                config.pendingControls.isNotEmpty &&
+                config.pendingControls.contains(_queueControlKey(download)),
+            onToggleSelection: config.onToggleSelection,
           );
         },
       ),
@@ -1204,7 +1278,7 @@ class _ActiveDownloadRow extends StatefulWidget {
   final bool selecting;
   final bool selected;
   final bool controlInFlight;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
 
   @override
   State<_ActiveDownloadRow> createState() => _ActiveDownloadRowState();
@@ -1232,7 +1306,7 @@ class _ActiveDownloadRowState extends State<_ActiveDownloadRow> {
     onToggleSelection: _toggleSelection,
   );
 
-  void _toggleSelection() => widget.onToggleSelection(widget.item);
+  bool _toggleSelection() => widget.onToggleSelection(widget.item);
 
   @override
   Widget build(BuildContext context) => _tile;
@@ -1251,7 +1325,33 @@ class _ArchiveDeleteGuard extends ValueNotifier<bool> {
   late final singleRemovalPending = ValueNotifier(false);
 }
 
-String _archiveGroupKey(DownloadItem item) {
+// Retain one scalar group only during an exact pruning pass. Neither the
+// model nor a possibly stale group key survives the next publication.
+final class _ArchivePruneKeyMemo {
+  DownloadMediaKind? _kind;
+  String? _source;
+  String? _mediaIdentity;
+  String? _key;
+  bool reused = false;
+
+  String keyFor(DownloadMediaKind kind, String source, String mediaIdentity) {
+    final previous = _key;
+    if (previous != null &&
+        _kind == kind &&
+        _source == source &&
+        _mediaIdentity == mediaIdentity) {
+      reused = true;
+      return previous;
+    }
+    reused = false;
+    _kind = kind;
+    _source = source;
+    _mediaIdentity = mediaIdentity;
+    return _key = '${kind.name}:$source:$mediaIdentity';
+  }
+}
+
+String _archiveGroupKey(DownloadItem item, {_ArchivePruneKeyMemo? pruneMemo}) {
   final mediaIdentity =
       downloadTmdbIdentity(item.item) ??
       (item.item.url.trim().isNotEmpty
@@ -1260,7 +1360,10 @@ String _archiveGroupKey(DownloadItem item) {
   final source = item.mediaKind == DownloadMediaKind.videoEpisode
       ? downloadProviderScopeV2(item.item.provider) ?? ''
       : '';
-  return '${item.mediaKind.name}:$source:$mediaIdentity';
+  final kind = item.mediaKind;
+  return pruneMemo == null
+      ? '${kind.name}:$source:$mediaIdentity'
+      : pruneMemo.keyFor(kind, source, mediaIdentity);
 }
 
 class _CompletedDownloadsList extends ConsumerStatefulWidget {
@@ -1277,8 +1380,8 @@ class _CompletedDownloadsList extends ConsumerStatefulWidget {
   final String emptyMessage;
   final Set<String> selectedIds;
   final Set<String> expandedGroups;
-  final ValueChanged<DownloadItem> onToggleSelection;
-  final ValueChanged<List<DownloadItem>> onToggleGroupSelection;
+  final bool Function(DownloadItem) onToggleSelection;
+  final bool Function(List<DownloadItem>) onToggleGroupSelection;
 
   @override
   ConsumerState<_CompletedDownloadsList> createState() =>
@@ -1526,8 +1629,8 @@ class _CompletedDownloadsListState
 class _GroupedDownloadTile extends ConsumerStatefulWidget {
   final List<DownloadItem> items;
   final Set<String> selectedIds;
-  final ValueChanged<DownloadItem> onToggleSelection;
-  final ValueChanged<List<DownloadItem>> onToggleGroupSelection;
+  final bool Function(DownloadItem) onToggleSelection;
+  final bool Function(List<DownloadItem>) onToggleGroupSelection;
   final _ArchiveDeleteGuard? deleteGuard;
   final bool outerExpanded;
   final bool usesOuterRows;
@@ -1674,15 +1777,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
                 final remote = url;
                 Widget fallback() => remote == null
                     ? placeholder()
-                    : CachedNetworkImage(
-                        imageUrl: remote,
-                        width: 80,
-                        height: 120,
-                        fit: BoxFit.cover,
-                        memCacheWidth: decodeWidth,
-                        filterQuality: FilterQuality.medium,
-                        errorWidget: (_, _, _) => placeholder(),
-                      );
+                    : _downloadNetworkPoster(remote, decodeWidth, placeholder);
                 final saved = snapshot.data;
                 if (saved != null) {
                   return Image(
@@ -1846,7 +1941,7 @@ class _GroupedDownloadTileState extends ConsumerState<_GroupedDownloadTile> {
           horizontal: LayoutConstants.spacingMd,
           vertical: LayoutConstants.spacingXs,
         ),
-        title: GestureDetector(
+        title: TouchLongPressDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress: () => widget.onToggleGroupSelection(items),
           child: Column(
@@ -2065,7 +2160,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
   final bool isFirst;
   final bool isLast;
   final Set<String> selectedIds;
-  final ValueChanged<DownloadItem> onToggleSelection;
+  final bool Function(DownloadItem) onToggleSelection;
   final List<DownloadItem> albums;
   final List<DownloadItem> episodeSource;
   final _ArchiveDeleteGuard deleteGuard;
@@ -2219,7 +2314,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
     final divider = Theme.of(context).dividerColor.withValues(alpha: 0.4);
     final selecting = selectedIds.isNotEmpty;
     final selected = selectedIds.contains(item.id);
-    void toggle() => onToggleSelection(item);
+    bool toggle() => onToggleSelection(item);
     void toggleFromKeyboard() {
       // Selection replaces the nested Delete control with a passive icon.
       // Keep the next key on this row by moving focus before that unmount.
@@ -2247,7 +2342,7 @@ class _ArchiveDownloadRow extends ConsumerStatefulWidget {
             },
             child: Semantics(
               selected: selecting ? selected : null,
-              child: GestureDetector(
+              child: TouchLongPressDetector(
                 behavior: HitTestBehavior.opaque,
                 onLongPress: toggle,
                 child: item.mediaKind == DownloadMediaKind.mangaChapter
@@ -2388,7 +2483,7 @@ class _DownloadItemTile extends ConsumerStatefulWidget {
   final bool selecting;
   final bool selected;
   final bool controlInFlight;
-  final VoidCallback onToggleSelection;
+  final bool Function() onToggleSelection;
 
   const _DownloadItemTile({
     required this.item,
@@ -2411,7 +2506,8 @@ typedef _ThrottledDownloadMetrics = ({
   Duration timeRemaining,
 });
 
-class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
+class _DownloadItemTileState extends ConsumerState<_DownloadItemTile>
+    with WidgetsBindingObserver {
   static const Duration _metricsRefreshInterval = Duration(seconds: 1);
 
   final _rowFocus = FocusNode(debugLabel: 'Download queue row');
@@ -2422,6 +2518,65 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   TaskStatus? _metricsStatus;
   _ThrottledDownloadMetrics? _displayedMetrics;
   _ThrottledDownloadMetrics? _latestIncomingMetrics;
+  bool _metricsRouteVisible = false;
+  bool _metricsAppVisible = true;
+  bool _observingMetricsLifecycle = false;
+  bool _refreshMetricsOnReturn = false;
+  Object? _metricWidgetInputs;
+  List<Widget> _metricWidgets = const [];
+
+  static bool _isMetricsAppVisible(AppLifecycleState? state) =>
+      state != AppLifecycleState.hidden &&
+      state != AppLifecycleState.paused &&
+      state != AppLifecycleState.detached;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_metricsRouteVisible != visible) {
+      _metricsRouteVisible = visible;
+      _syncMetricsTimer();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_observingMetricsLifecycle) return;
+    final visible = _isMetricsAppVisible(state);
+    if (_metricsAppVisible == visible) return;
+    _metricsAppVisible = visible;
+    _syncMetricsTimer();
+    if (visible && mounted && _refreshMetricsOnReturn) setState(() {});
+  }
+
+  void _syncMetricsTimer() {
+    final running = _metricsStatus == TaskStatus.running;
+    final observeLifecycle = running && _metricsRouteVisible;
+    if (observeLifecycle != _observingMetricsLifecycle) {
+      _observingMetricsLifecycle = observeLifecycle;
+      final binding = WidgetsBinding.instance;
+      if (observeLifecycle) {
+        _metricsAppVisible = _isMetricsAppVisible(binding.lifecycleState);
+        binding.addObserver(this);
+      } else {
+        binding.removeObserver(this);
+      }
+    }
+
+    // Retained hidden routes and background apps have no UI to refresh.
+    // Inactive desktop windows and non-opaque routes may still be visible.
+    if (!running || !_metricsRouteVisible || !_metricsAppVisible) {
+      _refreshMetricsOnReturn = running;
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+      return;
+    }
+    _metricsTimer ??= Timer.periodic(
+      _metricsRefreshInterval,
+      (_) => _onMetricsTick(),
+    );
+  }
 
   String _progressKey(DownloadItem row) {
     final logical = row.logicalId?.trim();
@@ -2445,6 +2600,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         ((previous.totalPages ?? 0) <= 0) != ((incoming.totalPages ?? 0) <= 0);
     _metricsTaskId = metricsKey;
     _metricsStatus = status;
+    if (identityOrStatusChanged) _refreshMetricsOnReturn = false;
 
     if (identityOrStatusChanged ||
         pageTotalResolved ||
@@ -2452,32 +2608,22 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       _displayedMetrics = incoming;
     }
 
-    if (status == TaskStatus.running) {
-      _metricsTimer ??= Timer.periodic(
-        _metricsRefreshInterval,
-        (_) => _onMetricsTick(),
-      );
-    } else {
-      _metricsTimer?.cancel();
-      _metricsTimer = null;
+    _syncMetricsTimer();
+    if (_refreshMetricsOnReturn && _metricsTimer != null) {
+      _refreshMetricsOnReturn = false;
+      // The row may have new in-memory metrics while it was parked. Render
+      // them on its first visible build, with the current task identity.
+      _displayedMetrics = _sampleMetrics() ?? incoming;
     }
   }
 
-  void _onMetricsTick() {
-    if (!mounted || _metricsStatus != TaskStatus.running) {
-      _metricsTimer?.cancel();
-      _metricsTimer = null;
-      return;
-    }
-    if (!TickerMode.valuesOf(context).enabled) return;
-
+  _ThrottledDownloadMetrics? _sampleMetrics() {
     final logicalId = item.logicalId?.trim() ?? '';
     final liveSnapshot = logicalId.isEmpty
         ? null
         : ref.read(downloadLiveSnapshotLookupProvider)(logicalId, item.id);
     final incoming = _latestIncomingMetrics;
     final isChapter = item.mediaKind == DownloadMediaKind.mangaChapter;
-    final _ThrottledDownloadMetrics? next;
     if (liveSnapshot != null) {
       final totalPages = liveSnapshot.totalPages ?? item.totalPages;
       final effectiveTotal =
@@ -2485,7 +2631,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
           ? liveSnapshot.totalBytes
           : (incoming?.totalBytes ?? item.totalBytes);
       final running = liveSnapshot.status == DownloadTransportStatus.running;
-      next = (
+      return (
         progress: isChapter && (totalPages ?? 0) <= 0
             ? null
             : visibleDownloadFractionFromProjection(
@@ -2499,10 +2645,20 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         networkSpeedMBps: running ? liveSnapshot.networkSpeedMBps : -1,
         timeRemaining: running ? liveSnapshot.timeRemaining : Duration.zero,
       );
-    } else {
-      next = incoming;
     }
+    return incoming;
+  }
 
+  void _onMetricsTick() {
+    if (!mounted ||
+        _metricsStatus != TaskStatus.running ||
+        !_metricsRouteVisible ||
+        !_metricsAppVisible) {
+      _metricsTimer?.cancel();
+      _metricsTimer = null;
+      return;
+    }
+    final next = _sampleMetrics();
     if (next != null && next != _displayedMetrics) {
       setState(() {
         _displayedMetrics = next;
@@ -2570,15 +2726,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
           : ArtworkDecode(
               paintedWidth: 80,
               sizeHighQualityToDisplay: true,
-              builder: (context, decodeWidth) => CachedNetworkImage(
-                imageUrl: url,
-                width: 80,
-                height: 120,
-                fit: BoxFit.cover,
-                memCacheWidth: decodeWidth,
-                filterQuality: FilterQuality.medium,
-                errorWidget: (_, _, _) => placeholder(),
-              ),
+              builder: (context, decodeWidth) => _downloadNetworkPoster(url, decodeWidth, placeholder),
             ),
     );
   }
@@ -2592,6 +2740,10 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
 
   @override
   void dispose() {
+    if (_observingMetricsLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observingMetricsLifecycle = false;
+    }
     _metricsTimer?.cancel();
     _metricsTimer = null;
     _rowFocus.dispose();
@@ -2602,7 +2754,8 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final english = appUsesEnglish(context);
-    final largeType = MediaQuery.textScalerOf(context).scale(14) > 18;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final largeType = textScaler.scale(14) > 18;
     // At larger text the end of a title can identify a different episode or
     // edition. Let both names wrap in the existing scroll instead of hiding
     // their ends; keep the compact layout at the usual text size.
@@ -2689,27 +2842,15 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
       incoming: incomingMetrics,
     );
     final displayedMetrics = _displayedMetrics ?? incomingMetrics;
-    final shownProgress = displayedMetrics.progress;
-    final shownTotalBytes = displayedMetrics.totalBytes;
-    final shownCompletedPages = displayedMetrics.completedPages;
-    final shownTotalPages = displayedMetrics.totalPages;
-    final shownSpeedMBps = displayedMetrics.networkSpeedMBps;
-    final shownEta = displayedMetrics.timeRemaining;
-    final showSpeedAndEta =
-        status == TaskStatus.running &&
-        (!isChapter || shownSpeedMBps > 0 || shownEta > Duration.zero);
-    final speedText = formatDownloadSpeed(
-      shownSpeedMBps >= 0 ? shownSpeedMBps * 1000000.0 : -1,
-    );
-    final etaText = formatDownloadRemainingTime(
-      shownSpeedMBps > 0 ? shownEta : Duration.zero,
+    final metricChildren = _metricChildren(
+      context,
+      theme: theme,
       english: english,
-    );
-    final metaStyle = theme.textTheme.bodySmall?.copyWith(
-      fontSize: 10,
-      fontWeight: FontWeight.w600,
-      color: theme.colorScheme.onSurfaceVariant,
-      fontFeatures: const [FontFeature.tabularFigures()],
+      textScaler: textScaler,
+      status: status,
+      isChapter: isChapter,
+      metricsKey: metricsKey,
+      displayedMetrics: displayedMetrics,
     );
     final chapter = item.chapter;
     final unitLabel = isChapter
@@ -2790,105 +2931,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
                 ],
               ),
               const SizedBox(height: LayoutConstants.spacingSm),
-              if (!isDone) ...[
-                SizedBox(
-                  width: double.infinity,
-                  child: OverflowBar(
-                    textDirection: TextDirection.ltr,
-                    alignment: MainAxisAlignment.spaceBetween,
-                    overflowAlignment: OverflowBarAlignment.start,
-                    spacing: LayoutConstants.spacingSm,
-                    children: [
-                      _downloadedAmount(
-                        context,
-                        progress: shownProgress,
-                        totalBytes: shownTotalBytes,
-                        completedPages: shownCompletedPages,
-                        totalPages: shownTotalPages,
-                        style: metaStyle,
-                      ),
-                      if (shownProgress != null)
-                        Text(
-                          isChapter
-                              ? '${(shownProgress * 100).floor()}%'
-                              : '${item.activeConnections}×  ${(shownProgress * 100).floor()}%',
-                          textDirection: TextDirection.ltr,
-                          textAlign: TextAlign.end,
-                          style: metaStyle,
-                        ),
-                    ],
-                  ),
-                ),
-                if (shownProgress != null) ...[
-                  const SizedBox(height: 4),
-                  SegmentedDownloadProgress(
-                    task: item.task,
-                    value: shownProgress,
-                    backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(
-                      LayoutConstants.radiusSm,
-                    ),
-                  ),
-                ],
-                if (showSpeedAndEta) ...[
-                  const SizedBox(height: 4),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OverflowBar(
-                      textDirection: TextDirection.ltr,
-                      alignment: MainAxisAlignment.spaceBetween,
-                      overflowAlignment: OverflowBarAlignment.start,
-                      spacing: LayoutConstants.spacingSm,
-                      children: [
-                        Semantics(
-                          label: speedText == '--'
-                              ? appText(
-                                  context,
-                                  english: 'Download speed unavailable',
-                                  arabic: 'سرعة التنزيل غير معروفة',
-                                )
-                              : appText(
-                                  context,
-                                  english: 'Download speed: $speedText',
-                                  arabic: 'سرعة التنزيل: $speedText',
-                                ),
-                          excludeSemantics: true,
-                          child: Text(
-                            speedText,
-                            key: const ValueKey('download-card-speed'),
-                            textDirection: TextDirection.ltr,
-                            textAlign: TextAlign.start,
-                            style: metaStyle,
-                          ),
-                        ),
-                        Semantics(
-                          label: etaText == '--'
-                              ? appText(
-                                  context,
-                                  english: 'Time remaining unavailable',
-                                  arabic: 'الوقت المتبقي غير معروف',
-                                )
-                              : appText(
-                                  context,
-                                  english: 'Time remaining: $etaText',
-                                  arabic: 'الوقت المتبقي: $etaText',
-                                ),
-                          excludeSemantics: true,
-                          child: Text(
-                            etaText,
-                            key: const ValueKey('download-card-eta'),
-                            textDirection: english
-                                ? TextDirection.ltr
-                                : TextDirection.rtl,
-                            textAlign: TextAlign.end,
-                            style: metaStyle,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+              ...metricChildren,
               if (widget.selecting)
                 Align(
                   alignment: Alignment.centerRight,
@@ -2969,7 +3012,7 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
         const SingleActivator(LogicalKeyboardKey.f10, shift: true):
             _toggleSelectionFromKeyboard,
       },
-      child: InkWell(
+      child: TouchLongPressInkWell(
         focusNode: _rowFocus,
         onLongPress: widget.onToggleSelection,
         onTap: widget.selecting
@@ -3018,6 +3061,170 @@ class _DownloadItemTileState extends ConsumerState<_DownloadItemTile> {
     }
     final tab = context.findAncestorStateOfType<_DownloadsTabState>();
     if (tab != null) await tab._controlQueueRow(shown, status);
+  }
+
+  // A transport notification may rebuild this row many times before its
+  // one-second visible sample changes. Keep only the current display-only
+  // children (no callbacks) while their exact styling and values are equal.
+  // The normal row build still updates its status, identity and actions.
+  List<Widget> _metricChildren(
+    BuildContext context, {
+    required ThemeData theme,
+    required bool english,
+    required TextScaler textScaler,
+    required TaskStatus status,
+    required bool isChapter,
+    required String metricsKey,
+    required _ThrottledDownloadMetrics displayedMetrics,
+  }) {
+    if (status == TaskStatus.complete) {
+      _metricWidgetInputs = null;
+      return _metricWidgets = const [];
+    }
+    final task = item.task;
+    final inputs = (
+      theme,
+      english,
+      status,
+      isChapter,
+      metricsKey,
+      displayedMetrics,
+      textScaler,
+      item.activeConnections,
+      item.completedPages,
+      (
+        task.taskId,
+        task.url,
+        task.filename,
+        task.directory,
+        task.metaData,
+        task.chunks,
+      ),
+    );
+    if (_metricWidgetInputs == inputs) return _metricWidgets;
+    final shownProgress = displayedMetrics.progress;
+    final shownTotalBytes = displayedMetrics.totalBytes;
+    final shownCompletedPages = displayedMetrics.completedPages;
+    final shownTotalPages = displayedMetrics.totalPages;
+    final shownSpeedMBps = displayedMetrics.networkSpeedMBps;
+    final shownEta = displayedMetrics.timeRemaining;
+    final showSpeedAndEta =
+        status == TaskStatus.running &&
+        (!isChapter || shownSpeedMBps > 0 || shownEta > Duration.zero);
+    final speedText = formatDownloadSpeed(
+      shownSpeedMBps >= 0 ? shownSpeedMBps * 1000000.0 : -1,
+    );
+    final etaText = formatDownloadRemainingTime(
+      shownSpeedMBps > 0 ? shownEta : Duration.zero,
+      english: english,
+    );
+    final metaStyle = theme.textTheme.bodySmall?.copyWith(
+      fontSize: 10,
+      fontWeight: FontWeight.w600,
+      color: theme.colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    final children = <Widget>[
+      SizedBox(
+        width: double.infinity,
+        child: OverflowBar(
+          textDirection: TextDirection.ltr,
+          alignment: MainAxisAlignment.spaceBetween,
+          overflowAlignment: OverflowBarAlignment.start,
+          spacing: LayoutConstants.spacingSm,
+          children: [
+            _downloadedAmount(
+              context,
+              progress: shownProgress,
+              totalBytes: shownTotalBytes,
+              completedPages: shownCompletedPages,
+              totalPages: shownTotalPages,
+              style: metaStyle,
+            ),
+            if (shownProgress != null)
+              Text(
+                isChapter
+                    ? '${(shownProgress * 100).floor()}%'
+                    : '${item.activeConnections}×  ${(shownProgress * 100).floor()}%',
+                textDirection: TextDirection.ltr,
+                textAlign: TextAlign.end,
+                style: metaStyle,
+              ),
+          ],
+        ),
+      ),
+      if (shownProgress != null) ...[
+        const SizedBox(height: 4),
+        SegmentedDownloadProgress(
+          task: item.task,
+          value: shownProgress,
+          backgroundColor: theme.dividerColor.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(
+            LayoutConstants.radiusSm,
+          ),
+        ),
+      ],
+      if (showSpeedAndEta) ...[
+        const SizedBox(height: 4),
+        SizedBox(
+          width: double.infinity,
+          child: OverflowBar(
+            textDirection: TextDirection.ltr,
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.start,
+            spacing: LayoutConstants.spacingSm,
+            children: [
+              Semantics(
+                label: speedText == '--'
+                    ? appText(
+                        context,
+                        english: 'Download speed unavailable',
+                        arabic: 'سرعة التنزيل غير معروفة',
+                      )
+                    : appText(
+                        context,
+                        english: 'Download speed: $speedText',
+                        arabic: 'سرعة التنزيل: $speedText',
+                      ),
+                excludeSemantics: true,
+                child: Text(
+                  speedText,
+                  key: const ValueKey('download-card-speed'),
+                  textDirection: TextDirection.ltr,
+                  textAlign: TextAlign.start,
+                  style: metaStyle,
+                ),
+              ),
+              Semantics(
+                label: etaText == '--'
+                    ? appText(
+                        context,
+                        english: 'Time remaining unavailable',
+                        arabic: 'الوقت المتبقي غير معروف',
+                      )
+                    : appText(
+                        context,
+                        english: 'Time remaining: $etaText',
+                        arabic: 'الوقت المتبقي: $etaText',
+                      ),
+                excludeSemantics: true,
+                child: Text(
+                  etaText,
+                  key: const ValueKey('download-card-eta'),
+                  textDirection: english
+                      ? TextDirection.ltr
+                      : TextDirection.rtl,
+                  textAlign: TextAlign.end,
+                  style: metaStyle,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    ];
+    _metricWidgetInputs = inputs;
+    return _metricWidgets = children;
   }
 
   Widget _downloadedAmount(

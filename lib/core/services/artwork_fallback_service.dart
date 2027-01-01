@@ -8,6 +8,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../network/dio_client_provider.dart';
 import '../storage/storage_service.dart';
 
+export 'anime_hero_artwork.dart';
+
 part 'artwork_fallback_service.g.dart';
 
 typedef _MangaArt = ({String? cover, String? banner});
@@ -211,22 +213,35 @@ class ArtworkFallbackService {
     }
   }
 
-  String? cached(int malId) => _cachedUrl(_cache[malId]);
+  // First-frame consumers bypass posterFor/bannerFor. Touch positive
+  // hits here as well so scrolling through unrelated results cannot evict
+  // repeatedly displayed artwork; leave negative entries to age normally.
+  static String? _readHot<K>(Map<K, String> cache, K key) {
+    final value = cache[key];
+    if (value != null && value.isNotEmpty) {
+      cache.remove(key);
+      cache[key] = value;
+    }
+    return value;
+  }
 
-  String? cachedBanner(int malId) => _cachedUrl(_bannerCache[malId]);
+  String? cached(int malId) => _cachedUrl(_readHot(_cache, malId));
+
+  String? cachedBanner(int malId) => _cachedUrl(_readHot(_bannerCache, malId));
 
   static String? _cachedUrl(String? value) => value == '' ? null : value;
 
   /// A single cache read: null is unresolved, an empty string is a known miss.
   String? cachedAnimeResolution(int malId, {required bool preferBanner}) =>
-      (preferBanner ? _bannerCache : _cache)[malId];
+      _readHot(preferBanner ? _bannerCache : _cache, malId);
 
   bool hasResolvedBanner(int malId) => _bannerCache.containsKey(malId);
 
   bool hasResolved(int malId) => _cache.containsKey(malId);
 
   /// Null means unresolved and an empty string means a known miss.
-  String? cachedTitleResolution(String title) => _titleCache[_titleKey(title)];
+  String? cachedTitleResolution(String title) =>
+      _readHot(_titleCache, _titleKey(title));
 
   String? cachedForTitle(String title) {
     final cached = cachedTitleResolution(title);
@@ -311,7 +326,7 @@ class ArtworkFallbackService {
   Future<String?> posterForTitle(String title) {
     final key = _titleKey(title);
     if (key.isEmpty || _disposed) return Future<String?>.value();
-    final cached = _titleCache[key];
+    final cached = _readHot(_titleCache, key);
     if (cached != null)
       return Future<String?>.value(cached.isEmpty ? null : cached);
     final pending = _titleFlights.pending(key);
@@ -580,13 +595,25 @@ class ArtworkFallbackService {
 
   void _flushManga() {
     _mangaFlushTimer = null;
-    final keys = _pendingMangaQuery.keys.take(_titlesPerQuery).toList();
-    // Aliases and completion keys share stable indices. Keep each removed
-    // query at its index rather than building and probing a second hash map.
-    final queries = <Object>[
-      for (final key in keys) _pendingMangaQuery.remove(key)!,
-    ];
-    unawaited(_runMangaBatch(keys, queries));
+    final numeric = _pendingMangaQuery.length > _titlesPerQuery
+        ? _pendingMangaQuery.keys.take(_idsPerQuery)
+            .takeWhile((key) => key is int).cast<int>().toList()
+        : const <int>[];
+    if (numeric.length > _titlesPerQuery) {
+      // A leading ID-only run has exact identity and needs just one Page;
+      // never reorder a later ID ahead of a queued title search.
+      for (final id in numeric) {
+        _pendingMangaQuery.remove(id);
+      }
+      unawaited(_runMangaIdBatch(numeric));
+    } else {
+      final keys = _pendingMangaQuery.keys.take(_titlesPerQuery).toList();
+      // Aliases and completion keys share stable indices.
+      final queries = <Object>[
+        for (final key in keys) _pendingMangaQuery.remove(key)!,
+      ];
+      unawaited(_runMangaBatch(keys, queries));
+    }
     if (_pendingMangaQuery.isNotEmpty) {
       _mangaFlushTimer = Timer(_batchWindow, _flushManga);
     }
@@ -644,22 +671,102 @@ class ArtworkFallbackService {
       final page = data?['m$i'];
       final media = page is Map ? page['media'] : null;
       final first = media is List && media.isNotEmpty ? media.first : null;
-      final banner = first is Map ? '${first['bannerImage'] ?? ''}'.trim() : '';
-      final art = (
-        cover: first is Map ? _coverUrl(first['coverImage']) : null,
-        banner: banner.isEmpty || banner == 'null' ? null : banner,
-      );
-      // As with anime: a failed request has learned nothing, so it is not
-      // remembered as "no artwork".
-      if (answered) {
-        _mangaCache.remove(keys[i]);
-        _mangaCache[keys[i]] = art;
-        while (_mangaCache.length > _cacheMax) {
-          _mangaCache.remove(_mangaCache.keys.first);
-        }
-      }
-      _mangaFlights.complete(keys[i], art);
+      _completeManga(keys[i], _mangaArtFromRow(first as Object?), answered: answered);
     }
+  }
+
+  static const _MangaArt _emptyMangaArt = (cover: null, banner: null);
+
+  _MangaArt _mangaArtFromRow(Object? row) {
+    final banner = row is Map ? '${row['bannerImage'] ?? ''}'.trim() : '';
+    return (
+      cover: row is Map ? _coverUrl(row['coverImage']) : null,
+      banner: banner.isEmpty || banner == 'null' ? null : banner,
+    );
+  }
+
+  void _completeManga(Object key, _MangaArt art, {required bool answered}) {
+    // Transport failures never teach us a known miss.
+    if (answered) {
+      _mangaCache.remove(key);
+      _mangaCache[key] = art;
+      while (_mangaCache.length > _cacheMax) {
+        _mangaCache.remove(_mangaCache.keys.first);
+      }
+    }
+    _mangaFlights.complete(key, art);
+  }
+
+  Future<void> _runMangaAliasFallback(List<int> ids) async {
+    for (var start = 0; start < ids.length && !_disposed;
+        start += _titlesPerQuery) {
+      final batch = ids.skip(start).take(_titlesPerQuery).toList();
+      await _runMangaBatch(batch, batch);
+    }
+  }
+
+  void _unansweredMangaIds(List<int> ids) {
+    if (_disposed) return;
+    for (final id in ids) {
+      _completeManga(id, _emptyMangaArt, answered: false);
+    }
+  }
+
+  Future<void> _runMangaIdBatch(List<int> ids) async {
+    Map<String, dynamic>? response;
+    try {
+      response = await _post(<String, dynamic>{
+        'query': 'query (\$ids: [Int]) { Page(perPage: $_idsPerQuery) { '
+            'pageInfo { hasNextPage } '
+            'media(idMal_in: \$ids, type: MANGA) { idMal bannerImage '
+            'coverImage { extraLarge large medium } } } }',
+        'variables': <String, dynamic>{'ids': ids},
+      });
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Artwork] AniList manga ID batch failed: $e');
+      _unansweredMangaIds(ids);
+      return;
+    }
+    if (_disposed) return;
+    final data = response?['data'];
+    final page = data is Map ? data['Page'] : null;
+    final media = page is Map ? page['media'] : null;
+    final errors = response?['errors'];
+    if (media is! List ||
+        (errors != null && (errors is! List || errors.isNotEmpty))) {
+      // Authorization/rate limits/server/GraphQL errors are not misses and
+      // must not amplify into a burst of alias requests.
+      _unansweredMangaIds(ids);
+      return;
+    }
+    final pageInfo = page is Map ? page['pageInfo'] : null;
+    var complete = pageInfo is Map && pageInfo['hasNextPage'] == false;
+    final wanted = ids.toSet();
+    final matches = <int, _MangaArt>{};
+    final ambiguous = <int>{};
+    for (final row in media) {
+      final id = row is Map ? row['idMal'] : null;
+      if (id is! int || !wanted.contains(id)) {
+        complete = false;
+        continue;
+      }
+      if (matches.containsKey(id)) {
+        ambiguous.add(id);
+      } else {
+        matches[id] = _mangaArtFromRow(row as Object?);
+      }
+    }
+    final retries = <int>[];
+    for (final id in ids) {
+      if (ambiguous.contains(id) || (!complete && !matches.containsKey(id))) {
+        retries.add(id);
+      } else {
+        _completeManga(id, matches[id] ?? _emptyMangaArt, answered: true);
+      }
+    }
+    // Only a legitimate partial/ambiguous Page may need exact old aliases.
+    // They already have the established <=10 lookup bounds and semantics.
+    if (retries.isNotEmpty) await _runMangaAliasFallback(retries);
   }
 
   // ---------------------------------------------------------------- AniList

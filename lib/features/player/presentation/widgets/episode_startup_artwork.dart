@@ -1,5 +1,9 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
+import 'package:octo_image/octo_image.dart';
+
+import '../../../../core/network/queued_poster_image_provider.dart';
 
 import '../../../../core/utils/artwork_quality.dart';
 
@@ -42,16 +46,20 @@ class EpisodeStartupArtwork extends StatelessWidget {
       paintedWidth: width,
       sizeHighQualityToDisplay: true,
       builder: (context, decodeWidth) {
-        Widget artwork(String url, Widget placeholder) => CachedNetworkImage(
-          imageUrl: url,
+        Widget artwork(String url, Widget placeholder) => OctoImage(
+          image: !kIsWeb &&
+                  defaultTargetPlatform != TargetPlatform.windows &&
+                  decodeWidth != null
+              ? QueuedPosterImageProvider.defaultCacheDisk(url)
+              : CachedNetworkImageProvider(url),
           fit: BoxFit.cover,
           width: double.infinity,
           height: double.infinity,
           memCacheWidth: decodeWidth,
           fadeInDuration: Duration.zero,
           fadeOutDuration: Duration.zero,
-          placeholder: (_, _) => placeholder,
-          errorWidget: (_, _, _) => placeholder,
+          placeholderBuilder: (_) => placeholder,
+          errorBuilder: (_, _, _) => placeholder,
         );
 
         final banner = fallback != null && fallback != still

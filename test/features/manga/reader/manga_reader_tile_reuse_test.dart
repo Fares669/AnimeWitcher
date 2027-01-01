@@ -8,13 +8,17 @@ import 'package:animewitcher/features/manga/reader/manga_reader_settings.dart';
 import 'package:animewitcher/features/manga/reader/subsampling/src/subsampling_image_painter.dart';
 import 'package:animewitcher/features/manga/reader/subsampling/subsampling_scale_image_view.dart';
 import 'package:animewitcher/features/manga/reader/widgets/manga_page_image.dart';
+import 'package:animewitcher/features/manga/reader/widgets/manga_continuous_reader.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:crypto/crypto.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as pixel;
+import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 const _capture = ValueKey<String>('tile-reuse-capture');
 const _red = [212, 40, 56, 255];
@@ -29,6 +33,237 @@ void main() {
     tearDown(() async {
       await ffiImageDecoder.stop();
       temp.deleteSync(recursive: true);
+    });
+
+    testWidgets('C36 native continuous sparse splits keep crop, seams and progress', (tester) async {
+      final visibility = VisibilityDetectorController.instance;
+      final previousInterval = visibility.updateInterval;
+      visibility.updateInterval = Duration.zero;
+      tester.view.physicalSize = const Size(320, 240);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      final wide = _source(temp, 200, 100);
+      final portraitPixels = pixel.Image(width: 100, height: 160);
+      pixel.fill(portraitPixels, color: pixel.ColorRgb8(36, 88, 216));
+      final portrait = File('${temp.path}/portrait.png')
+        ..writeAsBytesSync(pixel.encodePng(portraitPixels, level: 1));
+      const portraitRgba = [36, 88, 216, 255];
+      List<MangaPage> pages(int count) => [
+        for (var i = 0; i < count; i++)
+          MangaPage(
+            index: i,
+            imageUrl: i == 144
+                ? wide.uri.toString()
+                : i == 145
+                ? portrait.uri.toString()
+                : File('${temp.path}/missing-$i.png').uri.toString(),
+          ),
+      ];
+      final initial = pages(1800);
+      final dividers = <int, Widget>{
+        0: const SizedBox(width: 48, child: Text('opening')),
+        143: const SizedBox(width: 48, child: Text('seam-143')),
+        144: const SizedBox(width: 48, child: Text('seam-144')),
+      };
+      final reports = <int>[];
+      Widget reader(List<MangaPage> content) => _scene(
+        const Size(320, 240),
+        MangaContinuousReader(
+          pages: content,
+          initialPage: 143,
+          scrollDirection: Axis.horizontal,
+          reverse: false,
+          controller: scroll,
+          settings: const MangaReaderSettings(
+            splitWidePages: true,
+            showPageGaps: false,
+            pagePreloadAmount: 4,
+          ),
+          sectionDividers: dividers,
+          trailingPage: const SizedBox(width: 80, child: Text('tail')),
+          onPageChanged: reports.add,
+        ),
+      );
+      final listFinder = find.byType(SuperListView);
+      SuperListView list() => tester.widget<SuperListView>(listFinder);
+      int rows() => list().childrenDelegate.estimatedChildCount!;
+      Finder row(int page, [String slice = 'full']) => find.byKey(
+        ValueKey<String>('manga-continuous-$page-$page:$slice'),
+      );
+      Future<void> frames() async {
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          visibility.notifyNow();
+        }
+        await tester.pump();
+      }
+      Future<void> waitFor(bool Function() ready, String phase) async {
+        for (var i = 0; i < 240; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 16));
+          visibility.notifyNow();
+          await tester.pump();
+          if (ready()) return;
+        }
+        fail('C36 reader did not settle: $phase');
+      }
+      Future<void> jump(int index) async {
+        list().listController!.jumpToItem(
+          index: index,
+          scrollController: scroll,
+          alignment: 0,
+        );
+        await frames();
+      }
+      Future<String> half(
+        int index,
+        String slice,
+        Rect crop,
+        List<int> expected,
+      ) async {
+        await jump(index);
+        final art = find.descendant(
+          of: row(144, slice),
+          matching: find.byType(MangaPageImage),
+        );
+        final paint = find.descendant(
+          of: row(144, slice),
+          matching: find.byType(SubsamplingImageRenderWidget),
+        );
+        await waitFor(() {
+          if (art.evaluate().length != 1 ||
+              paint.evaluate().length != 1) return false;
+          if (tester.widget<MangaPageImage>(art).sourceRect != crop) {
+            return false;
+          }
+          final renderer = tester.renderObject<RenderSubsamplingImage>(paint);
+          return renderer.tilingEngine.tileMap.values
+              .expand((grid) => grid)
+              .any((tile) =>
+                  tile.image?.width == 100 && tile.image?.height == 100);
+        }, slice);
+        await frames();
+        expect(tester.getRect(art).overlaps(tester.getRect(listFinder)), isTrue);
+        expect(tester.widget<MangaPageImage>(art).sourceRect, crop);
+        final shot = await _shot(tester);
+        _expectPixel(shot, 160, 120, expected);
+        final bytes = shot.$2;
+        return sha256.convert(bytes.buffer.asUint8List(
+          bytes.offsetInBytes,
+          bytes.lengthInBytes,
+        )).toString();
+      }
+      Future<String> dragOntoPortrait({required bool checkProgress}) async {
+        final viewport = tester.getRect(listFinder);
+        final art = find.descendant(of: row(145), matching: find.byType(MangaPageImage));
+        final paint = find.descendant(of: row(145), matching: find.byType(SubsamplingImageRenderWidget));
+        bool ready() {
+          if (art.evaluate().length != 1 || paint.evaluate().length != 1) return false;
+          final box = tester.getRect(art);
+          if (!box.contains(viewport.center) || box.intersect(viewport).width <= viewport.width * .6) return false;
+          if (tester.widget<MangaPageImage>(art).sourceRect != null) return false;
+          final renderer = tester.renderObject<RenderSubsamplingImage>(paint);
+          final native = renderer.tilingEngine.tileMap.values.expand((grid) => grid).any((tile) => tile.image?.width == 100 && tile.image?.height == 160);
+          return native && (!checkProgress || (reports.isNotEmpty && reports.last == 145));
+        }
+        final before = scroll.offset;
+        final gesture = await tester.startGesture(Offset(viewport.right - 24, viewport.center.dy));
+        try {
+          for (var i = 0; i < 5; i++) {
+            await gesture.moveBy(const Offset(-52, 0), timeStamp: Duration(milliseconds: 80 * (i + 1)));
+            await tester.pump(const Duration(milliseconds: 80));
+            visibility.notifyNow();
+            await tester.pump();
+          }
+          expect(scroll.offset, greaterThan(before));
+          // Hold through pending native decode and actual visibility reports.
+          await waitFor(ready, 'physical portrait${checkProgress ? " progress" : " warm-up"}');
+        } finally {
+          // Send a late stationary sample before release so the drag does
+          // not accidentally turn into a fling beyond the target row.
+          await gesture.moveBy(Offset.zero, timeStamp: const Duration(milliseconds: 700));
+          await tester.pump(const Duration(milliseconds: 300));
+          await gesture.up(timeStamp: const Duration(milliseconds: 1000));
+        }
+        await frames();
+        await waitFor(ready, 'released portrait');
+        final shot = await _shot(tester);
+        _expectPixel(shot, 160, 120, portraitRgba);
+        final bytes = shot.$2;
+        return sha256.convert(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes)).toString();
+      }
+      try {
+        await tester.pumpWidget(reader(initial));
+        await waitFor(
+          () => row(143).evaluate().length == 1 &&
+              tester.getRect(row(143)).overlaps(tester.getRect(listFinder)),
+          'physical resume',
+        );
+        if (rows() == 1804) {
+          // If the native neighbour wasn't decoded in the preload region,
+          // physically move onto its original, unsplit page.
+          await jump(147);
+        }
+        await waitFor(() => rows() == 1805, 'native wide projection');
+        await jump(145);
+        expect(row(143), findsOneWidget);
+        final warmLeft = await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        );
+        final warmRight = await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        );
+        expect(warmLeft, isNot(warmRight));
+        await dragOntoPortrait(checkProgress: false);
+        // Both decoder views are now warm. Compare actual progress without
+        // depending on the asynchronous ordering of cold tile completion.
+        await jump(145);
+        reports.clear();
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        expect(await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        ), warmRight);
+        final portraitHash = await dragOntoPortrait(checkProgress: true);
+        expect(reports.last, 145);
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        final warmProgress = List<int>.of(reports);
+        expect(warmProgress, contains(144));
+        expect(warmProgress, contains(145));
+
+        dividers[144] = const SizedBox(width: 48, child: Text('updated-144'));
+        dividers[1800] = const SizedBox(width: 48, child: Text('appended-1800'));
+        await tester.pumpWidget(reader([...initial, ...pages(1840).skip(1800)]));
+        await frames();
+        expect(rows(), 1846);
+        await jump(146);
+        expect(find.text('updated-144'), findsOneWidget);
+        expect(await half(
+          147, 'left', const Rect.fromLTWH(0, 0, 100, 100), _red,
+        ), warmLeft);
+        expect(await half(
+          148, 'right', const Rect.fromLTWH(100, 0, 100, 100), _green,
+        ), warmRight);
+        // ignore: avoid_print
+        print('C36_NATIVE_FRAME left=$warmLeft right=$warmRight portrait=$portraitHash progress=$warmProgress');
+        expect(tester.takeException(), isNull);
+      } finally {
+        try {
+          await tester.pumpWidget(const SizedBox.shrink());
+          visibility.notifyNow();
+          await tester.pump();
+        } finally {
+          visibility.updateInterval = previousInterval;
+        }
+      }
     });
 
     testWidgets('paged image keeps its decoded tile across resize and fit', (
@@ -194,6 +429,134 @@ void main() {
       _expectPixel(shot, 180, 90, _green);
     });
 
+    testWidgets('cold split views share only their pending cache lookup', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final cache = _LookupGateCache();
+      final url = 'https://fixture.invalid/${temp.path.split('/').last}-split.png';
+      final key = '$url:variant';
+      CachedNetworkImageProvider provider() => CachedNetworkImageProvider(
+        url, cacheKey: key, cacheManager: cache,
+        headers: const {'Referer': 'https://fixture.invalid'},
+      );
+      await tester.pumpWidget(_croppedViews([provider(), provider()], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(cache.keys, List.filled(stock ? 2 : 1, key));
+      // ignore: avoid_print
+      print('split_lookup pending=${cache.keys.length}');
+      cache.finishLookups(_cachedInfo(file, url));
+      await _settleViews(tester, 2);
+      expect(cache.streams, isEmpty);
+      final shot = await _shot(tester);
+      _expectPixel(shot, 60, 80, _red);
+      _expectPixel(shot, 180, 80, _green);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('shared lookup retirement and misses keep per-view source ownership', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final replacement = _source(temp, 110, 80, horizontal: true, name: 'retired-replacement.png');
+      final cache = _LookupGateCache();
+      final base = 'https://fixture.invalid/${temp.path.split('/').last}';
+      const headers = {'Referer': 'https://fixture.invalid'};
+      CachedNetworkImageProvider provider(String url) => CachedNetworkImageProvider(
+        url, cacheKey: '$url:variant', cacheManager: cache, headers: headers,
+      );
+      final first = '$base-retire.png';
+      await tester.pumpWidget(_croppedViews([provider(first), provider(first)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(cache.keys, hasLength(stock ? 2 : 1));
+      // Retire one view to a different local source while its lookup is pending.
+      await tester.pumpWidget(_croppedViews([FileImage(replacement), provider(first)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      expect(find.descendant(of:find.byKey(const ValueKey('lookup-view-1')), matching:find.byType(SubsamplingImageRenderWidget)), findsNothing);
+      cache.streamResult = _cachedInfo(file, first);
+      cache.finishLookups(null);
+      await _settleViews(tester, 2);
+      expect(cache.streams.map((s) => (s.$1, s.$2, s.$4)), [(first, '$first:variant', true)]);
+      expect(cache.streams.single.$3, headers);
+      final retired = await _shot(tester);
+      _expectPixel(retired, 60, 40, _red);
+      _expectPixel(retired, 60, 120, _green);
+      _expectPixel(retired, 180, 40, _green);
+      _expectPixel(retired, 180, 120, _green);
+
+      // With two current consumers, a cache miss still runs two independent
+      // file-stream subscriptions carrying their original request details.
+      final oldTiles = tester.renderObjectList<RenderSubsamplingImage>(find.byType(SubsamplingImageRenderWidget)).map((r)=>r.tilingEngine.baseTiles.single.image).toList();
+      final next = '$base-both-miss.png';
+      await tester.pumpWidget(_croppedViews([provider(next), provider(next)], [_rightHalf, _leftHalf]));
+      await tester.pump();
+      expect(find.byType(SubsamplingImageRenderWidget), findsNothing);
+      expect(cache.keys, hasLength(stock ? 4 : 2));
+      cache.streamResult = _cachedInfo(file, next);
+      cache.finishLookups(null);
+      await _settleViews(tester, 2);
+      final nextTiles = tester.renderObjectList<RenderSubsamplingImage>(find.byType(SubsamplingImageRenderWidget)).map((r)=>r.tilingEngine.baseTiles.single.image).toList();
+      for (var i = 0; i < nextTiles.length; i++) {
+        expect(nextTiles[i], isNot(same(oldTiles[i])));
+      }
+      expect(cache.streams.map((s) => (s.$1, s.$2, s.$4)), [
+        (first, '$first:variant', true),
+        (next, '$next:variant', true),
+        (next, '$next:variant', true),
+      ]);
+      for (final stream in cache.streams) {
+        expect(stream.$3, headers);
+      }
+      final missed = await _shot(tester);
+      _expectPixel(missed, 60, 40, _green);
+      _expectPixel(missed, 60, 120, _green);
+      _expectPixel(missed, 180, 40, _red);
+      _expectPixel(missed, 180, 120, _red);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('failed lookup retires and exact manager and key keep separate results', (tester) async {
+      const stock = bool.fromEnvironment('CYCLE22_READER_LOOKUP_BASELINE');
+      final file = _source(temp, 110, 80);
+      final otherFile = _source(temp, 110, 80, horizontal: true, name: 'other-manager.png');
+      final a = _LookupGateCache();
+      final b = _LookupGateCache();
+      final url = 'https://fixture.invalid/${temp.path.split('/').last}-separate.png';
+      final key = '$url:one';
+      final otherKey = '$url:two';
+      CachedNetworkImageProvider provider(_LookupGateCache manager, String cacheKey) =>
+          CachedNetworkImageProvider(url, cacheKey: cacheKey, cacheManager: manager);
+      await tester.pumpWidget(_croppedViews([provider(a, key), provider(a, key)], [_leftHalf, _rightHalf]));
+      await tester.pump();
+      final before = stock ? 2 : 1;
+      expect(a.keys, List.filled(before, key));
+      // Error from a retired pair cannot become a negative cache or affect
+      // later source owners. Each actual waiter handles its own failure.
+      await tester.pumpWidget(const SizedBox.shrink());
+      a.failLookups();
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(_croppedViews([
+        provider(a, key), provider(a, otherKey), provider(b, key),
+      ], [_leftHalf, _leftHalf, _leftHalf]));
+      await tester.pump();
+      expect(a.keys.skip(before), unorderedEquals([key, otherKey]));
+      expect(b.keys, [key]);
+      a.finishLookups(_cachedInfo(file, url));
+      b.finishLookups(_cachedInfo(otherFile, url));
+      await _settleViews(tester, 3);
+      expect(a.streams, isEmpty);
+      expect(b.streams, isEmpty);
+      final separate = await _shot(tester);
+      _expectPixel(separate, 40, 120, _red);
+      _expectPixel(separate, 120, 120, _red);
+      _expectPixel(separate, 200, 120, _green);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('continuous tall page still paints the later tile', (
       tester,
     ) async {
@@ -329,5 +692,70 @@ class _BlockedFileCache extends Fake implements BaseCacheManager {
   }) {
     lookups++;
     return response.future;
+  }
+}
+
+const _leftHalf = Rect.fromLTWH(0, 0, 55, 80);
+const _rightHalf = Rect.fromLTWH(55, 0, 55, 80);
+
+Widget _croppedViews(List<ImageProvider<Object>> providers, List<Rect> regions) =>
+    _scene(const Size(240, 160), Row(children: [
+      for (var i = 0; i < providers.length; i++)
+        Expanded(child: SubsamplingScaleImageView(
+          key: ValueKey('lookup-view-$i'), image: providers[i], srcRect: regions[i],
+        )),
+    ]));
+
+FileInfo _cachedInfo(File file, String url) => FileInfo(
+  const LocalFileSystem().file(file.path), FileSource.Cache, DateTime(2030), url,
+);
+
+Future<void> _settleViews(WidgetTester tester, int count) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+    await tester.pump(const Duration(milliseconds: 16));
+    final views = tester.renderObjectList<RenderSubsamplingImage>(
+      find.byType(SubsamplingImageRenderWidget),
+    ).toList();
+    if (views.length == count &&
+        views.every((view) => view.tilingEngine.isBaseLayerReady())) {
+      await tester.pump();
+      return;
+    }
+  }
+  fail('Reader did not finish loading split views');
+}
+
+class _LookupGateCache extends Fake implements BaseCacheManager {
+  final keys = <String>[];
+  final pending = <Completer<FileInfo?>>[];
+  final streams = <(String, String?, Map<String, String>?, bool)>[];
+  FileInfo? streamResult;
+
+  @override
+  Future<FileInfo?> getFileFromCache(String key, {bool ignoreMemCache = false}) {
+    keys.add(key);
+    final response = Completer<FileInfo?>();
+    pending.add(response);
+    return response.future;
+  }
+
+  void finishLookups(FileInfo? value) {
+    for (final response in pending) {
+      if (!response.isCompleted) response.complete(value);
+    }
+  }
+
+  void failLookups() {
+    for (final response in pending) {
+      if (!response.isCompleted) response.completeError(StateError('retired lookup'));
+    }
+  }
+
+  @override
+  Stream<FileResponse> getFileStream(String url, {String? key,
+      Map<String, String>? headers, bool withProgress = false}) {
+    streams.add((url, key, headers, withProgress));
+    return Stream<FileResponse>.value(streamResult!);
   }
 }

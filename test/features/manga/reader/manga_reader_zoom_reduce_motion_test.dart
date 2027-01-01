@@ -67,6 +67,110 @@ Future<void> _doubleTap(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('continuous zoom allocates a ticker only for timed motion', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final platform = tester.view.platformDispatcher;
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      reduceMotion: true,
+    );
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    final showReader = ValueNotifier(false);
+    final tickerEnabled = ValueNotifier(false);
+    final scroll = ScrollController();
+    addTearDown(showReader.dispose);
+    addTearDown(tickerEnabled.dispose);
+    addTearDown(scroll.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<bool>(
+            valueListenable: tickerEnabled,
+            builder: (_, enabled, child) =>
+                TickerMode(enabled: enabled, child: child!),
+            child: ValueListenableBuilder<bool>(
+              valueListenable: showReader,
+              child: const SizedBox.expand(
+                key: _artwork,
+                child: ColoredBox(color: Color(0xff496a83)),
+              ),
+              builder: (_, show, child) => show
+                  ? MangaContinuousZoomSurface(
+                      scrollController: scroll,
+                      scrollDirection: Axis.vertical,
+                      settings: const MangaReaderSettings(),
+                      child: child!,
+                    )
+                  : child!,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final made = <AnimationController>[];
+    final released = <AnimationController>[];
+    void meter(ObjectEvent event) {
+      final object = event.object;
+      if (object is! AnimationController) return;
+      if (event is ObjectCreated) made.add(object);
+      if (event is ObjectDisposed && made.contains(object)) {
+        released.add(object);
+      }
+    }
+
+    final allocations = FlutterMemoryAllocations.instance;
+    allocations.addListener(meter);
+    try {
+      // Mount only the real zoom surface, after the surrounding route has
+      // settled. Merely entering the reader should not register a ticker.
+      showReader.value = true;
+      await tester.pump();
+      final surface = tester.state(find.byType(MangaContinuousZoomSurface));
+      expect(made, isEmpty);
+      await _doubleTap(tester);
+      expect(_paintedScale(tester), closeTo(2.5, .001));
+      expect(made, isEmpty);
+
+      // A later timed zoom creates one reusable controller and follows the
+      // actual TickerMode of the same mounted reader.
+      platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures();
+      tickerEnabled.value = true;
+      await tester.pump();
+      await _doubleTap(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(made, hasLength(1));
+      expect(made.single.isAnimating, isTrue);
+      expect(_paintedScale(tester), inExclusiveRange(1, 2.5));
+
+      tickerEnabled.value = false;
+      await tester.pump();
+      final held = _paintedScale(tester);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_paintedScale(tester), closeTo(held, .001));
+      tickerEnabled.value = true;
+      await tester.pumpAndSettle();
+      expect(_paintedScale(tester), closeTo(1, .001));
+      expect(tester.state(find.byType(MangaContinuousZoomSurface)), same(surface));
+
+      await _doubleTap(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(_paintedScale(tester), inExclusiveRange(1, 2.5));
+      expect(made, hasLength(1));
+      expect(made.single.isAnimating, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+      expect(released, [same(made.single)]);
+    } finally {
+      allocations.removeListener(meter);
+    }
+  });
+
   testWidgets(
     'only the first animated zoom needs a controller, even after Reduce Motion',
     (tester) async {

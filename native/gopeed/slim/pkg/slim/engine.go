@@ -631,9 +631,13 @@ func (e *Engine) scheduleNext() {
 	}
 	e.tasksMu.RUnlock()
 
-	sort.Slice(waiting, func(i, j int) bool {
-		return waiting[i].CreatedAt.Before(waiting[j].CreatedAt)
-	})
+	// The empty and single-waiter cases already have their final order.
+	// Only a real ordering decision needs the reflection-based sort.
+	if len(waiting) > 1 {
+		sort.Slice(waiting, func(i, j int) bool {
+			return waiting[i].CreatedAt.Before(waiting[j].CreatedAt)
+		})
+	}
 	for _, t := range waiting {
 		if !e.canStartMore() {
 			return
@@ -660,7 +664,7 @@ func (e *Engine) startTask(task *Task) {
 	tickDone := make(chan struct{})
 	task.stopTick = stopTick
 	task.tickDone = tickDone
-	task.speedSamples = nil
+	task.speedSamples = speedSampleWindow{}
 	task.lastSampleTime = time.Now()
 	task.lastSampleBytes = task.Progress.Downloaded
 	task.statusMu.Unlock()
@@ -857,13 +861,14 @@ func (e *Engine) sampleProgress(task *Task, f fetcher.Fetcher, now time.Time) {
 		task.Progress.Used += elapsed.Nanoseconds()
 	}
 	task.Progress.Downloaded = total
-	task.speedSamples = append(task.speedSamples, speedSample{at: now, bytes: total})
+	task.speedSamples.push(speedSample{at: now, bytes: total})
 	cutoff := now.Add(-speedWindow)
-	for len(task.speedSamples) > 2 && task.speedSamples[0].at.Before(cutoff) {
-		task.speedSamples = task.speedSamples[1:]
+	for task.speedSamples.len() > 2 && task.speedSamples.first().at.Before(cutoff) {
+		task.speedSamples.popFirst()
 	}
-	if len(task.speedSamples) >= 2 {
-		first := task.speedSamples[0]
+	task.speedSamples.shrinkIfSparse()
+	if task.speedSamples.len() >= 2 {
+		first := task.speedSamples.first()
 		dt := now.Sub(first.at).Seconds()
 		if dt > 0 && total >= first.bytes {
 			task.Progress.Speed = int64(float64(total-first.bytes) / dt)
@@ -931,6 +936,25 @@ func (e *Engine) GetTask(id string) *Task {
 func (e *Engine) filterTaskRefs(filter *TaskFilter) []*Task {
 	e.tasksMu.RLock()
 	defer e.tasksMu.RUnlock()
+	// Persisted and newly created tasks are indexed by their immutable ID.
+	// A point filter need not visit the archived tasks or allocate their
+	// full capacity, but must use the same live deletion/status checks.
+	if filter != nil && len(filter.IDs) == 1 {
+		t := e.tasks[filter.IDs[0]]
+		if t == nil || t.deleted.Load() || t.ID != filter.IDs[0] {
+			return []*Task{}
+		}
+		t.statusMu.Lock()
+		st := t.Status
+		t.statusMu.Unlock()
+		if len(filter.Statuses) > 0 && !slices.Contains(filter.Statuses, st) {
+			return []*Task{}
+		}
+		if len(filter.NotStatuses) > 0 && slices.Contains(filter.NotStatuses, st) {
+			return []*Task{}
+		}
+		return []*Task{t}
+	}
 	out := make([]*Task, 0, len(e.tasks))
 	for _, t := range e.tasks {
 		if t.deleted.Load() {
@@ -960,9 +984,16 @@ func (e *Engine) filterTaskRefs(filter *TaskFilter) []*Task {
 
 func (e *Engine) GetTasksByFilter(filter *TaskFilter) []*Task {
 	refs := e.filterTaskRefs(filter)
-	out := make([]*Task, 0, len(refs))
-	for _, t := range refs {
-		out = append(out, t.cloneSnapshot())
+	// The selection owns its backing slice. When already exact-sized,
+	// replace every private ref with its clone instead of allocating a
+	// second pointer array. Sparse filters still return a smaller backing
+	// array rather than retaining capacity for the whole archive.
+	out := refs
+	if cap(refs) != len(refs) {
+		out = make([]*Task, len(refs))
+	}
+	for i, t := range refs {
+		out[i] = t.cloneSnapshot()
 	}
 	return out
 }
@@ -1069,34 +1100,39 @@ func stripDownloadHashSuffix(name string) string {
 func populateEventMetadata(ev *TaskEvent, task *Task) {
 	task.statusMu.Lock()
 	rawName := task.Name()
-	var labels map[string]string
+	// Snapshot only the immutable strings consumed by the event. Keep the
+	// name and labels coherent under the same lock, without cloning the map
+	// on every progress tick. Formatting still happens after unlocking.
+	var displayName, groupID, awTaskID, groupName, groupTotal string
 	if task.Meta != nil && task.Meta.Req != nil && len(task.Meta.Req.Labels) > 0 {
-		labels = make(map[string]string, len(task.Meta.Req.Labels))
-		for k, v := range task.Meta.Req.Labels {
-			labels[k] = v
-		}
+		labels := task.Meta.Req.Labels
+		displayName = labels["aw_display_name"]
+		groupID = labels["aw_group_id"]
+		awTaskID = labels["aw_task_id"]
+		groupName = labels["aw_group_name"]
+		groupTotal = labels["aw_group_total"]
 	}
 	task.statusMu.Unlock()
 
 	ev.Name = rawName
-	if dn := strings.TrimSpace(labels["aw_display_name"]); dn != "" {
+	if dn := strings.TrimSpace(displayName); dn != "" {
 		ev.DisplayName = dn
 	} else if cleaned := stripDownloadHashSuffix(rawName); cleaned != "" {
 		ev.DisplayName = cleaned
 	}
 
-	if gid := strings.TrimSpace(labels["aw_group_id"]); gid != "" {
+	if gid := strings.TrimSpace(groupID); gid != "" {
 		ev.GroupID = gid
-	} else if awID := strings.TrimSpace(labels["aw_task_id"]); awID != "" {
+	} else if awID := strings.TrimSpace(awTaskID); awID != "" {
 		if m := mangaPageTaskIDPattern.FindStringSubmatch(awID); len(m) == 2 {
 			ev.GroupID = m[1]
 		}
 	}
 
-	if gname := strings.TrimSpace(labels["aw_group_name"]); gname != "" {
+	if gname := strings.TrimSpace(groupName); gname != "" {
 		ev.GroupName = gname
 	}
-	if rawTotal := strings.TrimSpace(labels["aw_group_total"]); rawTotal != "" {
+	if rawTotal := strings.TrimSpace(groupTotal); rawTotal != "" {
 		if total, convErr := strconv.Atoi(rawTotal); convErr == nil && total > 0 {
 			ev.GroupTotal = total
 		}
@@ -1115,39 +1151,44 @@ func (e *Engine) emitEvent(mask TaskEventMask, task *Task, err error) {
 	listener := e.eventListener
 	e.eventMu.RUnlock()
 
-	var key string
+	// Select the complete wire literal; every progress event uses the same
+	// static type, so no new concatenated string is necessary.
+	var eventType string
 	switch mask {
 	case TaskEventDone:
-		key = "done"
+		eventType = "task.done"
 	case TaskEventError:
-		key = "error"
+		eventType = "task.error"
 	case TaskEventStart:
-		key = "start"
+		eventType = "task.start"
 	case TaskEventProgress:
-		key = "progress"
+		eventType = "task.progress"
 	case TaskEventPause:
-		key = "pause"
+		eventType = "task.pause"
 	case TaskEventDelete:
-		key = "delete"
+		eventType = "task.delete"
 	default:
 		return
 	}
 
 	ev := TaskEvent{
-		Type:   "task." + key,
+		Type:   eventType,
 		TaskID: task.ID,
 	}
 	populateEventMetadata(&ev, task)
 	if err != nil {
 		ev.Error = err.Error()
 	}
-	data, marshalErr := json.Marshal(ev)
-	if marshalErr != nil {
+	// Encode into a fresh string builder rather than copying a marshaled
+	// byte slice into a second payload. Encode appends one LF; keep the
+	// exact Marshal wire by removing that suffix. Never reuse the builder.
+	var payload strings.Builder
+	if marshalErr := json.NewEncoder(&payload).Encode(ev); marshalErr != nil {
 		return
 	}
 	func() {
 		defer func() { _ = recover() }()
-		listener(string(data))
+		listener(strings.TrimSuffix(payload.String(), "\n"))
 	}()
 }
 

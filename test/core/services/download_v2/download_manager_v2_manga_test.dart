@@ -248,7 +248,7 @@ void main() {
     },
   );
 
-  test('large chapters retain width 16 while global 32 cap queues FIFO', () async {
+  test('large chapters retain width 16 while logical task cap queues FIFO', () async {
     final temp = await Directory.systemTemp.createTemp('aw-manga-weighted-large-');
     addTearDown(() => temp.delete(recursive: true));
     final store = InMemoryLogicalDownloadStoreV2();
@@ -258,23 +258,26 @@ void main() {
       gateway: gateway,
       sourceResolver: _VideoResolver(),
       mangaChapterPageResolver: _MangaResolver(pageCount: 20),
-      maxConcurrentDownloads: () => 5,
+      maxConcurrentDownloads: () => 3,
     );
     addTearDown(manager.dispose);
     final requests = [
-      for (var index = 1; index <= 5; index++) _capacityRequest(temp, index),
+      for (var index = 1; index <= 6; index++) _capacityRequest(temp, index),
     ];
     for (var index = 0; index < requests.length; index++) {
       final snapshot = await manager.start(requests[index]);
-      expect(snapshot.status, index < 2
+      expect(snapshot.status, index < 3
           ? DownloadTransportStatus.running
           : DownloadTransportStatus.queued);
       final record = (await store.get(requests[index].logicalId))!;
       expect(record.parallelChunks, 16);
-      expect(record.awaitingAdmission, index >= 2);
+      expect(record.awaitingAdmission, index >= 3);
       expect(record.generation, 1);
+      expect(record.taskId, snapshot.taskId);
     }
-    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2']);
+    // Three real page lists can each use width 16. Gopeed admission is
+    // bounded by the configured logical task count, not a 32-body total.
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2', '3']);
     expect(gateway.mangaSpecs.every((spec) => spec.maxConcurrentPages == 16 &&
         spec.pages.length == 20), isTrue);
     expect(gateway.videoSpecs, isEmpty);
@@ -282,10 +285,11 @@ void main() {
     for (var index = 0; index < 3; index++) {
       await manager.pause(requests[index].logicalId);
       await manager.reconcileAdmission();
-      final admittedIndex = index + 2;
+      final admittedIndex = index + 3;
       expect(gateway.mangaSpecs.last.chapterId, '${admittedIndex + 1}');
       expect(gateway.mangaSpecs.length, admittedIndex + 1);
       expect(gateway.mangaSpecs.last.maxConcurrentPages, 16);
+      expect(gateway.mangaSpecs.last.pages, hasLength(20));
       final admitted = (await store.get(requests[admittedIndex].logicalId))!;
       expect(admitted.generation, 1);
       expect(admitted.parallelChunks, 16);
@@ -296,11 +300,13 @@ void main() {
             isTrue);
       }
       expect(gateway.handles.values.where((handle) =>
-          handle.current.status == DownloadTransportStatus.running), hasLength(2));
+          handle.current.status == DownloadTransportStatus.running), hasLength(3));
     }
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId),
+        ['1', '2', '3', '4', '5', '6']);
   });
 
-  test('a fresh unresolved width 32 is conservatively queued behind a short chapter', () async {
+  test('two fresh width 32 short chapters can occupy two logical slots', () async {
     final temp = await Directory.systemTemp.createTemp('aw-manga-weighted-unknown-');
     addTearDown(() => temp.delete(recursive: true));
     final store = InMemoryLogicalDownloadStoreV2();
@@ -310,61 +316,97 @@ void main() {
       gateway: gateway,
       sourceResolver: _VideoResolver(),
       mangaChapterPageResolver: _MangaResolver(),
-      maxConcurrentDownloads: () => 5,
+      maxConcurrentDownloads: () => 2,
     );
     addTearDown(manager.dispose);
     final first = _capacityRequest(temp, 1, width: 32);
     final second = _capacityRequest(temp, 2, width: 32);
+    final third = _capacityRequest(temp, 3, width: 32);
     expect((await manager.start(first)).status, DownloadTransportStatus.running);
-    expect((await manager.start(second)).status, DownloadTransportStatus.queued);
-    expect(gateway.mangaSpecs, hasLength(1));
-    expect(gateway.mangaSpecs.single.maxConcurrentPages, 32);
+    expect((await manager.start(second)).status, DownloadTransportStatus.running);
+    final waiting = await manager.start(third);
+    expect(waiting.status, DownloadTransportStatus.queued);
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2']);
+    expect(gateway.mangaSpecs.every((spec) => spec.maxConcurrentPages == 32 &&
+        spec.pages.length == 2), isTrue);
+    for (final request in [first, second, third]) {
+      final record = (await store.get(request.logicalId))!;
+      expect(record.parallelChunks, 32);
+      expect(record.generation, 1);
+      expect(record.awaitingAdmission, request == third);
+    }
     await manager.pause(first.logicalId);
     await manager.reconcileAdmission();
-    expect(gateway.mangaSpecs.last.chapterId, '2');
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2', '3']);
     expect(gateway.mangaSpecs.last.maxConcurrentPages, 32);
-    expect((await store.get(second.logicalId))!.generation, 1);
+    expect(gateway.mangaSpecs.last.pages, hasLength(2));
+    final admitted = (await store.get(third.logicalId))!;
+    expect(admitted.generation, 1);
+    expect(admitted.awaitingAdmission, isFalse);
+    expect(admitted.taskId, waiting.taskId);
+    expect(gateway.mangaSpecs.last.taskId, waiting.taskId);
+    expect(gateway.handles.values.where((handle) =>
+        handle.current.status == DownloadTransportStatus.running), hasLength(2));
   });
 
-  test('replacement cannot reuse a smaller bound and resolved page list is frozen', () async {
+  test('replacement respects reduced logical limit and resolved page list is frozen', () async {
     final temp = await Directory.systemTemp.createTemp('aw-manga-weighted-replace-');
     addTearDown(() => temp.delete(recursive: true));
     final store = InMemoryLogicalDownloadStoreV2();
     final gateway = _Gateway();
     final resolver = _MangaResolver();
+    var limit = 2;
     final manager = DownloadManagerV2(
       store: store,
       gateway: gateway,
       sourceResolver: _VideoResolver(),
       mangaChapterPageResolver: resolver,
-      maxConcurrentDownloads: () => 5,
+      maxConcurrentDownloads: () => limit,
     );
     addTearDown(manager.dispose);
     final first = _capacityRequest(temp, 1, width: 32);
     final second = _capacityRequest(temp, 2);
     expect((await manager.start(first)).status, DownloadTransportStatus.running);
     final firstId = (await store.get(first.logicalId))!.taskId;
+    final firstHandle = gateway.handles[firstId]!;
     resolver.lastResolved!.add(const MangaPage(index: 2, imageUrl: 'https://cdn.test/2.webp'));
     expect(gateway.mangaSpecs.single.pages, hasLength(2));
+    expect(gateway.mangaSpecs.single.maxConcurrentPages, 32);
     expect(() => gateway.mangaSpecs.single.pages.clear(), throwsUnsupportedError);
     expect((await manager.start(second)).status, DownloadTransportStatus.running);
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2']);
+    // The second owner now fills the only logical slot, even while the
+    // previous generation of the first chapter is being retired.
+    limit = 1;
     resolver.pageCount = 32;
     expect((await manager.restart(first.logicalId)).status, DownloadTransportStatus.queued);
     final queued = (await store.get(first.logicalId))!;
     expect(queued.generation, 2);
     expect(queued.parallelChunks, 32);
+    expect(queued.awaitingAdmission, isTrue);
     expect(queued.taskId, isNot(firstId));
+    expect(queued.taskId, taskIdForGeneration(first.logicalId, 2));
+    expect(firstHandle.current.status, DownloadTransportStatus.canceled);
+    expect(gateway.handles.containsKey(firstId), isFalse);
     expect(gateway.mangaSpecs, hasLength(2));
     await manager.pause(second.logicalId);
     await manager.reconcileAdmission();
     expect(gateway.mangaSpecs.last.taskId, queued.taskId);
     expect(gateway.mangaSpecs.last.pages, hasLength(32));
+    expect(gateway.mangaSpecs.last.maxConcurrentPages, 32);
+    final replacement = (await store.get(first.logicalId))!;
+    expect(replacement.generation, 2);
+    expect(replacement.taskId, queued.taskId);
+    expect(replacement.awaitingAdmission, isFalse);
     final third = _capacityRequest(temp, 3, width: 1);
     expect((await manager.start(third)).status, DownloadTransportStatus.queued);
+    expect((await store.get(third.logicalId))!.awaitingAdmission, isTrue);
     expect(gateway.mangaSpecs, hasLength(3));
+    expect(gateway.handles.values.where((handle) =>
+        handle.current.status == DownloadTransportStatus.running), hasLength(1));
   });
 
-  test('cold recovered owner without local immutable-list proof reserves full width', () async {
+  test('cold recovered owner occupies its logical slot and retains width', () async {
     final temp = await Directory.systemTemp.createTemp('aw-manga-weighted-recover-');
     addTearDown(() => temp.delete(recursive: true));
     final store = InMemoryLogicalDownloadStoreV2();
@@ -374,25 +416,53 @@ void main() {
       gateway: gateway,
       sourceResolver: _VideoResolver(),
       mangaChapterPageResolver: _MangaResolver(),
-      maxConcurrentDownloads: () => 5,
+      maxConcurrentDownloads: () => 2,
     );
     final firstManager = create();
     final first = _capacityRequest(temp, 1, width: 32);
     expect((await firstManager.start(first)).status, DownloadTransportStatus.running);
     final owner = (await store.get(first.logicalId))!.taskId;
+    final ownerHandle = gateway.handles[owner]!;
+    expect(gateway.mangaSpecs.single.maxConcurrentPages, 32);
     await firstManager.dispose();
 
     final restored = create();
     addTearDown(restored.dispose);
     await restored.initialize();
+    final retained = (await store.get(first.logicalId))!;
+    expect(retained.taskId, owner);
+    expect(retained.generation, 1);
+    expect(retained.parallelChunks, 32);
+    expect(retained.awaitingAdmission, isFalse);
+    expect(gateway.handles[owner], same(ownerHandle));
+    expect(ownerHandle.current.status, DownloadTransportStatus.running);
     final second = _capacityRequest(temp, 2, width: 1);
-    expect((await restored.start(second)).status, DownloadTransportStatus.queued);
-    expect(gateway.mangaSpecs, hasLength(1));
+    final third = _capacityRequest(temp, 3, width: 1);
+    expect((await restored.start(second)).status, DownloadTransportStatus.running);
+    final secondRecord = (await store.get(second.logicalId))!;
+    expect(secondRecord.generation, 1);
+    expect(secondRecord.parallelChunks, 1);
+    expect(secondRecord.awaitingAdmission, isFalse);
+    final waiting = await restored.start(third);
+    expect(waiting.status, DownloadTransportStatus.queued);
+    expect((await store.get(third.logicalId))!.awaitingAdmission, isTrue);
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2']);
+    expect(gateway.mangaSpecs.last.maxConcurrentPages, 1);
+    expect(gateway.mangaSpecs.last.taskId, secondRecord.taskId);
     expect((await store.get(first.logicalId))!.taskId, owner);
     await restored.pause(first.logicalId);
     await restored.reconcileAdmission();
-    expect(gateway.mangaSpecs.last.chapterId, '2');
+    expect(gateway.mangaSpecs.map((spec) => spec.chapterId), ['1', '2', '3']);
     expect(gateway.mangaSpecs.last.maxConcurrentPages, 1);
+    expect(gateway.mangaSpecs.last.taskId, waiting.taskId);
+    final admitted = (await store.get(third.logicalId))!;
+    expect(admitted.generation, 1);
+    expect(admitted.awaitingAdmission, isFalse);
+    expect(admitted.taskId, waiting.taskId);
+    expect((await store.get(first.logicalId))!.taskId, owner);
+    expect(ownerHandle.current.status, DownloadTransportStatus.paused);
+    expect(gateway.handles.values.where((handle) =>
+        handle.current.status == DownloadTransportStatus.running), hasLength(2));
   });
 
   test(

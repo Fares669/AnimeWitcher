@@ -94,7 +94,10 @@ class _Files extends BaseCacheManager {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-Future<Uint8List> _png(int index) async {
+const _aspectCharacters = [('tall', 340, 1020), ('wide', 510, 340), ('ultrawide', 510, 120)];
+String _aspectUrl(String name) => 'https://artwork.fixture.invalid/character-aspect-$name.png';
+
+Future<Uint8List> _png(int index, {int width = 340, int height = 510}) async {
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder)
     ..drawColor(
@@ -114,7 +117,7 @@ Future<Uint8List> _png(int index) async {
     );
   }
   final picture = recorder.endRecording();
-  final image = await picture.toImage(340, 510);
+  final image = await picture.toImage(width, height);
   picture.dispose();
   try {
     final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
@@ -150,6 +153,13 @@ void main() {
       await posterCacheManager.putFile(
         entry.key,
         entry.value,
+        fileExtension: 'png',
+      );
+    }
+    for (final (index, (name, width, height)) in _aspectCharacters.indexed) {
+      await posterCacheManager.putFile(
+        _aspectUrl(name),
+        await _png(index + 4, width: width, height: height),
         fileExtension: 'png',
       );
     }
@@ -279,6 +289,12 @@ void main() {
               )
               .image!;
           expect(raw.width, lessThanOrEqualTo(widget.memCacheWidth!));
+          if (widget.imageUrl == urls[3]) {
+            final expected = !_baseline && dpr < 2 ? 85 : 170;
+            expect(raw.width, expected);
+            expect(raw.height, closeTo(expected * 1.5, 1));
+            expect(widget.coverDecodeSize, !_baseline && dpr < 2 ? const Size.square(85) : null);
+          }
           entrySet.add((
             widget.imageUrl.split('/').last,
             raw.width,
@@ -317,6 +333,102 @@ void main() {
       variant: TargetPlatformVariant.only(platform),
     );
   }
+
+  testWidgets('character bubbles size actual disk covers for DPR and aspect without worsening legacy cap', (tester) async {
+    final oldFallback = artworkFallbackEnabled.value;
+    final oldReachability = malArtworkUnreachable.value;
+    artworkFallbackEnabled.value = false;
+    malArtworkUnreachable.value = false;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 980);
+    final cache = PaintingBinding.instance.imageCache;
+    cache..clear()..clearLiveImages();
+    addTearDown(() {
+      artworkFallbackEnabled.value = oldFallback;
+      malArtworkUnreachable.value = oldReachability;
+      tester.view.reset();
+      cache..clear()..clearLiveImages();
+    });
+    final actors = [for (final (name, _, _) in _aspectCharacters)
+      Actor(id: name, name: name, image: _aspectUrl(name))];
+    Actor? opened;
+    await tester.pumpWidget(ProviderScope(child: MaterialApp(
+      locale: const Locale('ar'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: SearchInstantResults(items: const [], characters: actors,
+        loading: false, onOpen: (_) {}, onOpenCharacter: (actor) => opened = actor, onSeeAll: () {})),
+    )));
+    Finder bubble(String name) => find.byKey(ValueKey<String>('search-instant-character-$name'));
+    Finder raw(String name) => find.descendant(of: bubble(name), matching: find.byWidgetPredicate((w) => w is RawImage && w.image != null));
+    Finder octo(String name) => find.descendant(of: bubble(name), matching: find.byType(OctoImage));
+    String? unchangedWide;
+    for (final dpr in [1.0, 1.5, 2.0]) {
+      tester.view.physicalSize = const Size(1024, 980) * dpr;
+      tester.view.devicePixelRatio = dpr;
+      await tester.pump();
+      final expected = _baseline || dpr >= 2 ? [170, 170, 170] : dpr == 1 ? [85, 128, 170] : [128, 170, 170];
+      final keys = <Object>[];
+      for (final (name, _, _) in _aspectCharacters) {
+        final image = tester.widget<OctoImage>(octo(name)).image;
+        final key = await image.obtainKey(ImageConfiguration.empty);
+        keys.add(key);
+        final ordinary = CachedNetworkImageProvider(_aspectUrl(name), cacheManager: posterCacheManager);
+        final legacy = await ResizeImage.resizeIfNeeded(170, null, ordinary).obtainKey(ImageConfiguration.empty);
+        final CachedNetworkImageProvider encoded = (image is ResizeImage ? image.imageProvider : image is CachedNetworkImageProvider ? image : (image as dynamic).source) as CachedNetworkImageProvider;
+        expect(encoded, ordinary);
+        expect(encoded.cacheManager, same(posterCacheManager));
+        expect(key, _baseline || dpr >= 2 ? legacy : isNot(legacy));
+      }
+      bool ready() => _aspectCharacters.indexed.every((entry) {
+        final (index, (name, _, _)) = entry;
+        final images = tester.widgetList<RawImage>(raw(name));
+        return images.any((widget) => widget.image?.width == expected[index]) && cache.statusForKey(keys[index]).keepAlive;
+      });
+      for (var attempt = 0; attempt < 120 && !ready(); attempt++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 8)));
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await tester.pumpAndSettle();
+      expect(ready(), isTrue);
+      var decodedBytes = 0;
+      var legacyBytes = 0;
+      for (final (index, (name, width, height)) in _aspectCharacters.indexed) {
+        final rawWidget = tester.widget<RawImage>(raw(name).first);
+        final frame = rawWidget.image!;
+        expect(frame.width, expected[index]);
+        expect(frame.width, lessThanOrEqualTo(170));
+        expect(frame.height, closeTo(frame.width * height / width, 1));
+        expect(rawWidget.fit, BoxFit.cover);
+        expect(tester.getSize(raw(name).first), const Size.square(68));
+        expect(find.ancestor(of: raw(name).first, matching: find.byType(ClipOval)), findsOneWidget);
+        final oldHeight = (170 * height / width).round();
+        if (170 >= 68 * dpr && oldHeight >= 68 * dpr) {
+          expect(frame.width, greaterThanOrEqualTo(68 * dpr));
+          expect(frame.height, greaterThanOrEqualTo(68 * dpr));
+        } else {
+          expect(frame.width, 170);
+          expect(frame.height, closeTo(oldHeight, 1));
+        }
+        if (name == 'ultrawide') {
+          final digest = (await tester.runAsync(() => _digest(frame)))!;
+          if (unchangedWide == null) {
+            unchangedWide = digest;
+          } else {
+            expect(digest, unchangedWide, reason: 'equal legacy-capped decode pixels');
+          }
+        }
+        decodedBytes += frame.width * frame.height * 4;
+        legacyBytes += 170 * oldHeight * 4;
+      }
+      if (!_baseline && dpr < 2) expect(decodedBytes, lessThan(legacyBytes));
+      debugPrint('INSTANT_CHARACTER_BYTES dpr=$dpr rgba=$decodedBytes legacy=$legacyBytes');
+    }
+    await tester.tap(bubble('tall'));
+    expect(opened, same(actors.first));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   test('quiet poster native loader preserves cold and stale refresh images', () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;

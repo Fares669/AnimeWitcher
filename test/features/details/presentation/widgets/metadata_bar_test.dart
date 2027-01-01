@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/features/details/presentation/widgets/premium_details_widgets.dart';
 import 'package:animewitcher/l10n/generated/app_localizations.dart';
+import 'package:animewitcher/shared/widgets/shimmer_placeholder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,78 @@ import '../../../../support/test_fonts.dart';
 import '../../../../support/debug_shots.dart';
 
 void main() {
+  testWidgets('pending metadata shows known values without default claims', (
+    tester,
+  ) async {
+    final item = MultimediaItem(
+      title: 'Opening card',
+      url: 'https://animewitcher.com/anime/opening-card',
+      posterUrl: '',
+      year: 2026,
+      syncData: const {'awScore': '8.5'},
+      // Defaults movie/ongoing are deliberately not evidence on this card.
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: MetadataBar(item: item, isLoading: true, provisional: true),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('2026'), findsOneWidget);
+    expect(find.text('8.5'), findsOneWidget);
+    expect(find.text('Movie'), findsNothing);
+    expect(find.text('Ongoing'), findsNothing);
+    expect(find.text('Airing'), findsNothing);
+  });
+
+  testWidgets('a cold metadata row uses only an inline skeleton', (
+    tester,
+  ) async {
+    final item = MultimediaItem(
+      title: 'https://animewitcher.com/anime/cold',
+      url: 'https://animewitcher.com/anime/cold',
+      posterUrl: '',
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: MetadataBar(item: item, isLoading: true, provisional: true),
+          ),
+        ),
+      ),
+    );
+    final lines = [
+      for (final key in [
+        'details-metadata-loading',
+        'details-metadata-type-loading',
+        'details-metadata-rating-loading',
+      ])
+        find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching: find.byType(ShimmerPlaceholder),
+        ),
+    ];
+    for (final line in lines) {
+      expect(line, findsOneWidget);
+      expect(tester.getRect(line).height, lessThan(9));
+    }
+    for (var i = 1; i < lines.length; i++) {
+      final previous = tester.getRect(lines[i - 1]);
+      final next = tester.getRect(lines[i]);
+      expect(next.width, lessThan(previous.width));
+      expect(next.top, greaterThan(previous.bottom));
+    }
+    expect(find.text('فيلم'), findsNothing);
+    expect(find.text('مستمر'), findsNothing);
+  });
+
   testWidgets('header metadata shows the compact poster-side rating', (
     tester,
   ) async {

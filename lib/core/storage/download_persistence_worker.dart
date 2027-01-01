@@ -182,11 +182,10 @@ List<LogicalDownloadRecordV2> _decodeLogicalRecords(
 }) {
   final records = <LogicalDownloadRecordV2>[];
   for (final raw in box.values) {
-    final record = LogicalDownloadRecordV2.fromJson(raw);
-    if (record != null &&
-        (!capacityOnly || record.completedAtMillis == null)) {
-      records.add(record);
-    }
+    final record = capacityOnly
+        ? LogicalDownloadRecordV2.fromJsonForCapacitySnapshot(raw)
+        : LogicalDownloadRecordV2.fromJson(raw);
+    if (record != null) records.add(record);
   }
   return records;
 }
@@ -207,49 +206,62 @@ Future<dynamic> _dispatch(String operation, List<Object?> args) async {
         return null;
       case 'hive.get':
         return box.get(args[1]);
+      case 'hive.logicalRecord':
+        // Point reads use the same decoder as snapshots. Only the detached
+        // record crosses the isolate, not the raw persisted map to parse on
+        // the UI isolate. Missing rows and decode errors remain distinct.
+        return LogicalDownloadRecordV2.fromJson(box.get(args[1]));
       case 'hive.all':
         return box.toMap();
+      case 'hive.metadataRows':
+        // Keep the legacy download metadata projection on its owning isolate.
+        // Preserve the existing Hive map order and transfer only accepted
+        // typed rows, without a second conversion on the caller's isolate.
+        final projectedRows = <String, Map<String, dynamic>>{};
+        for (final entry in box.toMap().entries) {
+          final rowKey = entry.key;
+          final rawRow = entry.value;
+          if (rowKey is! String || rawRow is! Map) continue;
+          projectedRows[rowKey] = Map<String, dynamic>.from(rawRow);
+        }
+        return projectedRows;
       case 'hive.logicalRecords':
         // Decode the fresh snapshot on the isolate that owns the box. Only
         // the typed records cross the port: the box keys and raw Hive maps
         // are not needed on the caller's isolate.
         return _decodeLogicalRecords(box);
       case 'hive.capacityRecords':
-        // Still decode every entry in box order, including archived rows:
+        // Still validate every entry in box order, including archived rows:
         // absence/corruption and legacy completion rules must match all().
-        // Drop completed rows before copying the snapshot across isolates.
+        // Omit completed models before allocating or transferring them.
         return _decodeLogicalRecords(box, capacityOnly: true);
       case 'hive.batchTitleVideos':
         // Avoid allocating/copying unrelated inventory on the launcher
         // isolate. Small boxes keep the original read path. Even for a large
-        // box, decode every row in the same order so malformed unrelated
-        // metadata fails exactly like the unfiltered read.
+        // box, validate every row in the same order so malformed unrelated
+        // metadata fails exactly like the unfiltered read. Only matching
+        // video models need to be allocated after that validation.
         if (box.length < 32) {
           return (records: _decodeLogicalRecords(box), titleFiltered: false);
         }
         final title = (args[1] as String).trim();
         final records = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
-          final record = LogicalDownloadRecordV2.fromJson(raw);
-          // The decoder already trims the persisted media ID.
-          if (record != null &&
-              record.mediaKind == DownloadMediaKind.videoEpisode &&
-              record.mediaId == title) {
-            records.add(record);
-          }
+          final record = LogicalDownloadRecordV2.fromJsonForBatchTitleVideos(
+            raw,
+            title,
+          );
+          if (record != null) records.add(record);
         }
         return (records: records, titleFiltered: true);
       case 'hive.admissionRecords':
-        // Preserve the full logical decoder (including legacy fields and
-        // errors), but keep rows that cannot enter the queue on this isolate.
+        // Preserve the logical decoder's validation (including legacy fields
+        // and errors), but do not allocate models that cannot enter the queue.
         final waiting = <LogicalDownloadRecordV2>[];
         for (final raw in box.values) {
-          final record = LogicalDownloadRecordV2.fromJson(raw);
-          if (record != null &&
-              record.intent == DownloadUserIntent.active &&
-              record.awaitingAdmission) {
-            waiting.add(record);
-          }
+          final record = LogicalDownloadRecordV2
+              .fromJsonForAdmissionSnapshot(raw);
+          if (record != null) waiting.add(record);
         }
         return waiting;
       case 'hive.put':

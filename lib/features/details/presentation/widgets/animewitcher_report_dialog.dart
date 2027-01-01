@@ -8,7 +8,7 @@ import '../../../../core/account/animewitcher_title_report.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/catalog_text_direction.dart';
 import '../../../../shared/widgets/glass_dialog.dart';
-import '../../../settings/presentation/account_screen.dart';
+import '../../../../shared/widgets/account_avatar_button.dart';
 
 const animeWitcherReportLabel = 'الإبلاغ عن مشكلة';
 
@@ -29,9 +29,7 @@ Future<void> showAnimeWitcherReportDialog(
       ),
       icon: Icons.lock_outline_rounded,
     );
-    await Navigator.of(context, rootNavigator: true).push<void>(
-      MaterialPageRoute(builder: (_) => const AnimeWitcherAccountScreen()),
-    );
+    await openAccountScreen(context);
     if (!context.mounted || !service.isSignedIn) return;
   }
   final submit = service.beginTitleReport(target);

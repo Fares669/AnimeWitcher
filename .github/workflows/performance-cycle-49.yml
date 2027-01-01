@@ -1,0 +1,102 @@
+name: Cycle 49 paired performance checks
+on:
+  push:
+    branches: [feat/social-account-profiles]
+permissions:
+  contents: read
+concurrency:
+  group: cycle49-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle49-gate]')
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [candidate, stock]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.mode == 'stock' && '5c5aee20501742a183288958370289ea60cf6c7b' || github.sha }}
+          persist-credentials: false
+      - name: Copy paired Cycle 49 fixtures onto pinned stock
+        if: matrix.mode == 'stock'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for path in test/core/account/animewitcher_sync_ids_test.dart test/core/extensions/providers/animewitcher_manga_preview_readiness_test.dart test/core/extensions/providers/animewitcher_manga_card_wire_projection_test.dart test/core/extensions/providers/animewitcher_original_home_test.dart test/features/characters/presentation/characters_search_bar_test.dart test/features/characters/presentation/characters_search_bar_work_cases.dart test/features/search/presentation/search_ime_platform_dependency_work_test.dart test/tools/cycle49_search_ime_dependency_probe.py test/tools/cycle49_manga_id_probe.py; do
+            mkdir -p "$(dirname "$path")"
+            git show "$GITHUB_SHA:$path" > "$path"
+          done
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Prepare dependencies and generated sources
+        run: |
+          sudo apt-get update -o Acquire::Retries=5
+          sudo apt-get install -y --no-install-recommends clang build-essential pkg-config libgtk-3-dev libx11-dev libxi-dev fonts-noto-core
+          flutter pub get --enforce-lockfile
+          flutter gen-l10n
+          dart run build_runner build
+      - name: Measure real native manga ID validation work
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          paths=(lib/core/account/animewitcher_sync_ids.dart test/core/extensions/providers/animewitcher_manga_preview_readiness_test.dart)
+          backup="$RUNNER_TEMP/c49-probe-backup"
+          for path in "${paths[@]}"; do
+            mkdir -p "$backup/$(dirname "$path")"
+            cp "$path" "$backup/$path"
+          done
+          restore() { for path in "${paths[@]}"; do cp "$backup/$path" "$path"; done; }
+          trap restore EXIT
+          python3 test/tools/cycle49_manga_id_probe.py "$MODE"
+          flags=()
+          if [[ "$MODE" == stock ]]; then
+            flags+=(--dart-define=C49_MANGA_ID_UTF8_STOCK=true)
+          fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${flags[@]}" test/core/extensions/providers/animewitcher_manga_preview_readiness_test.dart --plain-name 'ordinary native manga preview IDs retain exact cold warm and open behavior' --reporter expanded
+      - name: Measure raw manga card projection and request parity
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          flags=()
+          if [[ "$MODE" == stock ]]; then
+            flags+=(--dart-define=AW_MANGA_CARD_MASK_STOCK=true)
+          fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${flags[@]}" test/core/extensions/providers/animewitcher_manga_card_wire_projection_test.dart test/core/extensions/providers/animewitcher_original_home_test.dart --reporter expanded
+      - name: Measure real Search builds with simulated Android host predicate
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags=()
+          if [[ "$MODE" == stock ]]; then
+            flags+=(--stock)
+          fi
+          python3 test/tools/cycle49_search_ime_dependency_probe.py "${flags[@]}" | tee "$RUNNER_TEMP/c49-ime-$MODE.log"
+      - name: Measure real Character search editor configuration builds
+        if: ${{ !cancelled() }}
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          flags=()
+          if [[ "$MODE" == stock ]]; then
+            flags+=(--dart-define=CHARACTER_EDITOR_CHROME_STOCK=true)
+          fi
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key "${flags[@]}" test/features/characters/presentation/characters_search_bar_test.dart --plain-name 'C49 native character editor chrome' --reporter expanded
+      - name: Verify adjacent manga, search and character regressions
+        if: ${{ !cancelled() && matrix.mode == 'candidate' }}
+        run: |
+          rc=0
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/account/animewitcher_sync_ids_test.dart test/core/extensions/providers/animewitcher_manga_preview_readiness_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/core/extensions/providers/animewitcher_manga_card_wire_projection_test.dart test/core/extensions/providers/animewitcher_original_home_test.dart test/core/extensions/providers/animewitcher_manga_provider_test.dart test/core/extensions/providers/animewitcher_manga_catalog_request_test.dart test/core/extensions/providers/animewitcher_manga_catalog_cold_dedupe_test.dart --reporter expanded || rc=1
+          flutter test --no-pub --dart-define=ANIMEWITCHER_FIREBASE_API_KEY=test-api-key test/features/characters/presentation/characters_search_bar_test.dart test/features/search/presentation/search_typing_catalogue_isolation_test.dart test/features/search/presentation/search_ime_platform_dependency_work_test.dart --reporter expanded || rc=1
+          exit "$rc"

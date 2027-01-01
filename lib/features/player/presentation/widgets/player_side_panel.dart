@@ -6,6 +6,9 @@ import '../../../../core/utils/media_display_labels.dart';
 
 import 'package:flutter/rendering.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
+import 'package:octo_image/octo_image.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 
 import 'dart:ui' show ImageFilter;
 
@@ -69,6 +72,60 @@ DownloadItem? _activeEpisodeDownload(
     return item.status != TaskStatus.complete &&
         item.status != TaskStatus.canceled;
   });
+}
+
+typedef _EpisodeDownloadProjection = ({
+  DownloadItem? completedDownload,
+  DownloadItem? activeDownload,
+  String? progressKey,
+});
+
+// Preserve first matches in provider order and check legacy URL alias safety.
+_EpisodeDownloadProjection _projectEpisodeDownloads(
+  List<DownloadItem> downloads,
+  String episodeUrl,
+  MultimediaItem parentItem,
+) {
+  final key = episodeUrl.trim();
+  final parentUrl = parentItem.url.trim();
+  DownloadItem? completed;
+  DownloadItem? active;
+  String? logicalId;
+  var aliasConflicts = false;
+
+  for (final item in downloads) {
+    if (item.mediaKind != DownloadMediaKind.videoEpisode ||
+        (item.trackingUrl.trim() != key && item.episode?.url.trim() != key)) {
+      continue;
+    }
+    final sameProvider = sameDownloadProvider(item.item, parentItem);
+    final sameParent = item.item.url.trim() == parentUrl;
+    if (!sameProvider || !sameParent) aliasConflicts = true;
+    if (sameProvider && (parentUrl.isEmpty || sameParent)) {
+      if (item.status == TaskStatus.complete) {
+        // completedEpisodeDownload deliberately rejects an empty target URL.
+        if (key.isNotEmpty) completed ??= item;
+      } else if (active == null && item.status != TaskStatus.canceled) {
+        active = item;
+        logicalId = item.logicalId?.trim();
+      }
+    }
+    if (active != null &&
+        (completed != null || key.isEmpty) &&
+        (logicalId?.isNotEmpty == true || aliasConflicts)) {
+      break;
+    }
+  }
+
+  return (
+    completedDownload: completed,
+    activeDownload: active,
+    progressKey: active == null || logicalId?.isNotEmpty == true
+        ? logicalId
+        : aliasConflicts
+        ? null
+        : episodeUrl,
+  );
 }
 
 String _playerEpisodeDownloadTitle(
@@ -353,16 +410,26 @@ class _PanelSurface extends StatelessWidget {
       stops: stops,
     );
     return Positioned.fill(
-      child: IgnorePointer(
-        child: ShaderMask(
-          shaderCallback: fade.createShader,
-          blendMode: BlendMode.dstIn,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              border: Border(
-                right: BorderSide(
-                  color: Colors.white.withValues(alpha: alpha),
-                  width: width,
+      child: Align(
+        alignment: Alignment.centerRight,
+        child: SizedBox(
+          // Only the right stroke has pixels. Keep the same mask operation
+          // and transparent padding around its inner anti-aliased edge, but
+          // don't give the shader the entire drawer-sized layer bounds.
+          width: 4,
+          height: double.infinity,
+          child: IgnorePointer(
+            child: ShaderMask(
+              shaderCallback: fade.createShader,
+              blendMode: BlendMode.dstIn,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border(
+                    right: BorderSide(
+                      color: Colors.white.withValues(alpha: alpha),
+                      width: width,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -875,6 +942,26 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   bool _focused = false;
   bool _hovered = false;
   bool _deletingDownload = false;
+  final _highlight = ValueNotifier<int>(0);
+
+  void _updateHighlight(VoidCallback update) {
+    // Keep the original refresh for virtual catalogue getters. Ordinary
+    // rows have fixed label inputs and live download subscriptions; a local
+    // hover/focus edge only needs to retarget the existing decoration.
+    if (widget.episode.runtimeType != Episode ||
+        widget.parentItem.runtimeType != MultimediaItem) {
+      setState(update);
+      return;
+    }
+    update();
+    _highlight.value++;
+  }
+
+  @override
+  void dispose() {
+    _highlight.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -1022,45 +1109,25 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
   Widget build(BuildContext context) {
     final ep = widget.episode;
     final parentItem = widget.parentItem;
-    // The paint selector and the completion listener both inspect the same
-    // provider update. Share their active-row lookup for that exact snapshot
-    // without losing the listener's synchronous active→inactive edge.
-    AsyncValue<List<DownloadItem>>? activeSnapshot;
-    DownloadItem? activeForSnapshot;
-    DownloadItem? findActive(AsyncValue<List<DownloadItem>> snapshot) {
-      if (!identical(activeSnapshot, snapshot)) {
-        activeForSnapshot = _activeEpisodeDownload(
+    // The paint selector and completion listener inspect the same delivered
+    // snapshot. Share its projection without retaining a cache across row
+    // builds or missing the synchronous active→inactive edge.
+    AsyncValue<List<DownloadItem>>? projectedSnapshot;
+    _EpisodeDownloadProjection? projection;
+    _EpisodeDownloadProjection project(AsyncValue<List<DownloadItem>> snapshot) {
+      if (!identical(projectedSnapshot, snapshot)) {
+        projection = _projectEpisodeDownloads(
           snapshot.value ?? const <DownloadItem>[],
           ep.url,
           parentItem,
         );
-        activeSnapshot = snapshot;
+        projectedSnapshot = snapshot;
       }
-      return activeForSnapshot;
+      return projection!;
     }
 
-    final (completedDownload, activeDownload, progressKey) = ref.watch(
-      downloadsProvider.select((snapshot) {
-        final downloads = snapshot.value ?? const <DownloadItem>[];
-        final completed = completedEpisodeDownload(downloads, parentItem, ep);
-        final active = findActive(snapshot);
-        final logicalId = active?.logicalId?.trim();
-        if (active == null || (logicalId != null && logicalId.isNotEmpty)) {
-          return (completed, active, logicalId);
-        }
-
-        final episodeUrl = ep.url.trim();
-        final parentUrl = parentItem.url.trim();
-        final aliasConflicts = downloads.any(
-          (item) =>
-              item.mediaKind == DownloadMediaKind.videoEpisode &&
-              (item.trackingUrl.trim() == episodeUrl ||
-                  item.episode?.url.trim() == episodeUrl) &&
-              (!sameDownloadProvider(item.item, parentItem) ||
-                  item.item.url.trim() != parentUrl),
-        );
-        return (completed, active, aliasConflicts ? null : ep.url);
-      }),
+    final (:completedDownload, :activeDownload, :progressKey) = ref.watch(
+      downloadsProvider.select(project),
     );
     final isDownloading = activeDownload != null;
     final logicalId = activeDownload?.logicalId?.trim();
@@ -1080,7 +1147,7 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       downloadedFilesProvider.select((files) => files[fileKey]),
     );
     ref.listen(
-      downloadsProvider.select((snapshot) => findActive(snapshot) != null),
+      downloadsProvider.select((snapshot) => project(snapshot).activeDownload != null),
       (wasDownloading, isStillDownloading) {
         if (wasDownloading == true && !isStillDownloading) {
           _queueDownloadedFileCheck();
@@ -1127,9 +1194,10 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       }
     }
 
-    final showHighlight = _focused || _hovered;
-    final ring = _focused && widget.isTv;
     final accent = Theme.of(context).colorScheme.primary;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : HotstarPlayerStyle.fastMotionDuration;
 
     const rowDirection = TextDirection.rtl;
     final label = localizedEpisodeLabel(
@@ -1229,29 +1297,31 @@ class _EpisodeRowState extends ConsumerState<_EpisodeRow> {
       selected: widget.isCurrent,
       child: Focus(
         focusNode: widget.focusNode,
-        onFocusChange: (v) => setState(() => _focused = v),
+        onFocusChange: (v) => _updateHighlight(() => _focused = v),
         // Enter on a nested download action must not also select its episode.
         onKeyEvent: (node, event) => node.hasPrimaryFocus
             ? handlePlayerActivationKey(event, widget.onTap)
             : KeyEventResult.ignored,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
+          onEnter: (_) => _updateHighlight(() => _hovered = true),
+          onExit: (_) => _updateHighlight(() => _hovered = false),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : HotstarPlayerStyle.fastMotionDuration,
-              margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: _panelRowDecoration(
-                accent: accent,
-                focusedOnTv: ring,
-                selected: widget.isCurrent,
-                hovered: showHighlight,
+            child: ValueListenableBuilder<int>(
+              valueListenable: _highlight,
+              builder: (context, _, child) => AnimatedContainer(
+                duration: duration,
+                margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                decoration: _panelRowDecoration(
+                  accent: accent,
+                  focusedOnTv: _focused && widget.isTv,
+                  selected: widget.isCurrent,
+                  hovered: _focused || _hovered,
+                ),
+                child: child,
               ),
               child: Directionality(
                 textDirection: rowDirection,
@@ -1396,15 +1466,17 @@ class _EpisodeThumbnail extends StatelessWidget {
                   paintedWidth: 104,
                   sizeHighQualityToDisplay: true,
                   builder: (BuildContext context, int? decodeWidth) =>
-                      CachedNetworkImage(
-                        imageUrl: posterUrl!,
+                      OctoImage(
+                        image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+                            ? QueuedPosterImageProvider.defaultCacheDisk(posterUrl!)
+                            : CachedNetworkImageProvider(posterUrl!),
                         fit: BoxFit.cover,
                         memCacheWidth: decodeWidth,
                         filterQuality: FilterQuality.medium,
                         fadeInDuration: Duration.zero,
                         fadeOutDuration: Duration.zero,
-                        placeholder: (_, _) => const _ThumbPlaceholder(),
-                        errorWidget: (_, _, _) => const _ThumbPlaceholder(),
+                        placeholderBuilder: (_) => const _ThumbPlaceholder(),
+                        errorBuilder: (_, _, _) => const _ThumbPlaceholder(),
                       ),
                 )
               else

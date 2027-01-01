@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -10,6 +11,7 @@ import 'package:animewitcher/features/player/data/preview_lanczos.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_mpv.dart';
 import 'package:animewitcher/features/player/data/upscaling_preferences.dart';
 import 'package:animewitcher/features/player/data/upscaling_preview_renderer.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -239,6 +241,80 @@ void main() {
     );
   });
 
+  test(
+    'still preview retains one YUV frame and writes all warmup frames byte for byte',
+    () async {
+      final directory = await makeAnime4kShaders('preview-yuv-buffers');
+      final preparedBytes = <int>[];
+      final fileHashes = <String>[];
+      final fileLengths = <int>[];
+      var failAfterInput = false;
+      const headerText =
+          'YUV4MPEG2 W256 H256 F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n';
+      final header = ascii.encode(headerText);
+      const frameBytes = 6 + 256 * 256 * 3;
+      final outputBytes = header.length + 5 * frameBytes;
+      final oneFrameBytes = header.length + frameBytes;
+      // Golden computed from the synthetic RGB fixture's complete full-range
+      // BT.601 YUV444 raster and five identical frame records.
+      const expectedHash =
+          'dd560985575a44d01fdb5bb5161042394f389967e43689c39aa566cf22bda4ff';
+      final renderer = DefaultUpscalingPreviewRenderer(
+        useAppleMetal: false,
+        tempRoot: scratch,
+        mpvLibrary: () => 'fake-mpv',
+        bundledAnime4kDirectory: () async => directory,
+        debugOnPreparedInputBytes: preparedBytes.add,
+        mpvRenderer: ({
+          required libraryPath,
+          required inputPath,
+          required shaderChain,
+          required width,
+          required height,
+          required requiredPasses,
+        }) async {
+          expect((width, height), (512, 512));
+          final data = await File(inputPath).readAsBytes();
+          expect(data, hasLength(outputBytes));
+          expect(data.take(header.length), orderedEquals(header));
+          for (var n = 0; n < 5; n++) {
+            final start = header.length + n * frameBytes;
+            expect(ascii.decode(data.sublist(start, start + 6)), 'FRAME\n');
+          }
+          final hash = sha256.convert(data).toString();
+          expect(hash, expectedHash);
+          fileHashes.add(hash);
+          fileLengths.add(data.length);
+          if (failAfterInput) throw StateError('fixture render failure');
+          return _image(width, height, offset: 7);
+        },
+      );
+      final request = UpscalingPreviewRequest(
+        engine: UpscalingEngine.anime4k,
+        sourceImageBytes: _image(256, 256),
+      );
+      final accepted = await renderer.render(request);
+      expect(accepted.unavailableReason, isNull);
+      expect((accepted.width, accepted.height), (512, 512));
+      expect(scratch.listSync(), isEmpty);
+      failAfterInput = true;
+      expect((await renderer.render(request)).unavailableReason,
+          UpscalingPreviewUnavailable.failed);
+      expect(scratch.listSync(), isEmpty);
+      expect(fileHashes, List.filled(2, expectedHash));
+      expect(fileLengths, List.filled(2, outputBytes));
+      final expectedPayload =
+          const bool.fromEnvironment('CYCLE16_YUV_PAYLOAD_BASELINE')
+          ? outputBytes
+          : oneFrameBytes;
+      // ignore: avoid_print
+      print('preview_yuv prepared_bytes=$preparedBytes '
+          'file_bytes=$fileLengths sha256=${fileHashes.first}');
+      expect(preparedBytes, List.filled(2, expectedPayload));
+    },
+    skip: !Platform.isLinux,
+  );
+
   test('matches the original extent and rejects black, wrong-sized and fake output', () async {
     var attempt = 0;
     final shaderDirectory = await makeAnime4kShaders('bundled');
@@ -336,10 +412,22 @@ void main() {
 
       final accepted = await renderer.render(request);
       expect(accepted.unavailableReason, isNull);
-      final original = img.decodePng(accepted.originalPng!)!.getPixel(12, 12);
-      final enhanced = img.decodePng(accepted.enhancedPng!)!.getPixel(12, 12);
+      expect((accepted.width, accepted.height), (512, 512));
+      expect(attempts, 2);
+      final originalImage = img.decodePng(accepted.originalPng!)!;
+      final enhancedImage = img.decodePng(accepted.enhancedPng!)!;
+      expect((originalImage.width, originalImage.height), (512, 512));
+      expect((enhancedImage.width, enhancedImage.height), (512, 512));
+      final original = originalImage.getPixel(12, 12);
+      final enhanced = enhancedImage.getPixel(12, 12);
       expect(enhanced.a, 255);
       expect(enhanced.g, isNot(original.g));
+      // ignore: avoid_print
+      print('C35_PREVIEW_VERIFY_OUTPUT '
+          'original=${sha256.convert(accepted.originalPng!)} '
+          'enhanced=${sha256.convert(accepted.enhancedPng!)} '
+          'original_rgba=${sha256.convert(originalImage.getBytes(order: img.ChannelOrder.rgba))} '
+          'enhanced_rgba=${sha256.convert(enhancedImage.getBytes(order: img.ChannelOrder.rgba))}');
       expect(scratch.listSync(), isEmpty);
     },
   );

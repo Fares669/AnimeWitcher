@@ -224,6 +224,8 @@ class _Playback extends PlayerController {
   String? tracking;
   bool retiring = false;
   bool? retainedThroughExit;
+  bool observeViewport = false;
+  int viewportUpdates = 0;
 
   @override
   PlayerState build() => const PlayerState(uiPhase: PlaybackUiPhase.idle());
@@ -277,6 +279,10 @@ class _Playback extends PlayerController {
   bool get isDisposed => retiring;
   @override
   Future<double> getVolumeLevel() async => .25;
+  @override
+  bool get observesAnime4kViewport => observeViewport;
+  @override
+  void upscalingViewportChanged(mk.Player owner) => viewportUpdates++;
 
   @override
   void disposeController({
@@ -547,6 +553,37 @@ bool _ownsPrimaryFocus(WidgetTester t, Finder finder) {
 void main() {
   final library = Platform.environment[_libraryEnv];
   final unavailable = !Platform.isLinux || library == null;
+
+  testWidgets(
+    'player viewport skips disabled enhancements and coalesces resize work',
+    skip: unavailable,
+    (t) async {
+      final j = _Journey(t, _Window(false), movie: true);
+      try {
+        await j.open(library!);
+        final before = j.playback.viewportUpdates;
+        t.view.physicalSize = const Size(1240, 780);
+        await t.pump();
+        expect(j.playback.viewportUpdates, before);
+
+        j.playback.observeViewport = true;
+        t.view.physicalSize = const Size(1200, 760);
+        t.view.physicalSize = const Size(1160, 740);
+        await t.pump();
+        // Both metrics and the resulting layout changes use the same
+        // post-layout callback for the renderer's current geometry.
+        expect(j.playback.viewportUpdates, before + 1);
+
+        t.view.physicalSize = const Size(1120, 720);
+        j.playback.observeViewport = false;
+        await t.pump();
+        expect(j.playback.viewportUpdates, before + 1);
+        expect(t.takeException(), isNull);
+      } finally {
+        await j.close();
+      }
+    },
+  );
 
   for (final language in ['ar', 'en']) {
     testWidgets(

@@ -1,3 +1,7 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
 import 'package:animewitcher/core/extensions/base_provider.dart';
@@ -6,6 +10,8 @@ import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'firestore_wire_fixture.dart';
 
 Map<String, dynamic> _stringField(String value) => <String, dynamic>{
   'stringValue': value,
@@ -372,7 +378,211 @@ ${isB ? 'الفصل 30' : 'الفصل 20'}
 AnimeWitcherNativeProvider _provider(Dio dio) =>
     AnimeWitcherNativeProvider(dio, SettingsRepository(_TestStorageService()));
 
+MultimediaItem _mangaPreviewCard(String id, {String? provider}) =>
+    MultimediaItem(
+      title: 'Cached manga title',
+      url: 'https://animewitcher.com/manga/${Uri.encodeComponent(id)}',
+      posterUrl: '',
+      provider: provider ?? animeWitcherNativeProviderId,
+      contentType: MultimediaContentType.manga,
+    );
+
 void main() {
+  for (final denied in [false, true]) {
+    test(
+      'manga preview and Details share the canonical read (denied=$denied)',
+      () async {
+        final started = Completer<void>();
+        final release = Completer<void>();
+        var reject = denied;
+        final wire = FirestoreWireAdapter((request) async {
+          expect(request.path, endsWith('/manga_list/m1'));
+          if (!started.isCompleted) started.complete();
+          await release.future;
+          return ResponseBody.fromString(
+            jsonEncode(
+              reject
+                  ? {
+                      'error': {'code': 403},
+                    }
+                  : _mangaDocument(),
+            ),
+            reject ? 403 : 200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        });
+        final dio = Dio()..httpClientAdapter = wire;
+        addTearDown(dio.close);
+        final provider = _provider(dio);
+        final card = _mangaPreviewCard('m1');
+        // Exercise both entry orders. In particular, if Details starts first,
+        // speculative warmup must not issue a second masked read for this ID.
+        final first = denied
+            ? provider.getMangaDetails(card.url)
+            : provider.loadMangaPreview(card);
+        final firstCheck = denied
+            ? expectLater(first, throwsStateError)
+            : first.then<void>((item) => expect(item?.description, 'Story'));
+        await started.future.timeout(const Duration(seconds: 5));
+        final warmup = provider.prefetchMangaPreviewSeeds([card]);
+        final details = provider.getMangaDetails(card.url);
+        final detailsCheck = denied
+            ? expectLater(details, throwsStateError)
+            : details.then<void>((item) {
+                expect(item.syncData, containsPair('awMalRank', '27'));
+              });
+        final preview = provider.loadMangaPreview(card);
+        release.complete();
+        await Future.wait<void>([firstCheck, detailsCheck, warmup]);
+        final projected = await preview;
+        if (denied) {
+          expect(projected, isNull);
+          expect(provider.cachedMangaPreview(card), isNull);
+        } else {
+          expect(projected?.description, 'Story');
+          expect(projected?.syncData, isNot(contains('awOtherNames')));
+        }
+        expect(wire.requests, hasLength(1));
+        reject = false;
+        final reopened = await provider.getMangaDetails(card.url);
+        expect(reopened.syncData, containsPair('awMalRank', '27'));
+        expect(provider.cachedMangaPreview(card)?.description, 'Story');
+        expect(wire.requests, hasLength(denied ? 2 : 1));
+      },
+    );
+  }
+
+  test('pending full manga read skips only its own speculative ID', () async {
+    const prefix = 'projects/animewitcher-1c66d/databases/(default)/documents';
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final wire = FirestoreWireAdapter((request) async {
+      if (request.path.endsWith(':batchGet')) {
+        expect(request.data['documents'], ['$prefix/manga_list/m2']);
+        return firestoreNdjson([
+          {
+            'found': {
+              'name': '$prefix/manga_list/m2',
+              'fields': {
+                'name': _stringField('Masked two'),
+                'story': _stringField('Preview two'),
+              },
+            },
+          },
+        ]);
+      }
+      if (request.path.endsWith('/manga_list/m1')) {
+        started.complete();
+        await release.future;
+      } else {
+        expect(request.path, endsWith('/manga_list/m2'));
+      }
+      return ResponseBody.fromString(
+        jsonEncode(_mangaDocument()),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    });
+    final dio = Dio()..httpClientAdapter = wire;
+    addTearDown(dio.close);
+    final provider = _provider(dio);
+    final first = _mangaPreviewCard('m1');
+    final other = _mangaPreviewCard('m2');
+    final loading = provider.getMangaDetails(first.url);
+    await started.future.timeout(const Duration(seconds: 5));
+    try {
+      await provider.prefetchMangaPreviewSeeds([first, other]);
+      expect(provider.cachedMangaPreview(other)?.description, 'Preview two');
+      expect(wire.requests, hasLength(2));
+    } finally {
+      release.complete();
+    }
+    await loading;
+    final canonical = await provider.getMangaDetails(other.url);
+    expect(canonical.syncData, containsPair('awMalRank', '27'));
+    expect(wire.requests, hasLength(3));
+  });
+
+  test('manga preview warms exact masked catalog rows from NDJSON only', () async {
+    const prefix =
+        'projects/animewitcher-1c66d/databases/(default)/documents';
+    final dio = Dio();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options);
+      handler.resolve(Response<dynamic>(
+        requestOptions: options,
+        statusCode: 200,
+        data: [
+          jsonEncode({'found': {
+            'name': '$prefix/anime_list/m1',
+            'fields': {'name': _stringField('Wrong anime')},
+          }}),
+          jsonEncode({'found': _mangaDocument()}),
+          '{"found":',
+        ].join('\n'),
+      ));
+    }));
+    final provider = _provider(dio);
+    final nativeCard = _mangaPreviewCard('m1');
+    await provider.prefetchMangaPreviewSeeds([
+      _mangaPreviewCard('foreign', provider: 'unrelated'),
+      nativeCard,
+      nativeCard,
+      for (var i = 2; i < 19; i++) _mangaPreviewCard('m$i'),
+    ]);
+
+    final request = requests.single;
+    expect(request.responseType, ResponseType.plain);
+    expect(request.uri.path, endsWith('/documents:batchGet'));
+    final body = request.data as Map<String, dynamic>;
+    final names = body['documents'] as List<String>;
+    expect(names, hasLength(12));
+    expect(names.toSet(), hasLength(12));
+    expect(names, everyElement(startsWith('$prefix/manga_list/')));
+    expect(names, isNot(contains('$prefix/manga_list/foreign')));
+    final fields = (body['mask'] as Map)['fieldPaths'] as List<String>;
+    expect(fields, containsAll(['name', 'story', 'tags', 'poster.large']));
+    expect(fields, isNot(contains('other_names')));
+    expect(fields, isNot(contains('mangalek_page_url')));
+    final result = await provider.loadMangaPreview(nativeCard);
+    expect(result?.description, 'Story');
+    expect(result?.url, nativeCard.url);
+    expect(result?.syncData, containsPair('malId', '42'));
+    expect(result?.syncData, isNot(contains('awOtherNames')));
+    expect(provider.cachedMangaPreview(_mangaPreviewCard('m2')), isNull);
+    expect(requests, hasLength(1));
+  });
+
+  test('denied speculation does not block the normal on-open manga read', () async {
+    final dio = Dio();
+    addTearDown(dio.close);
+    final requests = <RequestOptions>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options);
+      final batch = options.uri.path.endsWith('/documents:batchGet');
+      handler.resolve(Response<dynamic>(
+        requestOptions: options,
+        statusCode: batch ? 403 : 200,
+        data: batch ? {'error': 'permission denied'} : _mangaDocument(),
+      ));
+    }));
+    final provider = _provider(dio);
+    final card = _mangaPreviewCard('m1');
+    await provider.prefetchMangaPreviewSeeds([card]);
+    expect(provider.cachedMangaPreview(card), isNull);
+    await provider.prefetchMangaPreviewSeeds([card]);
+    expect(requests, hasLength(1));
+    expect((await provider.loadMangaPreview(card))?.description, 'Story');
+    expect(requests.last.uri.path, endsWith('/manga_list/m1'));
+    expect(requests, hasLength(2));
+  });
+
   test('native provider advertises manga support', () {
     final stub = _stubDio();
     expect(_provider(stub.dio).supportedTypes, contains(ProviderType.manga));

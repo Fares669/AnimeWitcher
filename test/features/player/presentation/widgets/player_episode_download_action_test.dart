@@ -76,6 +76,11 @@ class _Downloads extends DownloadsNotifier {
 
   void replace(List<DownloadItem> items) => state = AsyncData(items);
 
+  void fail() => state = AsyncError<List<DownloadItem>>(
+    StateError('fixture download refresh unavailable'),
+    StackTrace.current,
+  );
+
   @override
   Future<void> removeDownload(DownloadItem item) async {
     if (error != null) throw error!;
@@ -618,7 +623,8 @@ void main() {
     }
     expect(files.checkedItems.length, initialChecks);
     expect(allReads.toSet(), hasLength(1));
-    expect(allReads.first, greaterThanOrEqualTo(otherTasks.length));
+    const stock = bool.fromEnvironment('CYCLE13_EPISODE_DOWNLOAD_SCAN_BASELINE');
+    expect(allReads.first, stock ? greaterThanOrEqualTo(2 * otherTasks.length) : otherTasks.length);
     debugPrint('PLAYBACK11_ROW_DOWNLOADS reads=${allReads.join(",")}');
 
     final active = _download(status: TaskStatus.running, progress: 0.6);
@@ -651,6 +657,123 @@ void main() {
     await tester.pump();
     expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
     expect(files.checkedItems.length, initialChecks + 1);
+  });
+
+  testWidgets('one pass preserves first downloads and rejects late legacy alias collisions', (
+    tester,
+  ) async {
+    final firstDone = _download(taskId: 'completed-first', logicalId: 'completed-first');
+    final secondDone = _download(taskId: 'completed-second', logicalId: 'completed-second');
+    final legacy = _download(
+      status: TaskStatus.running,
+      taskId: 'legacy-active',
+      logicalId: null,
+      progress: .6,
+    );
+    final duplicate = _download(
+      status: TaskStatus.running,
+      taskId: 'duplicate-active',
+      logicalId: 'duplicate-active',
+      progress: .9,
+    );
+    final wrongShow = _download(
+      item: _show.copyWith(url: '${_show.url}/other'),
+      status: TaskStatus.canceled,
+      taskId: 'foreign-show',
+      logicalId: 'foreign-show',
+    );
+    final wrongProvider = _download(
+      item: _show.copyWith(provider: 'other.provider'),
+      taskId: 'foreign-provider',
+      logicalId: 'foreign-provider',
+    );
+    final accepted = [firstDone, legacy, duplicate, secondDone];
+    final downloads = _Downloads([...accepted, wrongShow, wrongProvider]);
+    final container = await _pumpPanel(
+      tester,
+      downloads: downloads,
+      cached: false,
+      progress: {
+        _episode.url: const DownloadProgressData(
+          taskId: 'legacy-active',
+          progress: .82,
+          status: TaskStatus.running,
+        ),
+      },
+    );
+    expect(find.text('60%'), findsOneWidget);
+    expect(find.text('82%'), findsNothing);
+    expect(find.text('90%'), findsNothing);
+    await tester.tap(find.byType(EpisodeActionChip));
+    await tester.pump();
+    expect(find.byType(DownloadProgressDialog), findsNothing);
+
+    downloads.replace([...accepted, wrongProvider]);
+    await tester.pump();
+    expect(find.text('60%'), findsOneWidget);
+    downloads.replace(accepted);
+    await tester.pump();
+    expect(find.text('82%'), findsOneWidget);
+    await tester.tap(find.byType(EpisodeActionChip));
+    await tester.pump();
+    final progress = find.byType(DownloadProgressDialog);
+    expect(progress, findsOneWidget);
+    expect(tester.widget<DownloadProgressDialog>(progress).trackingUrl, _episode.url);
+    Navigator.of(tester.element(progress)).pop();
+    await tester.pumpAndSettle();
+
+    downloads.fail();
+    await tester.pumpAndSettle();
+    final failed=container.read(downloadsProvider);
+    expect(failed.hasError,isTrue);
+    if (failed.hasValue) {
+      expect(find.text('82%'),findsOneWidget);
+    } else {
+      expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
+    }
+    downloads.replace(accepted);
+    await tester.pump();
+    expect(find.text('82%'), findsOneWidget);
+
+    downloads.replace([firstDone, secondDone]);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.delete_outline_rounded));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(AlertDialog)))!;
+    await tester.tap(find.widgetWithText(FilledButton, l10n.delete));
+    await tester.pumpAndSettle();
+    expect(downloads.removed, [same(firstDone)]);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('blank episode URL cannot acquire the completed download action', (
+    tester,
+  ) async {
+    final episode = Episode(name: 'Missing link', url: '  ', episode: 1);
+    final parent = _show.copyWith(episodes: [episode]);
+    final done = _download(item: parent, episode: episode);
+    final active = _download(
+      item: parent,
+      episode: episode,
+      status: TaskStatus.running,
+      taskId: 'blank-active',
+      logicalId: 'blank-active',
+      progress: .44,
+    );
+    final downloads = _Downloads([done]);
+    await _pumpPanel(tester, downloads: downloads, item: parent, cached: false, progress: const {});
+    expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    downloads.replace([done, active]);
+    await tester.pump();
+    expect(find.text('44%'), findsOneWidget);
+    downloads.replace([done]);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.save_alt_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

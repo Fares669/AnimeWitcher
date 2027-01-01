@@ -299,4 +299,156 @@ void main() {
     expect(seasonMeter.counts, (0, 0));
     expect(detailMeter.counts, (2, 4));
   });
+
+  test('weekly, ranking and news project typed Firestore rows without envelope clones', () async {
+    final weeklyMeter = _CopyMeter();
+    final rankMeter = _CopyMeter();
+    final newsMeter = _CopyMeter();
+    final weeklyDocs = List.generate(500, (index) {
+      final doc = _document(weeklyMeter, 'weekly-$index', 'Weekly $index',
+        tags: index == 0 ? const ['أكشن / إيتشي'] : const ['أكشن']);
+      doc['fields']['show_time'] = weeklyMeter.value(
+        animeWitcherBroadcastDays[index % animeWitcherBroadcastDays.length],
+      );
+      return doc;
+    });
+    final weeklyRows = <Object?>[
+      for (final doc in weeklyDocs) weeklyMeter.map({'document': doc}),
+      weeklyMeter.map({'readTime': '2026-01-01T00:00:00Z'}),
+    ];
+    final rankDocs = List.generate(24, (index) => _document(
+      rankMeter, 'rank-$index', 'Rank $index',
+      tags: index == 1 ? const ['أكشن / إيتشي'] : const ['أكشن'],
+    ));
+    final rankRows = <Object?>[
+      for (var index = 0; index < rankDocs.length; index++)
+        if (index == 2)
+          <Object?, Object?>{_LegacyDocumentKey(): rankDocs[index]}
+        else
+          rankMeter.map({'document': rankDocs[index]}),
+      null,
+      'not-json',
+      rankMeter.map({'document': false}),
+      rankMeter.map({'readTime': '2026-01-01T00:00:00Z'}),
+    ];
+    final newsDocs = List.generate(5, (index) => newsMeter.map({
+      'name': 'projects/offline/databases/(default)/documents/news/news-$index',
+      'fields': newsMeter.fields({
+        'title': '<b>News $index</b>',
+        'news_link': 'https://fixture.invalid/news/$index',
+        'thumb_link': 'https://fixture.invalid/news/$index.webp',
+        'anime_id': 'rank-$index',
+        'date_created': '2026-01-01T15:00:00Z',
+      }),
+    }));
+    final newsRows = <Object?>[
+      for (var index = 0; index < newsDocs.length; index++)
+        if (index == 4)
+          jsonEncode({'document': newsDocs[index]})
+        else
+          newsMeter.map({'document': newsDocs[index]}),
+      newsMeter.map({'readTime': '2026-01-01T00:00:00Z'}),
+    ];
+    // Fixture creation/encoding isn't provider allocation work.
+    newsMeter.copies = 0;
+    newsMeter.copiedEntries = 0;
+    final settings = _CopyMeter().fields({
+      'search_settings': {'is_search_active': false},
+    });
+    final queries = <Map<String, dynamic>>[];
+    var constantsReads = 0;
+    var hideEcchi = true;
+    final dio = Dio();
+    addTearDown(dio.close);
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      final Object body;
+      if (request.uri.path.endsWith('/Settings/constants')) {
+        constantsReads++;
+        body = {'fields': settings};
+      } else if (request.uri.path.endsWith('documents:runQuery')) {
+        expect(request.method, 'POST');
+        final query = (request.data as Map<String, dynamic>)['structuredQuery'] as Map<String, dynamic>;
+        queries.add(query);
+        if (query['from'][0]['collectionId'] == 'news') {
+          body = newsRows;
+        } else if (query['where']?['fieldFilter']?['field']?['fieldPath'] == 'show_time') {
+          body = weeklyRows;
+        } else {
+          expect(query['orderBy'][0]['field']['fieldPath'], 'details.mal_rank');
+          body = rankRows;
+        }
+      } else {
+        fail('Unexpected fixture request: ${request.uri}');
+      }
+      handler.resolve(Response<dynamic>(
+        requestOptions: request, statusCode: 200, data: body,
+      ));
+    }));
+    final provider = AnimeWitcherNativeProvider(
+      dio, _TestSettings(), algoliaSearchApiKey: '', isEcchiHidden: () => hideEcchi,
+    );
+    int count(Map<String,List<MultimediaItem>> schedule) =>
+        schedule.values.fold<int>(0, (sum, items) => sum + items.length);
+    final weekly = await provider.getBroadcastSchedule();
+    expect(count(weekly), 499);
+    expect(weekly.values.expand((items) => items.map((item) => item.title)),
+      isNot(contains('Weekly 0')));
+    hideEcchi = false;
+    expect(count(await provider.getBroadcastSchedule()), 500);
+    expect(queries, hasLength(1));
+    expect(weeklyMeter.counts, (0, 0));
+
+    hideEcchi = true;
+    final rank = await provider.getGlobalRankingPage(
+      AnimeWitcherGlobalRanking.all, offset: 48, limit: 30,
+    );
+    expect(rank.items, hasLength(23));
+    expect(rank.items.take(2).map((item) => item.title), ['Rank 0', 'Rank 2']);
+    expect(rank.nextOffset, 72);
+    expect(rank.hasMore, isTrue);
+    expect(rankDocs.first.containsKey('anime_id'), isFalse);
+    expect(rankDocs.first['fields'].containsKey('anime_id'), isFalse);
+    rankDocs.first['fields']['name']['stringValue'] = 'Rank refreshed';
+    hideEcchi = false;
+    final freshRank = await provider.getGlobalRankingPage(
+      AnimeWitcherGlobalRanking.all, offset: 48, limit: 30,
+    );
+    expect(freshRank.items, hasLength(24));
+    expect(freshRank.items.first.title, 'Rank refreshed');
+    expect(rank.items.first.title, 'Rank 0');
+    expect(rankMeter.counts, (0, 0));
+
+    final news = await provider.getNewsPage();
+    expect(news.items.map((item) => item.title), [for (var i = 0; i < 5; i++) 'News $i']);
+    expect(news.items.first.id, 'news-0');
+    expect(news.items.first.docRef, 'news/news-0');
+    expect(news.items.first.publishedAt?.toUtc(), DateTime.utc(2026, 1, 1, 15));
+    expect(news.nextOffset, 5);
+    expect(news.hasMore, isFalse);
+    newsDocs.first['fields']['title']['stringValue'] = 'News refreshed';
+    expect((await provider.getNewsPage()).items.first.title, 'News refreshed');
+    expect(news.items.first.title, 'News 0');
+    expect(newsMeter.counts, (0, 0));
+
+    expect(constantsReads, 1);
+    expect(queries, hasLength(5));
+    expect(queries[0]['limit'], 500);
+    final weeklyFilter = queries[0]['where']['fieldFilter'];
+    expect(weeklyFilter['op'], 'IN');
+    expect(weeklyFilter['value']['arrayValue']['values'], [
+      for (final day in animeWitcherBroadcastDays) {'stringValue': day},
+    ]);
+    for (final query in queries.skip(1).take(2)) {
+      expect(query['offset'], 48);
+      expect(query['limit'], 24);
+      expect(query['orderBy'][0]['direction'], 'ASCENDING');
+    }
+    for (final query in queries.skip(3)) {
+      expect(query['from'], [{'collectionId': 'news'}]);
+      expect(query['limit'], 5);
+      expect(query['orderBy'][0], {
+        'field': {'fieldPath': 'date_created'}, 'direction': 'DESCENDING',
+      });
+    }
+  });
 }

@@ -9,13 +9,16 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:octo_image/octo_image.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
+import '../../../../core/network/queued_poster_image_provider.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/window_controls_inset.dart';
+import '../../../../shared/widgets/bounded_linear_scrim_decoration.dart';
 import '../../../../shared/widgets/artwork_status_bar_band.dart';
 import '../../../../shared/widgets/thumbnail_error_placeholder.dart';
 import '../../../../shared/widgets/fallback_poster_image.dart';
+import '../../../../shared/widgets/shimmer_placeholder.dart';
 import 'premium_details_widgets.dart';
 
 import 'package:animewitcher/core/utils/localized_text.dart';
@@ -29,7 +32,7 @@ import 'package:animewitcher/core/utils/catalog_title.dart';
 /// where the picture has already darkened, rather than in a panel beside a
 /// poster. Everything else about the page follows below in [child], reading
 /// on the solid background the banner fades into.
-class DetailsDesktopHero extends ConsumerWidget {
+class DetailsDesktopHero extends HookConsumerWidget {
   const DetailsDesktopHero({
     super.key,
     required this.displayItem,
@@ -48,6 +51,7 @@ class DetailsDesktopHero extends ConsumerWidget {
     this.manga = false,
     this.showPoster = false,
     this.compact = false,
+    this.deferBackdrop = false,
     // Kept for backwards compatibility with callers that still pass it,
     // but it's no longer used now that [DetailsActionButtons] is removed
     // from the desktop layout.
@@ -115,6 +119,9 @@ class DetailsDesktopHero extends ConsumerWidget {
   /// name, the actions and the story, then everything else — at a phone's
   /// size, with narrow margins and a smaller poster and title.
   final bool compact;
+  /// The banner URL can already be known; mount its image loader only after
+  /// the first Details frame. Never make the route wait for image decoding.
+  final bool deferBackdrop;
 
   double get _side => compact ? 16 : 60;
 
@@ -160,6 +167,17 @@ class DetailsDesktopHero extends ConsumerWidget {
       manga && providedBannerUrl == null ? '' : backdropUrl,
       maxWidth: storyblokBannerWidth,
     );
+    final pendingMetadata = detailsState.isLoading;
+    final awaitingBanner = pendingMetadata && backdrop.isEmpty;
+    final awaitingPoster = pendingMetadata && posterUrl == null;
+    // Remember which slots opened without artwork. After URLs arrive they
+    // keep the same loading treatment until decode, while warm cards retain
+    // the cheap static placeholder and decoded image reuse.
+    final coldArtwork = useMemoized(_ColdHeroArtwork.new, [itemUrl, manga]);
+    coldArtwork.banner |= awaitingBanner;
+    coldArtwork.poster |= awaitingPoster;
+    final coldBanner = coldArtwork.banner;
+    final coldPoster = coldArtwork.poster;
 
     // A phone sizes this header from width, not the scroll viewport's
     // available height. Let the live viewport resize with the keyboard, but
@@ -222,7 +240,16 @@ class DetailsDesktopHero extends ConsumerWidget {
             ? posterUrl
             : null;
 
-        Widget backdropArtwork() => ArtworkDecode(
+        Widget bannerLoading() => _heroArtworkLoading(
+          artworkPlaceholder,
+          backdrop: true,
+          shimmer: coldBanner,
+        );
+        final waitOnBannerMetadata = coldBanner && pendingMetadata;
+
+        Widget backdropArtwork() => awaitingBanner
+            ? bannerLoading()
+            : ArtworkDecode(
           paintedWidth: artworkWidth,
           sizeHighQualityToDisplay: true,
           builder: (BuildContext context, int? decodeWidth) =>
@@ -233,6 +260,7 @@ class DetailsDesktopHero extends ConsumerWidget {
                 quietNativeDisk: true,
                 reuseDecodedCache: true,
                 preferBanner: true,
+                showLoadingWhileResolvingEmpty: true,
                 manga: artworkIsManga,
                 malId: artworkMalId,
                 title: artworkTitle,
@@ -240,16 +268,23 @@ class DetailsDesktopHero extends ConsumerWidget {
                 alignment: Alignment.topCenter,
                 memCacheWidth: decodeWidth,
                 filterQuality: FilterQuality.medium,
-                placeholder: (_) => ColoredBox(color: artworkPlaceholder),
+                placeholder: (_) => bannerLoading(),
                 errorWidget: (_) {
+                  if (waitOnBannerMetadata) return bannerLoading();
                   if (artworkErrorPoster != null) {
-                    return CachedNetworkImage(
-                      imageUrl: artworkErrorPoster,
+                    return OctoImage(
+                      // A confirmed missing manga banner can also reach this
+                      // path. Keep its existing default-cache namespace and
+                      // display budget, without a full encoded Dart copy.
+                      image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows && decodeWidth != null
+                          ? QueuedPosterImageProvider.defaultCacheDisk(artworkErrorPoster)
+                          : CachedNetworkImageProvider(artworkErrorPoster),
                       fit: BoxFit.cover,
                       alignment: Alignment.topCenter,
                       memCacheWidth: decodeWidth,
                       filterQuality: FilterQuality.medium,
-                      errorWidget: (_, _, _) => ThumbnailErrorPlaceholder(
+                      placeholderBuilder: (_) => coldBanner ? bannerLoading() : Container(),
+                      errorBuilder: (_, _, _) => ThumbnailErrorPlaceholder(
                         label: artworkLabel,
                         isBackdrop: true,
                       ),
@@ -265,7 +300,7 @@ class DetailsDesktopHero extends ConsumerWidget {
 
         // Library state, selection and synopsis changes can rebuild the hero
         // without changing either layout's artwork.
-        final stableBackdrop = HookBuilder(
+        final backdropImage = HookBuilder(
           builder: (_) => useMemoized(backdropArtwork, [
             backdrop,
             artworkMalId,
@@ -275,8 +310,17 @@ class DetailsDesktopHero extends ConsumerWidget {
             artworkWidth,
             artworkPlaceholder,
             artworkErrorPoster,
+            awaitingBanner,
+            coldBanner,
+            waitOnBannerMetadata,
           ]),
         );
+        final stableBackdrop = deferBackdrop
+            ? _AfterFirstDetailsFrame(
+                placeholder: bannerLoading(),
+                child: backdropImage,
+              )
+            : backdropImage;
 
         Positioned positionScrim(LinearGradient gradient) => Positioned(
           left: 0,
@@ -284,7 +328,7 @@ class DetailsDesktopHero extends ConsumerWidget {
           right: 0,
           height: isPortraitPhone ? portraitBannerHeight : null,
           bottom: isPortraitPhone ? null : -pictureRunOn,
-          child: DecoratedBox(decoration: BoxDecoration(gradient: gradient)),
+          child: DecoratedBox(decoration: BoundedLinearScrimDecoration(gradient)),
         );
 
         final lazy = slivers;
@@ -389,7 +433,15 @@ class DetailsDesktopHero extends ConsumerWidget {
                               GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onLongPress: () => _copyAnimeTitle(context),
-                                child: logoUrl == null
+                                child: detailsState.isLoading &&
+                                        (displayItem.title.trim().isEmpty ||
+                                            displayItem.title == displayItem.url)
+                                    ? ShimmerPlaceholder.rectangular(
+                                        width: 144,
+                                        height: 28,
+                                        borderRadius: 5,
+                                      )
+                                    : logoUrl == null
                                     ? _buildTitle(context, textColor)
                                     : _stableLogo(logoUrl, textColor),
                               ),
@@ -400,10 +452,14 @@ class DetailsDesktopHero extends ConsumerWidget {
                               // and it keeps both layouts saying it one way.
                               MetadataBar(
                                 item: displayItem,
-                                isLoading: detailsState is AsyncLoading,
+                                isLoading: detailsState.isLoading,
+                                provisional: !detailsState.hasValue,
                               ),
                             ],
                           ),
+                          awaitingMetadata: awaitingPoster,
+                          coldArtwork: coldPoster,
+                          pendingMetadata: pendingMetadata,
                         ),
                         if (heroActions != null) ...[
                           SizedBox(height: compact ? 18 : 24),
@@ -497,7 +553,14 @@ class DetailsDesktopHero extends ConsumerWidget {
 
   /// Phones and Windows keep the poster on the right with RTL information.
   /// Other desktop platforms retain their existing left-hand layout.
-  Widget _withPoster(BuildContext context, String? posterUrl, Widget title) {
+  Widget _withPoster(
+    BuildContext context,
+    String? posterUrl,
+    Widget title, {
+    required bool awaitingMetadata,
+    required bool coldArtwork,
+    required bool pendingMetadata,
+  }) {
     final direction = _rightAlignedHeader
         ? TextDirection.rtl
         : TextDirection.ltr;
@@ -516,6 +579,12 @@ class DetailsDesktopHero extends ConsumerWidget {
     final artworkLabel = catalogDisplayTitle(context, displayItem);
     final artworkIsManga = manga;
     final artworkPlaceholder = colors.surfaceContainerHighest;
+    Widget posterLoading() => _heroArtworkLoading(
+      artworkPlaceholder,
+      backdrop: false,
+      shimmer: coldArtwork,
+    );
+    final waitOnPosterMetadata = coldArtwork && pendingMetadata;
     final poster = GestureDetector(
       key: const ValueKey<String>('details-hero-poster'),
       behavior: HitTestBehavior.opaque,
@@ -540,7 +609,9 @@ class DetailsDesktopHero extends ConsumerWidget {
         // its inputs stay unchanged. ArtworkDecode still watches DPR and quality.
         child: HookBuilder(
           builder: (_) => useMemoized(
-            () => ArtworkDecode(
+            () => awaitingMetadata
+                ? posterLoading()
+                : ArtworkDecode(
               paintedWidth: posterWidth,
               sizeHighQualityToDisplay: true,
               builder: (BuildContext context, int? decodeWidth) =>
@@ -548,14 +619,17 @@ class DetailsDesktopHero extends ConsumerWidget {
                     imageUrl: artworkUrl,
                     quietNativeDisk: true,
                     reuseDecodedCache: true,
+                    showLoadingWhileResolvingEmpty: true,
                     malId: artworkMalId,
                     title: artworkTitle,
                     manga: artworkIsManga,
                     fit: BoxFit.cover,
                     memCacheWidth: decodeWidth,
-                    placeholder: (_) => ColoredBox(color: artworkPlaceholder),
+                    placeholder: (_) => posterLoading(),
                     errorWidget: (_) =>
-                        ThumbnailErrorPlaceholder(label: artworkLabel),
+                        waitOnPosterMetadata
+                        ? posterLoading()
+                        : ThumbnailErrorPlaceholder(label: artworkLabel),
                   ),
             ),
             [
@@ -566,6 +640,9 @@ class DetailsDesktopHero extends ConsumerWidget {
               artworkIsManga,
               artworkPlaceholder,
               posterWidth,
+              awaitingMetadata,
+              coldArtwork,
+              waitOnPosterMetadata,
             ],
           ),
         ),
@@ -612,6 +689,7 @@ class DetailsDesktopHero extends ConsumerWidget {
         name,
         _rightAlignedHeader,
         dpr,
+        defaultTargetPlatform,
       ]);
     },
   );
@@ -620,7 +698,9 @@ class DetailsDesktopHero extends ConsumerWidget {
     final height = compact ? 56.0 : 96.0;
     final decodeHeight = (height * dpr * 1.25).ceil();
     return OctoImage(
-      image: CachedNetworkImageProvider(url),
+      image: !kIsWeb && defaultTargetPlatform != TargetPlatform.windows
+          ? QueuedPosterImageProvider.defaultCacheDisk(url)
+          : CachedNetworkImageProvider(url),
       // A contain-fit logo cannot paint taller than this. Keep 25% physical
       // pixel headroom and its aspect ratio, including unusually wide logos.
       height: height,
@@ -656,4 +736,58 @@ class DetailsDesktopHero extends ConsumerWidget {
       ),
     );
   }
+}
+
+class _ColdHeroArtwork {
+  bool banner = false;
+  bool poster = false;
+}
+
+Widget _heroArtworkLoading(
+  Color color, {
+  required bool backdrop,
+  required bool shimmer,
+}) => shimmer
+    ? SizedBox.expand(
+        child: ShimmerPlaceholder.rectangular(
+          key: ValueKey(
+            backdrop ? 'details-banner-loading' : 'details-poster-loading',
+          ),
+        ),
+      )
+    : ColoredBox(color: color);
+
+/// Keep the existing artwork geometry on frame one without initializing
+/// any banner loader, decoder or fallback lookup until the route is mounted.
+class _AfterFirstDetailsFrame extends StatefulWidget {
+  const _AfterFirstDetailsFrame({
+    required this.placeholder,
+    required this.child,
+  });
+
+  final Widget placeholder;
+  final Widget child;
+
+  @override
+  State<_AfterFirstDetailsFrame> createState() => _AfterFirstDetailsFrameState();
+}
+
+class _AfterFirstDetailsFrameState extends State<_AfterFirstDetailsFrame> {
+  bool _ready = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _ready = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => _ready
+      ? widget.child
+      : KeyedSubtree(
+          key: const ValueKey('details-banner-deferred'),
+          child: widget.placeholder,
+        );
 }

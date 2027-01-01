@@ -112,9 +112,9 @@ void _recentOwnershipCases() {
       'An old long press cannot select a title behind another route',
       (t) async {
         final fake = await open(t);
-        final press = t.widget<MultimediaCard>(first).onLongPress!;
+        final press = t.widget<MultimediaCard>(first).onSelectionLongPress!;
         final nav = await cover(t);
-        press();
+        expect(press(), isFalse);
         await t.pumpAndSettle();
         expect(fake.removed, isEmpty);
         expect(notices.messages, isEmpty);
@@ -173,7 +173,7 @@ void _recentOwnershipCases() {
       (t) async {
         final rows = _rows(2);
         final fake = await open(t, rows: rows);
-        final press = t.widget<MultimediaCard>(first).onLongPress!;
+        final press = t.widget<MultimediaCard>(first).onSelectionLongPress!;
         final replacement = HistoryItem(
           item: MultimediaItem(
             title: 'نسخة جديدة',
@@ -185,7 +185,7 @@ void _recentOwnershipCases() {
           position: 4,
         );
         fake.publish([replacement]);
-        press();
+        expect(press(), isFalse);
         await t.pumpAndSettle();
         expect(fake.removed, isEmpty);
         expect(t.widget<MultimediaCard>(first).title, 'نسخة جديدة');

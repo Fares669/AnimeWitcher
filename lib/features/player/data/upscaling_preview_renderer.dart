@@ -116,7 +116,9 @@ final class DefaultUpscalingPreviewRenderer
     String Function()? mpvLibrary,
     Directory? tempRoot,
     UpscalingPreviewMpvRenderer? mpvRenderer,
-  }) : _apple = useAppleMetal ?? (Platform.isMacOS || Platform.isIOS),
+    void Function(int bytes)? debugOnPreparedInputBytes,
+  }) : _debugOnPreparedInputBytes = debugOnPreparedInputBytes,
+       _apple = useAppleMetal ?? (Platform.isMacOS || Platform.isIOS),
        _anime4kMetalRenderer = anime4kMetalRenderer ?? _renderAppleAnime4k,
        _bundledAnime4kDirectory =
            bundledAnime4kDirectory ?? resolveBundledAnime4kPreviewDirectory,
@@ -130,6 +132,7 @@ final class DefaultUpscalingPreviewRenderer
   final String Function() _mpvLibrary;
   final Directory _tempRoot;
   final UpscalingPreviewMpvRenderer _mpvRenderer;
+  final void Function(int bytes)? _debugOnPreparedInputBytes;
   Future<void> _tail = Future<void>.value();
 
   @override
@@ -185,6 +188,7 @@ final class DefaultUpscalingPreviewRenderer
           UpscalingPreviewUnavailable.invalidInput,
         );
       }
+      _debugOnPreparedInputBytes?.call(prepared.input.lengthInBytes);
       final anime4k = request.engine == UpscalingEngine.anime4k;
       final chain = anime4k ? await _anime4kChain(request) : null;
       if (cancelled()) return _cancelled;
@@ -221,7 +225,7 @@ final class DefaultUpscalingPreviewRenderer
       final input = File(
         p.join(scratch.path, apple ? 'sample.png' : 'sample.y4m'),
       );
-      await input.writeAsBytes(prepared.input);
+      await _writePreparedInput(input, prepared);
       if (cancelled()) return _cancelled;
       final Uint8List? filtered;
       if (apple) {
@@ -367,6 +371,7 @@ bool _neverCancelled() => false;
 typedef _Anime4kSource = ({String directory, Anime4kPipeline pipeline});
 typedef _Preparation = ({
   Uint8List input,
+  int yuvFrameOffset,
   Uint8List original,
   int width,
   int height,
@@ -437,8 +442,10 @@ Future<_Preparation?> _prepare(
   final width = srcW * scale;
   final height = srcH * scale;
   final png = apple || scale == 1 ? img.encodePng(rgb, level: 2) : null;
+  final yuv = apple ? null : _stillYuv444(rgb);
   return (
-    input: apple ? png! : _stillYuv444(rgb),
+    input: apple ? png! : yuv!.bytes,
+    yuvFrameOffset: yuv?.frameOffset ?? 0,
     // Both halves start from the same source. Off has only presentation
     // Lanczos; it is not JPEG/bilinear on one side and RGB on the other.
     original: scale == 1
@@ -449,17 +456,38 @@ Future<_Preparation?> _prepare(
   );
 }, debugName: 'Prepare upscaling sample');
 
+const _stillWarmupFrameCount = 5;
+
+Future<void> _writePreparedInput(File input, _Preparation prepared) async {
+  if (prepared.yuvFrameOffset == 0) {
+    await input.writeAsBytes(prepared.input);
+    return;
+  }
+  // Repeat the exact same frame on disk, rather than materializing every
+  // duplicate in Dart. Bound the live payload through sequential writes.
+  final file = await input.open(mode: FileMode.write);
+  try {
+    await file.writeFrom(prepared.input);
+    for (var n = 1; n < _stillWarmupFrameCount; n++) {
+      await file.writeFrom(prepared.input, prepared.yuvFrameOffset);
+    }
+  } finally {
+    await file.close();
+  }
+}
+
 /// One still sample in full-range BT.601 YUV, without chroma subsampling.
 /// This keeps the preview color conversion explicit and reproducible.
-Uint8List _stillYuv444(img.Image input) {
+({Uint8List bytes, int frameOffset}) _stillYuv444(img.Image input) {
   final header = ascii.encode(
     'YUV4MPEG2 W${input.width} H${input.height} F24:1 Ip A1:1 C444 XCOLORRANGE=FULL\n',
   );
   final size = input.width * input.height;
   final frameHeader = ascii.encode('FRAME\n');
-  final frame = Uint8List(frameHeader.length + size * 3)
-    ..setAll(0, frameHeader);
-  var i = frameHeader.length;
+  final frame = Uint8List(header.length + frameHeader.length + size * 3)
+    ..setAll(0, header)
+    ..setAll(header.length, frameHeader);
+  var i = header.length + frameHeader.length;
   for (final pixel in input) {
     final r = pixel.r;
     final g = pixel.g;
@@ -476,13 +504,7 @@ Uint8List _stillYuv444(img.Image input) {
   // A finite warm-up sequence of this *same* raster. Some libmpv/GL drivers
   // clear the first managed frame while the texture becomes valid. There is
   // no motion or ongoing second video; return after the first valid readback.
-  const maxFrames = 5;
-  final clip = Uint8List(header.length + maxFrames * frame.length)
-    ..setAll(0, header);
-  for (var n = 0; n < maxFrames; n++) {
-    clip.setAll(header.length + n * frame.length, frame);
-  }
-  return clip;
+  return (bytes: frame, frameOffset: header.length);
 }
 
 bool _verifyPair(
@@ -509,12 +531,16 @@ bool _verifyPair(
   var max = 0;
   var originalMin = 255;
   var originalMax = 0;
+  // getPixel can reposition the existing reference view. Consume its
+  // channels before moving it again instead of allocating one per pixel.
+  img.Pixel? referencePixel;
   for (final pixel in enhanced) {
     if (pixel.a != 255) return false;
     final luminance = pixel.luminance.toInt();
     min = math.min(min, luminance);
     max = math.max(max, luminance);
-    final before = original.getPixel(pixel.x, pixel.y);
+    final before = original.getPixel(pixel.x, pixel.y, referencePixel);
+    referencePixel = before;
     if (before.a != 255) return false;
     final oldLuminance = before.luminance.toInt();
     originalMin = math.min(originalMin, oldLuminance);

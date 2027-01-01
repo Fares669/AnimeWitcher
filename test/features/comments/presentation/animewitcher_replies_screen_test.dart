@@ -392,6 +392,123 @@ void main() {
     });
   }
 
+  for (final showParent in [false, true]) {
+    testWidgets(
+      'reply tag metadata does not rebuild the thread (parent=$showParent)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 1300);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final replies = [otherReply, secondReply, ownReply];
+        final service = _FakeAccountService(comments: [parent], replies: replies);
+        await tester.pumpWidget(
+          _app(
+            service: service,
+            theme: AppTheme.createPaletteTheme(AppTheme.oceanPalette),
+            home: AnimeWitcherRepliesScreen(
+              parentComment: parent,
+              showParent: showParent,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final field = find.byType(TextField);
+        Finder mention(AnimeWitcherComment reply) =>
+            find.byKey(ValueKey<String>('reply-mention-${reply.path}'));
+        await tester.enterText(field, 'رد مختصر');
+        await tester.pumpAndSettle();
+        final editor = tester.widget<TextField>(field);
+        final controller = editor.controller!;
+        final focus = editor.focusNode!;
+        expect(focus.hasPrimaryFocus, isTrue);
+        expect(editor.textDirection, TextDirection.rtl);
+        // The signed-in author's own reply is not mentionable.
+        await tester.tap(mention(ownReply));
+        await tester.pumpAndSettle();
+        expect(controller.text, 'رد مختصر');
+        await tester.showKeyboard(field);
+        await tester.pumpAndSettle();
+        expect(focus.hasPrimaryFocus, isTrue);
+        final screen = tester.element(find.byType(AnimeWitcherRepliesScreen));
+        final bodies = [
+          for (final reply in replies) find.text(reply.text),
+          if (showParent) find.text(parent.text),
+        ];
+        final bodyElements = {for (final body in bodies) tester.element(body)};
+        final bounds = [for (final body in bodies) tester.getRect(body)];
+        final fieldBounds = tester.getRect(field);
+        final list = tester.widget<ListView>(find.byType(ListView));
+        final offset = list.controller!.offset;
+        var screenBuilds = 0;
+        var bodyBuilds = 0;
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previous?.call(element, builtOnce);
+          if (identical(element, screen)) screenBuilds++;
+          if (bodyElements.contains(element)) bodyBuilds++;
+        };
+        const iterations = 4;
+        const draft = 'رد مختصر';
+        const baseline = bool.fromEnvironment('REPLY_TAG_METADATA_BASELINE');
+        try {
+          for (var i = 0; i < iterations; i++) {
+            final reply = replies[i % 2];
+            await tester.tap(mention(reply));
+            await tester.pumpAndSettle();
+            final taggedText = '$draft@${reply.userName} ';
+            expect(controller.value, TextEditingValue(
+              text: taggedText,
+              selection: TextSelection.collapsed(offset: taggedText.length),
+            ));
+            expect(focus.hasPrimaryFocus, isTrue);
+            // Actual native IME editing: removing @ clears the user tag but
+            // must not reset the composing region, caret or thread children.
+            const edited = TextEditingValue(
+              text: draft,
+              selection: TextSelection.collapsed(offset: 2),
+              composing: TextRange(start: 0, end: 2),
+            );
+            tester.testTextInput.updateEditingValue(edited);
+            await tester.pumpAndSettle();
+            expect(controller.value, edited);
+            expect(focus.hasPrimaryFocus, isTrue);
+            expect(tester.widget<TextField>(field).controller, same(controller));
+            expect(tester.widget<TextField>(field).focusNode, same(focus));
+            expect(tester.getRect(field), fieldBounds);
+            expect(list.controller!.offset, offset);
+            for (var j = 0; j < bodies.length; j++) {
+              expect(tester.getRect(bodies[j]), bounds[j]);
+            }
+          }
+          debugPrint(
+            'REPLY_TAG_METADATA parent=$showParent edits=${iterations * 2} '
+            'screen_builds=$screenBuilds body_builds=$bodyBuilds '
+            'mounted_bodies=${bodies.length}',
+          );
+          expect(screenBuilds, baseline ? iterations * 2 : 0);
+          expect(bodyBuilds, baseline ? iterations * 2 * bodies.length : 0);
+          expect(service.loadRepliesCalls, 1);
+        } finally {
+          debugOnRebuildDirtyWidget = previous;
+        }
+        await tester.tap(mention(secondReply));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('إرسال'));
+        await tester.pumpAndSettle();
+        expect(service.lastPublishedText, '$draft@${secondReply.userName}');
+        expect(service.lastPublishedUserTagId, secondReply.userId);
+        expect(controller.text, isEmpty);
+        await tester.enterText(field, 'رد بدون تاج');
+        await tester.tap(find.byTooltip('إرسال'));
+        await tester.pumpAndSettle();
+        expect(service.lastPublishedText, 'رد بدون تاج');
+        expect(service.lastPublishedUserTagId, isNull);
+        await tester.pump(const Duration(seconds: 3));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('C022 a new reply survives completion of its predecessor', (
     tester,
   ) async {

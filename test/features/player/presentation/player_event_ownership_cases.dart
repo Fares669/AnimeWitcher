@@ -284,6 +284,115 @@ void _registerEventOwnership() {
     expect(phase(), idle);
   });
 
+  for (final native in [false, true]) {
+    final backend = native ? 'video_view' : 'MediaKit';
+
+    void report(bool buffering, {bool echo = false}) {
+      if (!native) {
+        media.buffer(buffering);
+        return;
+      }
+      // video_view suppresses equal assignments, but a pair of changes in
+      // one microtask can still notify listeners with an unchanged value.
+      if (echo) view.loading.report(!buffering);
+      view.loading.report(buffering);
+    }
+
+    testWidgets('$backend buffering echoes preserve debounce and cache depth', (
+      t,
+    ) async {
+      await open(t, native: native);
+      await scene.trace.own(() async {
+        final watchdogs = scene.trace.armed;
+        report(true);
+        await t.pump();
+        expect(scene.trace.armed, watchdogs + 1);
+        await t.pump(const Duration(milliseconds: 200));
+        report(true, echo: true);
+        await t.pump();
+        expect(driver.currentState.isAdaptiveBufferingActive, isFalse);
+
+        await t.pump(const Duration(milliseconds: 199));
+        expect(phase(), idle);
+        await t.pump(const Duration(milliseconds: 2));
+        expect(phase(), spinner);
+
+        // Independent lifecycle resets still re-arm recovery on the same
+        // continuous buffering signal, without a new overlay timer/stall.
+        driver.setAppBackgrounded(true);
+        driver.setAppBackgrounded(false);
+        report(true, echo: true);
+        await t.pump();
+        expect(scene.trace.armed, watchdogs + 2);
+        expect(driver.currentState.isAdaptiveBufferingActive, isFalse);
+
+        report(false);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 100));
+        report(false, echo: true);
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 99));
+        expect(phase(), spinner);
+        await t.pump(const Duration(milliseconds: 2));
+        expect(phase(), idle);
+
+        // A genuine second depletion still activates adaptive buffering.
+        report(true);
+        await t.pump();
+        expect(driver.currentState.isAdaptiveBufferingActive, isTrue);
+        report(false);
+        await t.pump();
+      });
+    });
+
+    testWidgets('$backend buffering re-arms after first frame and pause', (
+      t,
+    ) async {
+      await open(t, native: native, confirmed: false);
+      report(true);
+      await t.pump();
+      await t.pump(show);
+      expect(phase(), PlaybackUiPhaseKind.bufferingInitial);
+
+      if (native) {
+        view.position.report(_confirmed.inMilliseconds);
+      } else {
+        media.advance(_confirmed);
+      }
+      await _settle(t);
+      expect(driver.hasConfirmedPlaybackFrame, isTrue);
+      expect(phase(), idle);
+
+      report(true, echo: true);
+      await t.pump();
+      await t.pump(show);
+      expect(phase(), spinner);
+      expect(driver.currentState.isAdaptiveBufferingActive, isFalse);
+
+      if (native) {
+        view.playbackState.report(vv.VideoControllerPlaybackState.paused);
+      } else {
+        media.playing.add(false);
+      }
+      await t.pump();
+      expect(phase(), idle);
+      if (native) {
+        view.playbackState.report(vv.VideoControllerPlaybackState.playing);
+      } else {
+        media.playing.add(true);
+      }
+      report(true, echo: true);
+      await t.pump();
+      await t.pump(show);
+      expect(phase(), spinner);
+      expect(driver.currentState.isAdaptiveBufferingActive, isFalse);
+      report(false);
+      await t.pump();
+      await t.pump(hide);
+      expect(phase(), idle);
+    });
+  }
+
   testWidgets(
     'P438 an actual native pause checkpoints once and clears the loader',
     (t) async {
