@@ -361,7 +361,18 @@ class EpisodeWatchRepository {
       mainUrl,
       refresh: true,
     );
-    final states = Map<String, _EpisodeWatchState>.from(_readStates());
+    // Every writer copies the published state map before editing it. Capture
+    // that same stable snapshot here, but only copy when this reconciliation
+    // actually writes a state. An unchanged details refresh needs no clone.
+    var states = _readStates();
+    var changed = false;
+    Map<String, _EpisodeWatchState> writableStates() {
+      if (!changed) {
+        states = Map<String, _EpisodeWatchState>.from(states);
+        changed = true;
+      }
+      return states;
+    }
     final accountUid = _accountService.accountUid;
     // The parent URL is immutable throughout this reconciliation. Resolve it
     // at its first original use so legacy getter/error ordering stays intact
@@ -374,7 +385,6 @@ class EpisodeWatchRepository {
               '${sha256.convert(utf8.encode('$accountUid|${resolveMain()}'))}';
     final firstAccountMerge =
         migrationKey != null && _storageService.getString(migrationKey) != '1';
-    var changed = false;
 
     for (final episode in episodes) {
       final currentKey = _episodeKey(episode);
@@ -397,12 +407,12 @@ class EpisodeWatchRepository {
             episodeUrl: episode.url,
             watched: explicit,
           );
-          states[currentKey] = _EpisodeWatchState(
+          final writable = writableStates();
+          writable[currentKey] = _EpisodeWatchState(
             watched: explicit,
             ownerUid: accountUid,
           );
-          states.remove(legacyKey);
-          changed = true;
+          writable.remove(legacyKey);
         }
         continue;
       }
@@ -421,12 +431,12 @@ class EpisodeWatchRepository {
           episodeUrl: episode.url,
           watched: true,
         );
-        states[currentKey] = _EpisodeWatchState(
+        final writable = writableStates();
+        writable[currentKey] = _EpisodeWatchState(
           watched: true,
           ownerUid: accountUid,
         );
-        states.remove(legacyKey);
-        changed = true;
+        writable.remove(legacyKey);
         continue;
       }
 
@@ -434,16 +444,14 @@ class EpisodeWatchRepository {
         watched: remoteWatched,
         ownerUid: accountUid,
       );
+      // If storedState is null, neither key exists in this private typed
+      // snapshot. An unwatched, absent row therefore has nothing to remove.
       if (storedState != null || remoteWatched) {
         if (states[currentKey] != target || states.containsKey(legacyKey)) {
-          states[currentKey] = target;
-          states.remove(legacyKey);
-          changed = true;
+          final writable = writableStates();
+          writable[currentKey] = target;
+          writable.remove(legacyKey);
         }
-      } else {
-        final removedCurrent = states.remove(currentKey) != null;
-        final removedLegacy = states.remove(legacyKey) != null;
-        if (removedCurrent || removedLegacy) changed = true;
       }
     }
 

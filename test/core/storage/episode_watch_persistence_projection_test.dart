@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -152,6 +153,33 @@ class _ReconcileAccount extends _Account {
   bool isEpisodeWatchedCached(String mainUrl, String episodeUrl) {
     cachedQueries.add((mainUrl, episodeUrl));
     return false;
+  }
+}
+
+class _HoldingReconcileAccount extends _ReconcileAccount {
+  _HoldingReconcileAccount(super.storage, this.holdUrl);
+
+  final String holdUrl;
+  final entered = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> setEpisodeWatched({
+    required String mainUrl,
+    required String episodeUrl,
+    required bool watched,
+    String animeType = 'anime',
+  }) async {
+    await super.setEpisodeWatched(
+      mainUrl: mainUrl,
+      episodeUrl: episodeUrl,
+      watched: watched,
+      animeType: animeType,
+    );
+    if (episodeUrl == holdUrl) {
+      entered.complete();
+      await release.future;
+    }
   }
 }
 
@@ -494,6 +522,260 @@ void main() {
       }
     }
     expect(events, expectedEvents);
+  });
+
+  test('reopened unchanged detail pages retain the complete captured state document', () async {
+    var box = await _temporaryHive();
+    const titles = 20;
+    const perTitle = 30;
+    const storedPerTitle = 25;
+    const total = 2000;
+    const legacy = '{"obsolete":true}';
+    final episodes = List<Episode>.generate(titles * perTitle, _episode);
+    String parent(int page) => '$_title-$page?source=search#result';
+    String marker(int page) => 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_legacyParent(parent(page))}')}';
+
+    final seed = <String, Map<String, dynamic>>{
+      for (var page = 0; page < titles; page++)
+        for (var i = 0; i < storedPerTitle; i++)
+          _key(episodes[page * perTitle + i]): _row(i.isEven, 'owner-a'),
+      // Marks from other titles/accounts remain present and in the same order.
+      for (var i = 0; i < total - titles * storedPerTitle; i++)
+        _key(_episode(10000 + i)): _row(i.isEven, _owner(i).toString().trim()),
+    };
+    expect(seed, hasLength(total));
+    final original = jsonEncode(seed);
+    await box.putAll({
+      _v2: original,
+      _v1: legacy,
+      for (var page = 0; page < titles; page++) marker(page): '1',
+    });
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _ReconcileAccount(storage);
+    final repo = _repository(storage, account);
+
+    // C66_WATCH_NOOP_TRACE_BEGIN
+    for (var page = 0; page < titles; page++) {
+      final start = page * perTitle;
+      account.remote = {
+        for (var i = 0; i < storedPerTitle; i += 2) 'episode-${start + i}',
+      };
+      await repo.reconcileWithCloud(
+        parent(page),
+        episodes.sublist(start, start + perTitle),
+      );
+      expect(box.get(_v2), original);
+      expect(box.get(_v1), legacy);
+    }
+    // C66_WATCH_NOOP_TRACE_END
+
+    expect(storage.reads, [_v2, for (var page = 0; page < titles; page++) marker(page)]);
+    expect(events, [
+      for (var page = 0; page < titles; page++) ...[
+        'remote:${parent(page)}:true:owner-a', 'notify',
+      ],
+    ]);
+    expect(account.pendingQueries, [
+      for (var page = 0; page < titles; page++)
+        for (var i = 0; i < perTitle; i++)
+          (parent(page), episodes[page * perTitle + i].url),
+    ]);
+    expect(account.cachedQueries, [
+      for (var page = 0; page < titles; page++)
+        for (var i = 0; i < perTitle; i++)
+          if (i >= storedPerTitle || i.isOdd)
+            (parent(page), episodes[page * perTitle + i].url),
+    ]);
+    expect(account.pendingQueries, hasLength(600));
+    expect(account.cachedQueries, hasLength(340));
+    debugPrint('C66_WATCH_NOOP_WIRE titles=$titles rows=$total reads=${storage.reads.length} '
+        'pending=${account.pendingQueries.length} cached=${account.cachedQueries.length} '
+        'remoteReads=$titles notifications=$titles writes=0 '
+        'rowsSha=${_digest(original)} eventsSha=${_digest(jsonEncode(events))} '
+        'readsSha=${_digest(jsonEncode(storage.reads))}');
+
+    // A subsequent natural refresh does change one authoritative mark. The
+    // whole prior document is still present, with exactly one updated row.
+    events.clear();
+    storage.reads.clear();
+    account.pendingQueries.clear();
+    account.cachedQueries.clear();
+    account.remote = const <String>{};
+    // C66_WATCH_MUTATION_TRACE_BEGIN
+    await repo.reconcileWithCloud(parent(0), [episodes.first]);
+    // C66_WATCH_MUTATION_TRACE_END
+    final expected = <String, Map<String, dynamic>>{
+      ...seed,
+      _key(episodes.first): _row(false, 'owner-a'),
+    };
+    // Normal persistence rewrites the ownerless/legacy owner values exactly as
+    // the original full state decoder did, including trimmed empty UIDs.
+    final normalized = <String, Map<String, dynamic>>{
+      for (final entry in expected.entries)
+        entry.key: _row(entry.value['watched'] == true,
+          (entry.value['owner_uid'] as String?)?.isEmpty == true
+              ? null : entry.value['owner_uid'] as String?),
+    };
+    final wire = box.get(_v2) as String;
+    expect(wire, jsonEncode(normalized));
+    expect(box.containsKey(_v1), isFalse);
+    expect(storage.reads, [marker(0)]);
+    expect(events, [
+      'remote:${parent(0)}:true:owner-a', 'set:$_v2', 'remove:$_v1', 'notify',
+    ]);
+    expect(account.pendingQueries, [(parent(0), episodes.first.url)]);
+    expect(account.cachedQueries, [(parent(0), episodes.first.url)]);
+    expect(repo.getExplicitState(parent(0), episodes.first), isFalse);
+    debugPrint('C66_WATCH_MUTATION_WIRE rows=$total reads=${storage.reads.length} '
+        'pending=1 cached=1 remoteReads=1 notifications=1 writes=1 '
+        'rowsSha=${_digest(wire)} eventsSha=${_digest(jsonEncode(events))}');
+
+    await box.close();
+    box = await Hive.openBox<dynamic>(StorageService.kSettingsBox);
+    storage.debugBindSettingsBox(box);
+    final restored = _repository(storage, account);
+    expect(box.get(_v2), wire);
+    expect(restored.getExplicitState(parent(0), episodes.first), isFalse);
+    final foreign = _episode(10001);
+    expect(restored.getExplicitState(parent(0), foreign), isNull);
+    account.owner = 'owner-b';
+    expect(restored.getExplicitState(parent(0), foreign), isFalse);
+    expect(restored.getExplicitState(parent(0), episodes.first), isNull);
+    account.owner = null;
+    expect(restored.getExplicitState(parent(0), episodes.first), isFalse);
+  });
+
+  test('held reconciliation keeps the original pre-upload snapshot across another owner write', () async {
+    final box = await _temporaryHive();
+    final first = _episode(0);
+    final second = _episode(1);
+    final original = jsonEncode({
+      _legacyKey(first): _row(true, 'owner-a'),
+      _key(second): _row(false, 'owner-a'),
+    });
+    final marker = 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_canonicalTitle()}')}';
+    await box.putAll({_v2: original, marker: '1'});
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _HoldingReconcileAccount(storage, first.url)
+      ..pendingUrls.add(first.url);
+    final repo = _repository(storage, account);
+
+    final reconcile = repo.reconcileWithCloud(_searchTitle, [first]);
+    try {
+      await account.entered.future.timeout(const Duration(seconds: 5));
+      // The original reconciliation has captured A's pre-loop map, but not
+      // modified it yet. Another owner now publishes an independent new map.
+      expect(box.get(_v2), original);
+      account.owner = 'owner-b';
+      await repo.setWatched(_searchTitle, second, true);
+      expect(repo.getExplicitState(_searchTitle, second), isTrue);
+      expect(box.get(_v2), jsonEncode({
+        _legacyKey(first): _row(true, 'owner-a'),
+        _key(second): _row(true, 'owner-b'),
+      }));
+    } finally {
+      account.release.complete();
+      await reconcile;
+    }
+
+    // Preserve the original snapshot's existing late-write behavior; do not
+    // re-read B's newer map or retag A's pending upload on resumption.
+    expect(box.get(_v2), jsonEncode({
+      _key(second): _row(false, 'owner-a'),
+      _key(first): _row(true, 'owner-a'),
+    }));
+    expect(storage.reads, [_v2, marker]);
+    expect(events, [
+      'remote:$_searchTitle:true:owner-a',
+      'cloud:$_searchTitle:${first.url}:true:owner-a:anime',
+      'set:$_v2', 'remove:$_v1', 'notify',
+      'cloud:$_searchTitle:${second.url}:true:owner-b:anime',
+      'set:$_v2', 'remove:$_v1', 'notify',
+    ]);
+    expect(repo.getExplicitState(_searchTitle, first), isNull);
+    expect(repo.getExplicitState(_searchTitle, second), isNull);
+    account.owner = 'owner-a';
+    expect(repo.getExplicitState(_searchTitle, first), isTrue);
+    expect(repo.getExplicitState(_searchTitle, second), isFalse);
+  });
+
+  test('colliding current and legacy digest still assigns then removes on every matching row', () async {
+    final box = await _temporaryHive();
+    final episode = _episode(0);
+    final sameKey = _legacyKey(episode);
+    final marker = 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_canonicalTitle()}')}';
+    await box.putAll({
+      _v2: jsonEncode({sameKey: _row(true, 'owner-a')}),
+      marker: '1',
+    });
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events);
+    final account = _ReconcileAccount(storage)..remote = {'episode-0'};
+    final repo = EpisodeWatchRepository.test(
+      storage, HistoryRepository(storage, account), account,
+      () => events.add('notify'),
+      v2Digest: (_) => sameKey,
+    );
+    await repo.reconcileWithCloud(_searchTitle, [episode, episode]);
+    expect(box.get(_v2), '{}');
+    expect(events, ['remote:$_searchTitle:true:owner-a', 'set:$_v2', 'remove:$_v1', 'notify']);
+    expect(repo.getExplicitState(_searchTitle, episode), isNull);
+
+    events.clear();
+    account.remote = const <String>{};
+    // Neither key exists: the old two removes were genuine no-ops.
+    await repo.reconcileWithCloud(_searchTitle, [episode, episode]);
+    expect(box.get(_v2), '{}');
+    expect(events, ['remote:$_searchTitle:true:owner-a', 'notify']);
+    expect(account.pendingQueries, hasLength(4));
+    expect(account.cachedQueries, hasLength(2));
+  });
+
+  test('reconciliation persistence failures keep the old published-cache order', () async {
+    final box = await _temporaryHive();
+    final episode = _episode(0);
+    final original = jsonEncode({_key(episode): _row(false, 'owner-a')});
+    final marker = 'episode_watch_cloud_migrated_v1:'
+        '${_digest('owner-a|${_canonicalTitle()}')}';
+    const legacy = '{"obsolete":true}';
+    await box.putAll({_v2: original, _v1: legacy, marker: '1'});
+    final events = <String>[];
+    final storage = _ReconcileStorage(box, events)..failSetKey = _v2;
+    final account = _ReconcileAccount(storage)..remote = {'episode-0'};
+    final repo = _repository(storage, account);
+    await expectLater(repo.reconcileWithCloud(_searchTitle, [episode]),
+        throwsA(same(storage.failure)));
+    expect(box.get(_v2), original);
+    expect(box.get(_v1), legacy);
+    expect(repo.getExplicitState(_searchTitle, episode), isTrue);
+    expect(events, ['remote:$_searchTitle:true:owner-a']);
+
+    // The original code published the changed cache before failed I/O. A
+    // matched refresh now only notifies, rather than rewriting the old disk.
+    storage.failSetKey = null;
+    await repo.reconcileWithCloud(_searchTitle, [episode]);
+    expect(box.get(_v2), original);
+    expect(box.get(_v1), legacy);
+    expect(events, ['remote:$_searchTitle:true:owner-a',
+      'remote:$_searchTitle:true:owner-a', 'notify']);
+
+    storage.failRemoveKey = _v1;
+    account.remote = const <String>{};
+    await expectLater(repo.reconcileWithCloud(_searchTitle, [episode]),
+        throwsA(same(storage.failure)));
+    expect(box.get(_v2), original);
+    expect(box.get(_v1), legacy);
+    expect(repo.getExplicitState(_searchTitle, episode), isFalse);
+    expect(events, ['remote:$_searchTitle:true:owner-a',
+      'remote:$_searchTitle:true:owner-a', 'notify',
+      'remote:$_searchTitle:true:owner-a', 'set:$_v2']);
   });
 
   test('lazy reconciliation parent resolution preserves null-owner and legacy getter ordering', () async {

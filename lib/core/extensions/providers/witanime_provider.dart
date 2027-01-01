@@ -881,23 +881,28 @@ class WitanimeProvider extends AnimeWitcherProvider {
   ) {
     final uri = _siteUri(raw, base);
     if (uri == null) return null;
-    final parts = uri.pathSegments.toList();
-    if (parts.isNotEmpty && parts.last.isEmpty) parts.removeLast();
-    if (parts.any(
-      (segment) =>
-          segment.isEmpty ||
+    // Uri already owns the decoded list. Ignore exactly one final empty
+    // segment without copying or changing validation of the remaining path.
+    final parts = uri.pathSegments;
+    final length = parts.isNotEmpty && parts.last.isEmpty
+        ? parts.length - 1
+        : parts.length;
+    for (var index = 0; index < length; index++) {
+      final segment = parts[index];
+      if (segment.isEmpty ||
           segment.contains('/') ||
           segment.contains(r'\') ||
           segment == '.' ||
-          segment == '..',
-    )) {
-      return null;
+          segment == '..') {
+        return null;
+      }
     }
-    final (movie, slug, watch) = switch (parts) {
-      ['anime', final slug] => (false, slug, false),
-      ['movie', final slug] => (true, slug, false),
-      ['watch', 'movie', final slug] => (true, slug, true),
-      ['watch', final slug, _] => (false, slug, true),
+    final (movie, slug, watch) = switch (length) {
+      2 when parts[0] == 'anime' => (false, parts[1], false),
+      2 when parts[0] == 'movie' => (true, parts[1], false),
+      3 when parts[0] == 'watch' && parts[1] == 'movie' =>
+        (true, parts[2], true),
+      3 when parts[0] == 'watch' => (false, parts[1], true),
       _ => (false, '', false),
     };
     if (slug.isEmpty) return null;
@@ -908,7 +913,11 @@ class WitanimeProvider extends AnimeWitcherProvider {
         pathSegments: [movie ? 'movie' : 'anime', slug],
       ),
       watch: watch
-          ? Uri(scheme: 'https', host: _origin.host, pathSegments: parts)
+          ? Uri(
+              scheme: 'https',
+              host: _origin.host,
+              pathSegments: length == parts.length ? parts : parts.take(length),
+            )
           : null,
       movie: movie,
     );
