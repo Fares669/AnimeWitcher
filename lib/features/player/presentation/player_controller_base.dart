@@ -1837,8 +1837,8 @@ class PlayerController extends Notifier<PlayerState> {
 
       if (!isSkipCurrent()) return;
 
-      // 2b. IntroDB, reached through the ids ani.zip keeps against the
-      // MyAnimeList one. It is a separate database from AniSkip — where
+      // 2b. IntroDB, reached through exact local AniMap IDs or the ani.zip
+      // fallback for the MyAnimeList work. It is separate from AniSkip — where
       // AniSkip waits for a viewer to submit an episode, this one carries
       // the licensed catalogue — and anime never reached it before, because
       // no anime source hands out a TMDB or IMDb id.
@@ -1846,7 +1846,11 @@ class PlayerController extends Notifier<PlayerState> {
         try {
           final ids = await ref
               .read(animeIdMappingsProvider)
-              .byMalId(resolvedMalId);
+              .byMalId(
+                resolvedMalId,
+                aniListId: aniListId,
+                isMovie: isMovie,
+              );
           if (!isSkipCurrent()) return;
           if (ids != null && (ids.imdbId != null || ids.tmdbId != null)) {
             final durationSec = await lookupDuration();
@@ -1863,13 +1867,13 @@ class PlayerController extends Notifier<PlayerState> {
             if (!isSkipCurrent()) return;
             if (kDebugMode) {
               _debugPrint(
-                'IntroDB via ani.zip ($ids) returned '
+                'IntroDB via catalog mapping ($ids) returned '
                 '${introDbSegments.length} segments',
               );
             }
           }
         } catch (e) {
-          if (kDebugMode) _debugPrint('IntroDB via ani.zip error: $e');
+          if (kDebugMode) _debugPrint('IntroDB via catalog mapping error: $e');
         }
       }
     } else {

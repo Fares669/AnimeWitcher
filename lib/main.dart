@@ -45,6 +45,7 @@ import 'shared/widgets/loading_indicator.dart';
 import 'features/settings/presentation/general_settings_provider.dart';
 import 'core/account/account_providers.dart';
 import 'core/services/app_diagnostics.dart';
+import 'core/services/animap_service.dart';
 
 /// Observes the existing foreground sync without adding requests or retries.
 @visibleForTesting
@@ -198,6 +199,7 @@ class AppRoot extends StatefulWidget {
       _setupAlwaysOnTop = null,
       _warmHeaderBackdrop = AppProgressiveHeaderBackdrop.preload,
       _probeArtwork = probeMalArtworkUnreachable,
+      _launchAniMap = refreshProcessAniMapOnLaunch,
       _application = const MyApp();
 
   @visibleForTesting
@@ -209,15 +211,18 @@ class AppRoot extends StatefulWidget {
     Future<void> Function()? setupDisplay,
     Future<void> Function(bool)? setupAlwaysOnTop,
     Future<void> Function()? warmHeaderBackdrop,
+    Future<void> Function()? launchAniMap,
   }) : _setupDisplay = setupDisplay,
        _setupAlwaysOnTop = setupAlwaysOnTop,
-       _warmHeaderBackdrop = warmHeaderBackdrop;
+       _warmHeaderBackdrop = warmHeaderBackdrop,
+       _launchAniMap = launchAniMap;
 
   final StorageService? _storage;
   final Future<void> Function()? _setupDisplay;
   final Future<void> Function(bool)? _setupAlwaysOnTop;
   final Future<void> Function()? _warmHeaderBackdrop;
   final Future<bool?> Function({required Duration timeout}) _probeArtwork;
+  final Future<void> Function()? _launchAniMap;
   final Widget _application;
 
   @override
@@ -311,6 +316,15 @@ class _AppRootState extends State<AppRoot> {
         setState(() {
           _initialized = true;
         });
+        // Public ID metadata is optional. Storage and the first real UI
+        // frame are ready before any cold-launch refresh, never await it.
+        final launchAniMap = widget._launchAniMap;
+        if (launchAniMap != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            unawaited(Future<void>.sync(launchAniMap).catchError((Object _) {}));
+          });
+        }
       }
     } catch (e, stack) {
       if (mounted) {

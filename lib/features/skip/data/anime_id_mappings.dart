@@ -13,18 +13,27 @@ import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../core/network/dio_client_provider.dart';
+import '../../../core/services/animap_service.dart';
 import '../../../core/storage/storage_service.dart';
 import 'skip_id_persistence.dart';
 
 part 'anime_id_mappings.g.dart';
 
 class AnimeIds {
-  const AnimeIds({this.imdbId, this.tmdbId, this.tvdbId, this.aniListId});
+  const AnimeIds({
+    this.imdbId,
+    this.tmdbId,
+    this.tvdbId,
+    this.aniListId,
+    this.tmdbType,
+  });
 
   final String? imdbId;
   final int? tmdbId;
   final int? tvdbId;
   final int? aniListId;
+  /// Known only for a typed catalogue result, never inferred from ani.zip.
+  final AniMapMediaType? tmdbType;
 
   bool get isEmpty =>
       imdbId == null && tmdbId == null && tvdbId == null && aniListId == null;
@@ -55,6 +64,7 @@ class AnimeIds {
     if (tmdbId != null) 'tmdb': tmdbId,
     if (tvdbId != null) 'tvdb': tvdbId,
     if (aniListId != null) 'anilist': aniListId,
+    if (tmdbType != null) 'tmdbType': tmdbType!.name,
   };
 
   static AnimeIds? fromJson(Object? raw) {
@@ -64,6 +74,11 @@ class AnimeIds {
       tmdbId: _int(raw['tmdb']),
       tvdbId: _int(raw['tvdb']),
       aniListId: _int(raw['anilist']),
+      tmdbType: switch (raw['tmdbType']) {
+        'tv' => AniMapMediaType.tv,
+        'movie' => AniMapMediaType.movie,
+        _ => null,
+      },
     );
     return ids.isEmpty ? null : ids;
   }
@@ -75,10 +90,11 @@ class AnimeIds {
 }
 
 class AnimeIdMappings {
-  AnimeIdMappings(this._dio, [this._storage]);
+  AnimeIdMappings(this._dio, [this._storage, this._aniMap]);
 
   final Dio _dio;
   final StorageService? _storage;
+  final AniMapService? _aniMap;
 
   static const String _endpoint = 'https://api.ani.zip/mappings';
   static const String _storageKey = 'anime_id_mappings_json';
@@ -88,8 +104,69 @@ class AnimeIdMappings {
   static final LinkedHashMap<int, AnimeIds?> _cache =
       LinkedHashMap<int, AnimeIds?>();
 
-  /// The other services' ids for the anime with this MyAnimeList id.
-  Future<AnimeIds?> byMalId(int malId) async {
+  /// Only an unambiguous typed target is authoritative locally. For a
+  /// playback query, require the known movie/TV kind and no shared TMDB work
+  /// across MAL rows: that ID alone could not prove the season coordinates.
+  AnimeIds? _fromAniMap(AniMapMatch? match, {bool? isMovie, int? aniListId}) {
+    if (match == null) return null;
+    final target = match.tmdb.length == 1 ? match.tmdb.single : null;
+    final validTarget = target != null && (isMovie == null ||
+        (!target.sharedAcrossMal &&
+         target.type == (isMovie ? AniMapMediaType.movie : AniMapMediaType.tv)));
+    final selected = validTarget ? target : null;
+    final ids = AnimeIds(
+      tmdbId: selected?.id,
+      tmdbType: selected?.type,
+      tvdbId: match.tvdbIds.length == 1 ? match.tvdbIds.single : null,
+      aniListId: aniListId ??
+          (match.aniListIds.length == 1 ? match.aniListIds.single : null),
+    );
+    return ids.isEmpty ? null : ids;
+  }
+
+  /// The other services' IDs for a known MAL work. The public local catalogue
+  /// is checked before network/LRU fallback, but never added to the legacy
+  /// cache: a new snapshot can correct a mapping on the next launch.
+  Future<AnimeIds?> byMalId(
+    int malId, {
+    int? aniListId,
+    bool? isMovie,
+  }) async {
+    if (malId <= 0) return null;
+    final service = _aniMap;
+    final match = service == null
+        ? null
+        : await service.lookup(malId: malId, aniListId: aniListId);
+    final local = _fromAniMap(match, isMovie: isMovie, aniListId: aniListId);
+    if (local?.tmdbId != null) return local;
+    // TVDB-only or ambiguous TMDB rows must not disable the existing IMDb/
+    // TMDB fallback. Keep the previous resolver and its own caches intact.
+    return await _legacyByMalId(malId) ?? local;
+  }
+
+  /// Direct AniList lookup uses only a unique local identity. If the export
+  /// cannot prove it, retain ani.zip's public external-ID lookup.
+  Future<AnimeIds?> byAniListId(int aniListId, {bool? isMovie}) async {
+    if (aniListId <= 0) return null;
+    final service = _aniMap;
+    final match = service == null
+        ? null
+        : await service.lookup(aniListId: aniListId);
+    final local = _fromAniMap(match, isMovie: isMovie, aniListId: aniListId);
+    if (local?.tmdbId != null) return local;
+    if (match != null) return await _legacyByMalId(match.malId) ?? local;
+    try {
+      final response = await _dio.get<Map<String, dynamic>>(
+        _endpoint,
+        queryParameters: <String, dynamic>{'anilist_id': aniListId},
+      );
+      return AnimeIds.parse(response.data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<AnimeIds?> _legacyByMalId(int malId) async {
     if (malId <= 0) return null;
     if (_cache.containsKey(malId)) {
       final hit = _cache.remove(malId);
@@ -139,5 +216,6 @@ AnimeIdMappings animeIdMappings(Ref ref) {
   return AnimeIdMappings(
     ref.watch(dioClientProvider),
     ref.watch(storageServiceProvider),
+    ref.watch(aniMapServiceProvider),
   );
 }

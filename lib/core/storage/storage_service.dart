@@ -24,6 +24,7 @@ import 'library_category.dart';
 import 'scoped_cache_files.dart';
 
 import '../domain/entity/multimedia_item.dart';
+import '../services/animap_service.dart';
 import '../services/download_concurrency.dart';
 import '../services/download_parallel.dart';
 import '../services/download_v2/download_v2_identity.dart';
@@ -2690,6 +2691,13 @@ class StorageService {
         await extDir.delete(recursive: true);
       }
 
+      // The public mapping database lives in Application Support, not the
+      // eager settings or image cache. A full reset removes it too.
+      try {
+        await clearProcessAniMapCache(supportDir);
+      } catch (_) {
+        // Failure clearing optional metadata must not block the reset.
+      }
       // Clear preferences and local databases.
       await clearPreferences();
 

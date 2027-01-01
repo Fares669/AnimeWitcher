@@ -470,7 +470,7 @@ class _IntroDb extends Fake implements IntroDbService {
 
 class _SkipMappings extends Fake implements AnimeIdMappings {
   @override
-  Future<AnimeIds?> byMalId(int malId) async =>
+  Future<AnimeIds?> byMalId(int malId, {int? aniListId, bool? isMovie}) async =>
       const AnimeIds(imdbId: 'ttTest');
 }
 
