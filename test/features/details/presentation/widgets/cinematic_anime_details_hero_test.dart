@@ -270,6 +270,7 @@ void main() {
   for (final result in [
     'decoded logo',
     'no logo',
+    'absent then late logo',
     'decode failure',
     'lookup timeout',
     'decode timeout',
@@ -288,6 +289,7 @@ void main() {
       });
       const logoUrl = 'https://artwork.fixture.invalid/cinemeta-logo.png';
       final lookup = Completer<AnimeHeroArtwork>();
+      var lookupResult = lookup.future;
       final decoded = Completer<ImageInfo>();
       final item = MultimediaItem(
         title: 'The long title of this anime occupies multiple lines',
@@ -311,7 +313,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            animeHeroArtworkProvider.overrideWith((_, _) => lookup.future),
+            animeHeroArtworkProvider.overrideWith((_, _) => lookupResult),
           ],
           child: MaterialApp(
             builder: (context, child) => MediaQuery(
@@ -344,17 +346,18 @@ void main() {
       expect(find.byKey(_logo), findsNothing);
       expect(opacityKey, findsNothing);
 
+      final absent = result == 'no logo' || result == 'absent then late logo';
       if (result == 'lookup timeout') {
         await tester.pump(const Duration(seconds: 15));
         await tester.pump();
       } else {
         lookup.complete((
-          logoUrl: result == 'no logo' ? null : logoUrl,
+          logoUrl: absent ? null : logoUrl,
           bannerUrl: null,
         ));
         await tester.pump();
         await tester.pump();
-        if (result != 'no logo') {
+        if (!absent) {
           // A URL is not a decoded image: the original title must stay
           // invisible throughout the second, independent loading stage.
           expect(find.byKey(_title), findsNothing);
@@ -398,6 +401,21 @@ void main() {
           lookup.complete((logoUrl: logoUrl, bannerUrl: null));
         }
         decoded.complete(_frame(portrait: false));
+        await tester.pump();
+        expect(find.byKey(_title), findsOneWidget);
+        expect(find.byKey(_logo), findsNothing);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.byKey(_title), findsOneWidget);
+        expect(find.byKey(_logo), findsNothing);
+        expect(opacity(), 1);
+      }
+      if (result == 'absent then late logo') {
+        final container = ProviderScope.containerOf(tester.element(slot));
+        final provider = animeHeroArtworkProvider(animeHeroArtworkRequest(item));
+        lookupResult = Future.value((logoUrl: logoUrl, bannerUrl: null));
+        decoded.complete(_frame(portrait: false));
+        container.invalidate(provider);
+        expect((await container.read(provider.future)).logoUrl, logoUrl);
         await tester.pump();
         expect(find.byKey(_title), findsOneWidget);
         expect(find.byKey(_logo), findsNothing);

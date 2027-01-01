@@ -588,11 +588,16 @@ class _CinematicTitleState extends State<_CinematicTitle> {
 
   Timer? _deadline;
   bool _expired = false;
+  bool _titleCommitted = false;
   double? _devicePixelRatio;
 
   void _restartDeadline() {
     _answered();
-    if (_expired || (!widget.lookupPending && widget.logoUrl == null)) return;
+    if (_expired ||
+        _titleCommitted ||
+        (!widget.lookupPending && widget.logoUrl == null)) {
+      return;
+    }
     // A hung lookup or decoder is a failed attempt, not an indefinitely
     // blank title. Once the fallback is visible for this work, a late
     // response must not hide or replace it. A new work gets a new key.
@@ -695,6 +700,11 @@ class _CinematicTitleState extends State<_CinematicTitle> {
           ),
         );
       }
+      // A definitive text answer stays visible for the lifetime of this
+      // work. A catalogue refresh can improve the next visit, without
+      // flashing between text and a logo already after reveal.
+      _titleCommitted = true;
+      _answered();
       return _reveal(
         'text:${widget.title}',
         Text(
@@ -710,7 +720,7 @@ class _CinematicTitleState extends State<_CinematicTitle> {
 
     final url = widget.logoUrl;
     Widget content;
-    if (_expired) {
+    if (_expired || _titleCommitted) {
       content = fallback();
     } else if (url != null) {
       final pixelsPerPoint = MediaQuery.devicePixelRatioOf(context) * 1.25;
@@ -728,6 +738,7 @@ class _CinematicTitleState extends State<_CinematicTitle> {
         excludeFromSemantics: true,
         filterQuality: FilterQuality.medium,
         frameBuilder: (context, child, frame, _) {
+          if (_titleCommitted) return fallback();
           if (frame == null) return const SizedBox.shrink();
           _answered();
           return _reveal(
