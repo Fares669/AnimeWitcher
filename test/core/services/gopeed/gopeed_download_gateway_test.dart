@@ -680,16 +680,18 @@ GopeedTask? _c74SelectRow(
   required bool keepMatch,
 }) => GopeedTask.fromJsonForAwId(row, taskId, keepMatch: keepMatch);
 
-Map<String, dynamic> _c74Row(String id, Object? label) => {
+Map<String, dynamic> _c74Row(String id, Object? label) => <String, dynamic>{
   'id': id,
   'name': id,
   'protocol': 'http',
   'status': 'done',
-  'meta': {
-    'req': {
-      'labels': {kGopeedAwTaskIdLabel: label},
+  // Raw JSON rows are intentionally heterogeneous. The malformed controls
+  // must reach the actual response decoder, not fail at fixture map writes.
+  'meta': <String, dynamic>{
+    'req': <String, dynamic>{
+      'labels': <String, dynamic>{kGopeedAwTaskIdLabel: label},
     },
-    'opts': {'size': 70},
+    'opts': <String, dynamic>{'size': 70},
   },
 };
 
