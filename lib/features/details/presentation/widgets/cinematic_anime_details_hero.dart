@@ -8,6 +8,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/network/poster_cache.dart';
+import '../../../../core/services/anime_clear_logo_candidates.dart';
 import '../../../../core/services/artwork_fallback_service.dart';
 import '../../../../core/services/notification_service.dart';
 import '../../../../core/utils/artwork_quality.dart';
@@ -16,6 +17,7 @@ import '../../../../core/utils/image_fallbacks.dart';
 import '../../../../core/utils/localized_text.dart';
 import '../../../../core/utils/storyblok_image.dart';
 import '../../../../core/utils/window_controls_inset.dart';
+import '../../../../shared/widgets/cinematic_logo_sequence.dart';
 import '../../../../shared/widgets/mouse_drag_refresh_indicator.dart';
 import '../../../../shared/widgets/shimmer_placeholder.dart';
 import 'premium_details_widgets.dart';
@@ -84,17 +86,27 @@ class _CinematicAnimeDetailsHeroState
     final title = catalogDisplayTitle(context, item);
     final titlePending =
         widget.detailsLoading && (title.trim().isEmpty || title == item.url);
-    final artwork = ref.watch(
-      animeHeroArtworkProvider(animeHeroArtworkRequest(item)),
-    );
-    // Only Cinemeta supplies cinematic title art. Keep a successfully
-    // resolved logo during a background refresh, but never flash a title
-    // while the first lookup (or unresolved catalogue metadata) is pending.
+    final plan = ref.watch(animeClearLogoPlanProvider);
+    final work = animeClearLogoWork(item);
+    final request = work.artwork;
+    final useExternal =
+        plan.usesExternalSources &&
+        (request.malId != null ||
+            request.aniListId != null ||
+            request.imdbId != null);
+    final artwork = plan.pending || useExternal
+        ? null
+        : ref.watch(animeHeroArtworkProvider(request));
+    // Keep an already decoded logo through a background catalogue refresh.
+    // The title slot remains reserved until settings and artwork settle.
     final logo = AppImageFallbacks.optional(
-      artwork.hasValue ? artwork.value?.logoUrl : null,
+      artwork?.hasValue == true ? artwork?.value?.logoUrl : null,
     );
-    final lookupPending = logo == null &&
-        ((artwork.isLoading && !artwork.hasError) || widget.detailsLoading);
+    final lookupPending =
+        logo == null &&
+        (plan.pending ||
+            (artwork?.isLoading == true && artwork?.hasError != true) ||
+            widget.detailsLoading);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -151,7 +163,8 @@ class _CinematicAnimeDetailsHeroState
                         onLongPress: titlePending
                             ? null
                             : () => _copyTitle(context, title),
-                        excludeSemantics: true,
+                        explicitChildNodes: useExternal,
+                        excludeSemantics: !useExternal,
                         child: GestureDetector(
                           onLongPress: titlePending
                               ? null
@@ -163,11 +176,17 @@ class _CinematicAnimeDetailsHeroState
                               widthFactor: 1,
                               heightFactor: 1,
                               child: _CinematicTitle(
-                                key: ValueKey((item.provider, item.url)),
+                                key: ValueKey((
+                                  item.provider,
+                                  item.url,
+                                  plan.revision,
+                                )),
                                 title: title,
                                 titlePending: titlePending,
                                 lookupPending: lookupPending,
                                 logoUrl: logo,
+                                externalWork: useExternal ? work : null,
+                                plan: plan,
                                 width: math.min(
                                   compact ? 330.0 : 480.0,
                                   available * 0.82,
@@ -563,6 +582,8 @@ class _CinematicTitle extends StatefulWidget {
     required this.titlePending,
     required this.lookupPending,
     required this.logoUrl,
+    required this.externalWork,
+    required this.plan,
     required this.width,
     required this.fallbackWidth,
     required this.height,
@@ -573,6 +594,8 @@ class _CinematicTitle extends StatefulWidget {
   final bool titlePending;
   final bool lookupPending;
   final String? logoUrl;
+  final AnimeClearLogoWork? externalWork;
+  final AnimeClearLogoPlan plan;
   final double width;
   final double fallbackWidth;
   final double height;
@@ -595,6 +618,7 @@ class _CinematicTitleState extends State<_CinematicTitle> {
     _answered();
     if (_expired ||
         _titleCommitted ||
+        widget.externalWork != null ||
         (!widget.lookupPending && widget.logoUrl == null)) {
       return;
     }
@@ -664,12 +688,13 @@ class _CinematicTitleState extends State<_CinematicTitle> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final style = (theme.textTheme.headlineMedium ?? const TextStyle()).copyWith(
-      color: theme.colorScheme.onSurface,
-      fontSize: widget.compact ? 28 : 44,
-      height: 1.08,
-      fontWeight: FontWeight.w800,
-    );
+    final style = (theme.textTheme.headlineMedium ?? const TextStyle())
+        .copyWith(
+          color: theme.colorScheme.onSurface,
+          fontSize: widget.compact ? 28 : 44,
+          height: 1.08,
+          fontWeight: FontWeight.w800,
+        );
     // Measure the eventual text with the real locale and accessibility
     // scale. A long title reserves its full fallback height from frame one;
     // neither the logo nor a hidden loading state can change the layout.
@@ -688,7 +713,7 @@ class _CinematicTitleState extends State<_CinematicTitle> {
     final slotHeight = math.max(widget.height, painter.height);
     painter.dispose();
 
-    Widget fallback() {
+    Widget fallback({bool commit = true}) {
       if (widget.titlePending) {
         return _reveal(
           'pending-title',
@@ -703,8 +728,10 @@ class _CinematicTitleState extends State<_CinematicTitle> {
       // A definitive text answer stays visible for the lifetime of this
       // work. A catalogue refresh can improve the next visit, without
       // flashing between text and a logo already after reveal.
-      _titleCommitted = true;
-      _answered();
+      if (commit) {
+        _titleCommitted = true;
+        _answered();
+      }
       return _reveal(
         'text:${widget.title}',
         Text(
@@ -718,13 +745,13 @@ class _CinematicTitleState extends State<_CinematicTitle> {
       );
     }
 
-    final url = widget.logoUrl;
-    Widget content;
-    if (_expired || _titleCommitted) {
-      content = fallback();
-    } else if (url != null) {
+    Widget logoImage(
+      String url, {
+      VoidCallback? decoded,
+      VoidCallback? failed,
+    }) {
       final pixelsPerPoint = MediaQuery.devicePixelRatioOf(context) * 1.25;
-      content = Image(
+      return Image(
         key: ValueKey(url),
         image: ResizeImage(
           CachedNetworkImageProvider(url),
@@ -737,10 +764,12 @@ class _CinematicTitleState extends State<_CinematicTitle> {
         fit: BoxFit.contain,
         excludeFromSemantics: true,
         filterQuality: FilterQuality.medium,
+        gaplessPlayback: failed != null,
         frameBuilder: (context, child, frame, _) {
           if (_titleCommitted) return fallback();
           if (frame == null) return const SizedBox.shrink();
           _answered();
+          decoded?.call();
           return _reveal(
             'logo:$url',
             KeyedSubtree(
@@ -751,9 +780,31 @@ class _CinematicTitleState extends State<_CinematicTitle> {
         },
         errorBuilder: (_, _, _) {
           _answered();
+          if (failed != null) {
+            failed();
+            return const SizedBox.shrink();
+          }
           return fallback();
         },
       );
+    }
+
+    final work = widget.externalWork;
+    final url = widget.logoUrl;
+    Widget content;
+    if (work != null) {
+      content = CinematicLogoSequence(
+        work: work,
+        plan: widget.plan,
+        fallbackPending: widget.lookupPending,
+        fallback: (_) => ExcludeSemantics(child: fallback(commit: false)),
+        imageBuilder: (_, candidate, decoded, failed) =>
+            logoImage(candidate, decoded: decoded, failed: failed),
+      );
+    } else if (_expired || _titleCommitted) {
+      content = fallback();
+    } else if (url != null) {
+      content = logoImage(url);
     } else if (widget.lookupPending) {
       content = const SizedBox.shrink();
     } else {

@@ -23,6 +23,7 @@ import '../../../core/utils/window_controls_inset.dart';
 import '../../../core/providers/anime_data_source_settings_provider.dart';
 import '../../../core/providers/interface_effects_provider.dart';
 import '../../../core/services/download_v2/download_v2_provider.dart';
+import '../../../core/services/anime_logo_settings.dart';
 import '../../../core/services/notification_service.dart';
 import '../../../core/theme/theme_provider.dart';
 
@@ -31,6 +32,7 @@ import '../../more/presentation/more_sidebar_shell.dart';
 import 'widgets/settings_widgets.dart';
 import 'widgets/settings_dialogs.dart';
 import 'widgets/app_language_tile.dart';
+import 'widgets/anime_logo_settings_tiles.dart';
 import 'widgets/home_section_customization_dialog.dart';
 import 'widgets/taskbar_customization_dialog.dart';
 import 'widgets/stream_source_priority_dialog.dart';
@@ -1284,6 +1286,20 @@ class _SettingsSectionView extends ConsumerWidget {
           onChanged: (value) => ref
               .read(animeDataSourceSettingsProvider.notifier)
               .setArtworkFallback(value),
+        ),
+        AnimeLogoPrioritySettingsTile(
+          key: const ValueKey('anime-logo-priority-settings'),
+          routeContext: routeContext,
+        ),
+        AnimeLogoCredentialSettingsTile(
+          key: const ValueKey('anime-logo-tmdb-settings'),
+          source: AnimeLogoSource.tmdb,
+          routeContext: routeContext,
+        ),
+        AnimeLogoCredentialSettingsTile(
+          key: const ValueKey('anime-logo-tvdb-settings'),
+          source: AnimeLogoSource.tvdb,
+          routeContext: routeContext,
           isLast: true,
         ),
       ];
@@ -1348,6 +1364,17 @@ class _SettingsSectionView extends ConsumerWidget {
           title: l10n.componentLicenses,
           subtitle: 'Anime4K',
           onTap: () => showComponentLicenses(routeContext),
+        ),
+        SettingsTile(
+          key: const ValueKey('anime-logo-credits-settings'),
+          icon: Icons.collections_bookmark_outlined,
+          title: appText(
+            context,
+            english: 'Artwork credits',
+            arabic: 'مصادر الشعارات',
+          ),
+          subtitle: 'TMDB, TheTVDB, Cinemeta',
+          onTap: () => showAnimeLogoCredits(routeContext),
         ),
         versionAsync.when<Widget>(
           data: (value) => _AboutVersionTile(

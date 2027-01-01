@@ -10,9 +10,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/domain/entity/multimedia_item.dart';
 import '../../../../core/network/poster_cache.dart';
 import '../../../../core/network/queued_poster_image_provider.dart';
+import '../../../../core/services/anime_clear_logo_candidates.dart';
 import '../../../../core/services/artwork_fallback_service.dart';
 import '../../../../core/utils/artwork_quality.dart';
 import '../../../../core/utils/layout_constants.dart';
+import '../../../../shared/widgets/cinematic_logo_sequence.dart';
 
 bool _hasLogoIdentity(AnimeHeroArtworkRequest request) =>
     request.imdbId != null ||
@@ -55,6 +57,7 @@ class _HomeHeroCinematicTitleState
   Timer? _lookupTimeout;
   bool _lookupSettled = false;
   String? _settledLogo;
+  Object? _planRevision;
 
   @override
   void initState() {
@@ -89,12 +92,22 @@ class _HomeHeroCinematicTitleState
 
   @override
   Widget build(BuildContext context) {
-    // The existing featured request carries the catalogue IDs alongside its
-    // banner. Never do a separate title/detail request just for its logo.
-    final provider = _hasLogoIdentity(_request)
+    final plan = ref.watch(animeClearLogoPlanProvider);
+    if (!identical(_planRevision, plan.revision)) {
+      _stopTimer();
+      _lookupSettled = false;
+      _settledLogo = null;
+      _planRevision = plan.revision;
+    }
+    final useExternal = plan.usesExternalSources && _hasLogoIdentity(_request);
+    // The featured request carries exact catalogue IDs alongside the
+    // banner. Never do a separate native request just for its logo.
+    final provider = !plan.pending && !useExternal && _hasLogoIdentity(_request)
         ? animeHeroArtworkProvider(_request)
         : null;
-    if (_lookupSettled) {
+    if (plan.pending || useExternal) {
+      // The configured sequence owns this work (or is waiting for keys).
+    } else if (_lookupSettled) {
       // Keep the mounted caption's resolved family instance alive. The
       // carousel can remount this same caption as an outgoing slide; dropping
       // its subscription early would recompute the same lookup. Later values
@@ -128,29 +141,50 @@ class _HomeHeroCinematicTitleState
         child: widget.fallback,
       ),
     );
+    final Widget presentation;
+    if (plan.pending) {
+      presentation = const SizedBox.shrink();
+    } else if (useExternal) {
+      presentation = CinematicLogoSequence(
+        key: ObjectKey(plan.revision),
+        work: animeClearLogoWork(widget.item),
+        plan: plan,
+        fallback: (_) => ExcludeSemantics(child: caption),
+        imageBuilder: (_, url, decoded, failed) => _LogoImage(
+          key: ValueKey((_request, url)),
+          logo: url,
+          height: widget.logoHeight,
+          maxWidth: widget.maxLogoWidth,
+          alignment: widget.alignment,
+          fallback: const SizedBox.shrink(),
+          onDecoded: decoded,
+          onFailed: failed,
+        ),
+      );
+    } else {
+      presentation = !_lookupSettled
+          ? const SizedBox.shrink()
+          : logo == null
+          ? caption
+          : _LogoImage(
+              key: ValueKey((_request, logo)),
+              logo: logo,
+              height: widget.logoHeight,
+              maxWidth: widget.maxLogoWidth,
+              alignment: widget.alignment,
+              fallback: caption,
+            );
+    }
     return Semantics(
       container: true,
       header: true,
       label: widget.title,
-      excludeSemantics: true,
+      explicitChildNodes: useExternal,
+      excludeSemantics: !useExternal,
       child: SizedBox(
         width: double.infinity,
         height: widget.height,
-        child: Align(
-          alignment: widget.alignment,
-          child: !_lookupSettled
-              ? const SizedBox.shrink()
-              : logo == null
-              ? caption
-              : _LogoImage(
-                  key: ValueKey((_request, logo)),
-                  logo: logo,
-                  height: widget.logoHeight,
-                  maxWidth: widget.maxLogoWidth,
-                  alignment: widget.alignment,
-                  fallback: caption,
-                ),
-        ),
+        child: Align(alignment: widget.alignment, child: presentation),
       ),
     );
   }
@@ -164,6 +198,8 @@ class _LogoImage extends StatefulWidget {
     required this.maxWidth,
     required this.alignment,
     required this.fallback,
+    this.onDecoded,
+    this.onFailed,
   });
 
   final String logo;
@@ -171,6 +207,8 @@ class _LogoImage extends StatefulWidget {
   final double maxWidth;
   final AlignmentGeometry alignment;
   final Widget fallback;
+  final VoidCallback? onDecoded;
+  final VoidCallback? onFailed;
 
   @override
   State<_LogoImage> createState() => _LogoImageState();
@@ -181,6 +219,7 @@ class _LogoImageState extends State<_LogoImage> {
   bool _decodeExpired = false;
 
   void _waitForFrame() {
+    if (widget.onFailed != null) return;
     _decodeTimeout ??= Timer(_captionTimeout, () {
       if (mounted) setState(() => _decodeExpired = true);
     });
@@ -225,6 +264,7 @@ class _LogoImageState extends State<_LogoImage> {
                 alignment: widget.alignment,
                 fit: BoxFit.contain,
                 excludeFromSemantics: true,
+                gaplessPlayback: widget.onFailed != null,
                 frameBuilder: (_, child, frame, _) {
                   if (_decodeExpired) return widget.fallback;
                   if (frame == null) {
@@ -232,6 +272,7 @@ class _LogoImageState extends State<_LogoImage> {
                     return const SizedBox.shrink();
                   }
                   _stopTimer();
+                  widget.onDecoded?.call();
                   return _CaptionReveal(
                     key: ValueKey<String>('caption-logo-$logo'),
                     child: Padding(
@@ -245,6 +286,11 @@ class _LogoImageState extends State<_LogoImage> {
                 },
                 errorBuilder: (_, _, _) {
                   _stopTimer();
+                  final onFailed = widget.onFailed;
+                  if (onFailed != null) {
+                    onFailed();
+                    return const SizedBox.shrink();
+                  }
                   _decodeExpired = true;
                   return widget.fallback;
                 },

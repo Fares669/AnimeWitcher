@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:animewitcher/core/account/account_providers.dart';
 import 'package:animewitcher/core/account/animewitcher_account_models.dart';
+import 'package:animewitcher/core/account/animewitcher_comment_models.dart';
 import 'package:animewitcher/core/account/firestore_rest_client.dart';
 import 'package:animewitcher/core/domain/entity/manga.dart';
 import 'package:animewitcher/core/domain/entity/multimedia_item.dart';
@@ -13,7 +14,10 @@ import 'package:animewitcher/core/extensions/extension_manager.dart';
 import 'package:animewitcher/core/extensions/providers/animewitcher_native_provider.dart';
 import 'package:animewitcher/core/network/poster_cache.dart';
 import 'package:animewitcher/core/providers/device_info_provider.dart';
+import 'package:animewitcher/core/services/animap_service.dart';
+import 'package:animewitcher/core/services/anime_logo_settings.dart';
 import 'package:animewitcher/core/services/artwork_fallback_service.dart';
+import 'package:animewitcher/core/services/external_clear_logo_service.dart';
 import 'package:animewitcher/core/storage/settings_repository.dart';
 import 'package:animewitcher/core/storage/storage_service.dart';
 import 'package:animewitcher/core/theme/app_theme.dart';
@@ -86,6 +90,17 @@ final class _CachedOutsideArtwork extends Fake
     networkReads++;
     return _outsidePoster;
   }
+}
+
+final class _FixtureLogoSettings extends AnimeLogoSettingsController {
+  _FixtureLogoSettings(this.initial);
+
+  final AnimeLogoSettings initial;
+
+  @override
+  Future<AnimeLogoSettings> build() async => initial;
+
+  void replace(AnimeLogoSettings settings) => state = AsyncData(settings);
 }
 
 final class _Storage extends MemoryStorageService {
@@ -415,6 +430,9 @@ void main() {
       final source = _NativeSource(dio, storage);
       final container = ProviderContainer(
         overrides: [
+          animeLogoSettingsProvider.overrideWith(
+            () => _FixtureLogoSettings(const AnimeLogoSettings()),
+          ),
           storageServiceProvider.overrideWithValue(storage),
           activeProviderProvider.overrideWithValue(source),
           extensionManagerProvider.overrideWithValue([source]),
@@ -634,6 +652,9 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               overrides: [
+                animeLogoSettingsProvider.overrideWith(
+                  () => _FixtureLogoSettings(const AnimeLogoSettings()),
+                ),
                 deviceProfileProvider.overrideWith(
                   (_) async => const DeviceProfile(),
                 ),
@@ -669,7 +690,9 @@ void main() {
             expect(artwork(nativeBanner), findsNothing);
           } else {
             expect(artwork(nativeBanner), findsOneWidget);
-            brokenCover.completeError(StateError('Native banner cannot decode'));
+            brokenCover.completeError(
+              StateError('Native banner cannot decode'),
+            );
           }
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 150));
@@ -714,6 +737,9 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            animeLogoSettingsProvider.overrideWith(
+              () => _FixtureLogoSettings(const AnimeLogoSettings()),
+            ),
             deviceProfileProvider.overrideWith(
               (_) async => const DeviceProfile(),
             ),
@@ -777,6 +803,9 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               overrides: [
+                animeLogoSettingsProvider.overrideWith(
+                  () => _FixtureLogoSettings(const AnimeLogoSettings()),
+                ),
                 deviceProfileProvider.overrideWith(
                   (_) async => const DeviceProfile(),
                 ),
@@ -845,6 +874,9 @@ void main() {
           await tester.pumpWidget(
             ProviderScope(
               overrides: [
+                animeLogoSettingsProvider.overrideWith(
+                  () => _FixtureLogoSettings(const AnimeLogoSettings()),
+                ),
                 deviceProfileProvider.overrideWith(
                   (_) async => const DeviceProfile(),
                 ),
@@ -909,11 +941,13 @@ void main() {
     var updated = false;
     final container = ProviderContainer(
       overrides: [
+        animeLogoSettingsProvider.overrideWith(
+          () => _FixtureLogoSettings(const AnimeLogoSettings()),
+        ),
         deviceProfileProvider.overrideWith((_) async => const DeviceProfile()),
-        animeHeroArtworkProvider.overrideWith((_, _) => (
-          logoUrl: updated ? _logo : null,
-          bannerUrl: null,
-        )),
+        animeHeroArtworkProvider.overrideWith(
+          (_, _) => (logoUrl: updated ? _logo : null, bannerUrl: null),
+        ),
       ],
     );
     try {
@@ -955,6 +989,238 @@ void main() {
     }
   });
 
+  testWidgets(
+    'the actual Hero retries after decode failure and honors reordered sources',
+    (tester) async {
+      _prepare(tester);
+      const tmdb = 'https://image.tmdb.org/t/p/w500/cinematic-fixture.png';
+      const tvdb =
+          'https://artworks.thetvdb.com/banners/v4/series/331753/clearlogo/fixture.png';
+      const mal = 34572;
+      const ani = 97940;
+      const config = AnimeLogoSettings(
+        tmdbCredential: 'fixture.read.token',
+        tvdbApiKey: 'fixture-key',
+      );
+      final tmdbImage = Completer<ImageInfo>();
+      final tvdbImage = Completer<ImageInfo>();
+      await _seed(_cover, 390, Future.value(_backdropFrame()));
+      await _seed(tmdb, 300, tmdbImage.future);
+      await _seed(tvdb, 300, tvdbImage.future);
+      await _seed(_logo, 300, Future.value(_logoFrame()));
+
+      final mapDio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              expect(request.uri.host, 'animap.id');
+              handler.resolve(
+                Response<ResponseBody>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: ResponseBody.fromString(
+                    jsonEncode([
+                      {
+                        'mal_id': mal,
+                        'anilist_id': [ani],
+                        'tmdb_id': [
+                          {'type': 'tv', 'id': 73223},
+                        ],
+                        'tvdb_id': [331753],
+                      },
+                    ]),
+                    200,
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      final maps = AniMapService(
+        dio: mapDio,
+        directory: () async =>
+            Directory('${directory.path}/external-logo-fixture').create(),
+        minimumRows: 1,
+      );
+      await tester.runAsync(() async {
+        await maps.refreshOnLaunch();
+        expect((await maps.lookup(malId: mal, aniListId: ani))?.malId, mal);
+      });
+      final apiRequests = <String>[];
+      final logoDio = Dio()
+        ..interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (request, handler) {
+              apiRequests.add(request.uri.path);
+              final Object data = switch (request.uri.path) {
+                '/3/tv/73223/images' => {
+                  'id': 73223,
+                  'logos': [
+                    {'file_path': '/cinematic-fixture.png', 'iso_639_1': 'ar'},
+                  ],
+                },
+                '/v4/login' => {
+                  'status': 'success',
+                  'data': {'token': 'fixture.tvdb.token'},
+                },
+                '/v4/artwork/types' => {
+                  'status': 'success',
+                  'data': [
+                    {
+                      'id': 5,
+                      'name': 'ClearLogo',
+                      'slug': 'clearlogo',
+                      'recordType': 'series',
+                    },
+                  ],
+                },
+                '/v4/series/331753/artworks' => {
+                  'status': 'success',
+                  'data': {
+                    'id': 331753,
+                    'artworks': [
+                      {'type': 5, 'image': tvdb, 'language': 'ara'},
+                    ],
+                  },
+                },
+                _ => throw StateError('Unexpected fixture metadata request'),
+              };
+              handler.resolve(
+                Response<Object>(
+                  requestOptions: request,
+                  statusCode: 200,
+                  data: data,
+                ),
+              );
+            },
+          ),
+        );
+      final external = ExternalClearLogoService(dio: logoDio);
+      final settings = _FixtureLogoSettings(config);
+      var cinemetaReads = 0;
+      final cachedOutside = _CachedOutsideArtwork();
+      final container = ProviderContainer(
+        overrides: [
+          animeLogoSettingsProvider.overrideWith(() => settings),
+          aniMapServiceProvider.overrideWithValue(maps),
+          externalClearLogoServiceProvider.overrideWithValue(external),
+          animeHeroArtworkProvider.overrideWith((_, _) {
+            cinemetaReads++;
+            return (logoUrl: _logo, bannerUrl: null);
+          }),
+          artworkFallbackServiceProvider.overrideWithValue(cachedOutside),
+          deviceProfileProvider.overrideWith(
+            (_) async => const DeviceProfile(),
+          ),
+        ],
+      );
+      try {
+        await container.read(animeLogoSettingsProvider.future);
+        final item = MultimediaItem(
+          title: _title,
+          url: 'https://hero-cinematic.fixture.invalid/title/external',
+          posterUrl: '',
+          bannerUrl: _cover,
+          provider: animeWitcherNativeProviderId,
+          contentType: MultimediaContentType.anime,
+          nativeCatalogueIds: (
+            malId: mal,
+            aniListId: ani,
+            hasAmbiguousIds: false,
+          ),
+          syncData: {
+            nativeAnimePosterSyncKey: '',
+            nativeAnimeBannerSyncKey: _cover,
+          },
+        );
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: _app(
+              Scaffold(
+                body: HomeHeroCarousel(
+                  movies: [item],
+                  cinematicAnimeDetails: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 6; i++) {
+          await tester.pump();
+        }
+        expect(apiRequests, ['/3/tv/73223/images']);
+        expect(cinemetaReads, 0);
+        expect(_fallbackFinder, findsNothing);
+        expect(_logoFinder, findsNothing);
+        final nativeImage = find.byWidgetPredicate((widget) {
+          if (widget is! OctoImage) return false;
+          final provider = widget.image;
+          final source = provider is ResizeImage
+              ? provider.imageProvider
+              : provider;
+          return source is CachedNetworkImageProvider && source.url == _cover;
+        });
+        expect(nativeImage, findsOneWidget);
+        final nativeElement = tester.element(nativeImage);
+
+        tmdbImage.completeError(StateError('Corrupt TMDB artwork fixture'));
+        for (var i = 0; i < 8; i++) {
+          await tester.pump();
+        }
+        expect(apiRequests, [
+          '/3/tv/73223/images',
+          '/v4/login',
+          '/v4/artwork/types',
+          '/v4/series/331753/artworks',
+        ]);
+        expect(cinemetaReads, 0);
+        expect(_fallbackFinder, findsNothing);
+        expect(_logoFinder, findsNothing);
+
+        tvdbImage.complete(_logoFrame());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(_logoFinder, findsOneWidget);
+        expect(find.text('TheTVDB'), findsOneWidget);
+        expect(tester.element(nativeImage), same(nativeElement));
+
+        settings.replace(
+          const AnimeLogoSettings(
+            order: [
+              AnimeLogoSource.cinemeta,
+              AnimeLogoSource.tvdb,
+              AnimeLogoSource.tmdb,
+            ],
+            tmdbCredential: 'fixture.read.token',
+            tvdbApiKey: 'fixture-key',
+          ),
+        );
+        for (var i = 0; i < 8; i++) {
+          await tester.pump();
+        }
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(cinemetaReads, 1);
+        expect(apiRequests, hasLength(4));
+        expect(find.text('TheTVDB'), findsNothing);
+        expect(_logoFinder, findsOneWidget);
+        expect(_fallbackFinder, findsNothing);
+        expect(tester.element(nativeImage), same(nativeElement));
+        expect(cachedOutside.cachedReads, 0);
+        expect(cachedOutside.networkReads, 0);
+        expect(tester.takeException(), isNull);
+      } finally {
+        if (!tmdbImage.isCompleted) tmdbImage.complete(_logoFrame());
+        if (!tvdbImage.isCompleted) tvdbImage.complete(_logoFrame());
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        container.dispose();
+        external.dispose();
+        mapDio.close(force: true);
+      }
+    },
+  );
+
   testWidgets('only mounted anime captions request artwork across slides', (
     tester,
   ) async {
@@ -975,6 +1241,9 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          animeLogoSettingsProvider.overrideWith(
+            () => _FixtureLogoSettings(const AnimeLogoSettings()),
+          ),
           deviceProfileProvider.overrideWith(
             (_) async => const DeviceProfile(),
           ),

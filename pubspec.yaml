@@ -120,6 +120,7 @@ flutter:
   assets:
     - assets/video_scalers/
     - assets/images/anime4k_sample.jpg
+    - assets/images/tmdb_attribution.svg
     - assets/anime4k-preview/Anime4K_v4.0.zip
     - assets/anime4k-preview/Anime4K_Restore_CNN_S.glsl
     - assets/anime4k-preview/Anime4K-LICENSE.txt

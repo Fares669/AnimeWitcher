@@ -267,7 +267,8 @@ final class _AniMapIndex {
           final candidate = (series: packed, imdb: imdb);
           final prior = tvdbLogos[tvdb];
           tvdbLogos[tvdb] = prior == null || prior == candidate
-              ? candidate : (series: 0, imdb: 0);
+              ? candidate
+              : (series: 0, imdb: 0);
         }
       }
       for (final offset in offsets) {
@@ -284,6 +285,7 @@ final class _AniMapIndex {
           }
           return false;
         }
+
         for (var i = 0; i < count; i++) {
           final packed = words[tmdbAt + i];
           final candidate = seriesLogos[packed];
@@ -296,7 +298,8 @@ final class _AniMapIndex {
           final candidate = tvdbLogos[tvdb];
           if (candidate == null || candidate.imdb == 0) continue;
           if (tvdbCount != 1 ||
-              (count != 0 && (count != 1 || words[tmdbAt] != candidate.series)) ||
+              (count != 0 &&
+                  (count != 1 || words[tmdbAt] != candidate.series)) ||
               !agrees(candidate.imdb)) {
             tvdbLogos[tvdb] = (series: 0, imdb: 0);
           }
@@ -401,7 +404,8 @@ final class _AniMapIndex {
     final direct = _parsedImdb(declared);
     if (declared != null && direct == null) return null;
     if ((malId != null && !_positiveId(malId)) ||
-        (aniListId != null && !_positiveId(aniListId))) return null;
+        (aniListId != null && !_positiveId(aniListId)))
+      return null;
 
     final aniPosition = aniListId == null ? -1 : _search(_aniKeys, aniListId);
     final int? offset;
@@ -414,7 +418,11 @@ final class _AniMapIndex {
     }
     if (offset == null) {
       // Preserve direct-ID fallback only when no known alias contradicts it.
-      return resolveImdbId(malId: malId, aniListId: aniListId, declared: declared);
+      return resolveImdbId(
+        malId: malId,
+        aniListId: aniListId,
+        declared: declared,
+      );
     }
     final aniCount = words[offset + 1];
     final header = schemaVersion == _legacyVersion ? 4 : 5;
@@ -458,7 +466,11 @@ final class _AniMapIndex {
     if (imdbCount > 1) {
       // A native declaration must point at one of the row's exact aliases.
       // Without a declaration, use only a corroborated unique TV-series ID.
-      final candidate = direct == null ? series : verifiedNativeImdb ? direct : null;
+      final candidate = direct == null
+          ? series
+          : verifiedNativeImdb
+          ? direct
+          : null;
       if (candidate == null) return null;
       for (var i = 0; i < imdbCount; i++) {
         if (words[imdbAt + i] == candidate) return _formattedImdb(candidate);
@@ -472,7 +484,11 @@ final class _AniMapIndex {
     // independent evidence. A sibling may own the series-level IMDb while
     // this row has no alias; that alone is not a logo contradiction.
     if (verifiedNativeImdb && direct != null) return _formattedImdb(direct);
-    return resolveImdbId(malId: malId, aniListId: aniListId, declared: declared);
+    return resolveImdbId(
+      malId: malId,
+      aniListId: aniListId,
+      declared: declared,
+    );
   }
 
   String? resolveImdbId({int? malId, int? aniListId, String? declared}) {
@@ -857,12 +873,29 @@ final class AniMapService {
     }
   }
 
-  /// Cache-first lookup; a still-running refresh is never a dependency.
-  Future<AniMapMatch?> lookup({int? malId, int? aniListId}) async {
-    if (kIsWeb || _reset || (malId == null && aniListId == null)) return null;
+  /// Ordinary consumers (including episode/skip identity) stay cache-first.
+  /// Only optional logo selection may wait for an already scheduled refresh
+  /// instead of erroneously skipping the user's preferred provider at launch.
+  Future<AniMapMatch?> lookup({
+    int? malId,
+    int? aniListId,
+    bool waitForPendingRefresh = false,
+  }) async {
+    if (kIsWeb ||
+        _reset ||
+        (malId == null && aniListId == null) ||
+        (malId != null && !_positiveId(malId)) ||
+        (aniListId != null && !_positiveId(aniListId))) {
+      return null;
+    }
     await _restoreOnce();
     if (_reset) return null;
-    return _snapshot?.index.lookup(malId: malId, aniListId: aniListId);
+    AniMapMatch? local() =>
+        _snapshot?.index.lookup(malId: malId, aniListId: aniListId);
+    final first = local();
+    if (first != null || !waitForPendingRefresh) return first;
+    await _waitForLogoRefresh();
+    return _reset ? null : local();
   }
 
   /// Resolves an exact work's unique IMDb title for optional logo artwork.
@@ -903,7 +936,8 @@ final class AniMapService {
     if (_reset) return null;
     if ((malId != null && !_positiveId(malId)) ||
         (aniListId != null && !_positiveId(aniListId)) ||
-        (declared != null && _parsedImdb(declared) == null)) return null;
+        (declared != null && _parsedImdb(declared) == null))
+      return null;
     if (!kIsWeb) await _restoreOnce();
     if (_reset) return null;
 
@@ -919,23 +953,31 @@ final class AniMapService {
               allowSeriesFallback: allowSeriesFallback,
             );
     }
+
     final initial = local();
-    if (initial != null || !waitForPendingRefresh || kIsWeb ||
-        (malId == null && aniListId == null)) return initial;
-    // The title widget may wait for the already scheduled cold-launch
-    // refresh, without starting a download or delaying any other app work.
-    // A missing connection cannot keep the title hidden indefinitely.
+    if (initial != null ||
+        !waitForPendingRefresh ||
+        kIsWeb ||
+        (malId == null && aniListId == null))
+      return initial;
+    await _waitForLogoRefresh();
+    return _reset ? null : local();
+  }
+
+  /// Never start a download or delay any other app work. A missing
+  /// connection cannot keep the optional title artwork hidden indefinitely.
+  Future<void> _waitForLogoRefresh() async {
     if (_launch == null && _expectStartupRefresh) {
       final started = _launchStarted ??= Completer<void>();
       await started.future.timeout(
-        const Duration(seconds: 2), onTimeout: () {},
+        const Duration(seconds: 2),
+        onTimeout: () {},
       );
     }
     final launching = _launch;
     if (launching != null) {
       await launching.timeout(const Duration(seconds: 10), onTimeout: () {});
     }
-    return _reset ? null : local();
   }
 
   /// Coalesced and attempted at most once per service/process, even on error.
@@ -1103,7 +1145,9 @@ final class AniMapProcess {
       service.clearForReset(support);
 }
 
-final _processAniMap = AniMapProcess(() => AniMapService(expectStartupRefresh: true));
+final _processAniMap = AniMapProcess(
+  () => AniMapService(expectStartupRefresh: true),
+);
 AniMapService get processAniMapService => _processAniMap.service;
 
 final aniMapServiceProvider = Provider<AniMapService>(
