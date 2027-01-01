@@ -149,6 +149,7 @@ class _HomeHeroCinematicTitleState
         key: ObjectKey(plan.revision),
         work: animeClearLogoWork(widget.item),
         plan: plan,
+        showTvdbCredit: false,
         fallback: (_) => ExcludeSemantics(child: caption),
         imageBuilder: (_, url, decoded, failed) => _LogoImage(
           key: ValueKey((_request, url)),
