@@ -42,6 +42,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
   bool _failedAppend = false;
   bool _loading = true;
   bool _pending = false;
+  bool _observingScroll = false;
   int _loadGeneration = 0;
 
   static String? _roleLabel(String? raw) {
@@ -57,16 +58,29 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
     _scheduleLoad();
   }
 
   @override
   void dispose() {
-    _scrollController
-      ..removeListener(_onScroll)
-      ..dispose();
+    if (_observingScroll) {
+      _scrollController.removeListener(_onScroll);
+    }
+    _scrollController.dispose();
     super.dispose();
+  }
+
+  void _syncScrollDemand() {
+    // Listen only while the existing automatic continuation guard can pass.
+    // Explicit retry/refresh and the real scroll activity check are unchanged.
+    final accepts = !_pending && !_failed && _cursor != null;
+    if (accepts == _observingScroll) return;
+    _observingScroll = accepts;
+    if (accepts) {
+      _scrollController.addListener(_onScroll);
+    } else {
+      _scrollController.removeListener(_onScroll);
+    }
   }
 
   void _onScroll() {
@@ -109,6 +123,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
     _pending = false;
     _failed = false;
     _loading = true;
+    _syncScrollDemand();
     _scheduleLoad();
   }
 
@@ -127,6 +142,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
       _loading = true;
       _failed = false;
       _failedAppend = false;
+      _syncScrollDemand();
       if (!append && !forceRefresh && _cast.isEmpty && provider != null) {
         _setCast(provider.cachedAnimeCharacterPreview(animeId, role: role));
       }
@@ -176,6 +192,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
         _cursor = page.cursor;
         _loading = false;
         _pending = false;
+        _syncScrollDemand();
       });
     } catch (_) {
       if (!isCurrent()) return;
@@ -184,6 +201,7 @@ class _AnimeCharactersScreenState extends ConsumerState<AnimeCharactersScreen> {
         _failedAppend = append;
         _loading = false;
         _pending = false;
+        _syncScrollDemand();
       });
     }
   }

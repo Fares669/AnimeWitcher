@@ -6610,23 +6610,34 @@ class AnimeWitcherNativeProvider extends AnimeWitcherProvider {
       // Keep one record per AnimeWitcher identity: anime id + episode number.
       // This prevents a malformed duplicate document from producing two cards
       // for the same episode while preserving the first source record.
+      int orderOf(_EpisodeRecord record) => record.sortOrder > 0
+          ? record.sortOrder
+          : (record.number > 0 ? record.number : 0);
       final unique = <String, _EpisodeRecord>{};
+      var strictlyOrdered = true;
+      int? previousOrder;
       for (final record in records) {
         // Identity is the AnimeWitcher document, not the number. This preserves
         // separate number=0 movie variants such as translated/dubbed entries.
-        unique.putIfAbsent(record.id, () => record);
+        unique.putIfAbsent(record.id, () {
+          if (strictlyOrdered) {
+            final order = orderOf(record);
+            final previous = previousOrder;
+            if (previous != null && order <= previous) {
+              strictlyOrdered = false;
+            }
+            previousOrder = order;
+          }
+          return record;
+        });
       }
 
-      final normalized = unique.values.toList(growable: false)
-        ..sort((a, b) {
-          final aOrder = a.sortOrder > 0
-              ? a.sortOrder
-              : (a.number > 0 ? a.number : 0);
-          final bOrder = b.sortOrder > 0
-              ? b.sortOrder
-              : (b.number > 0 ? b.number : 0);
-          return aOrder.compareTo(bOrder);
-        });
+      final normalized = unique.values.toList(growable: false);
+      // A tie must still take the original sort path: List.sort is not stable.
+      // Strictly increasing keys already have the only possible sorted order.
+      if (!strictlyOrdered) {
+        normalized.sort((a, b) => orderOf(a).compareTo(orderOf(b)));
+      }
       final cachedRecords = List<_EpisodeRecord>.unmodifiable(normalized);
       _episodeRecordCache[key] = cachedRecords;
       _episodeRecordExpiresAt[key] = DateTime.now().add(_episodeDataTtl);
