@@ -1236,13 +1236,24 @@ void main() {
         expect(_logoFinder, findsOneWidget);
         expect(decodedLogoFrom(tvdb), findsOneWidget);
         expect(cinemetaReads, 0);
-        // The real frameBuilder notifies the sequence during image build.
-        // Its deferred setState inserts the credit on the following frame.
+        // The actual TVDB logo remains decoded after the fade, without
+        // a floating source badge, tooltip, or accessible overlay link.
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 240));
-        expect(find.text('TheTVDB'), findsOneWidget);
+        expect(find.text('TheTVDB'), findsNothing);
+        expect(find.byTooltip('الشعار من TheTVDB'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(HomeHeroCinematicTitle),
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Semantics && widget.properties.link == true,
+            ),
+          ),
+          findsNothing,
+        );
         expect(decodedLogoFrom(tvdb), findsOneWidget);
         expect(tester.element(nativeImage), same(nativeElement));
+        await _frame(tester, captureName: 'home-cinematic-tvdb-no-badge-ar');
 
         settings.replace(
           const AnimeLogoSettings(
@@ -1271,7 +1282,7 @@ void main() {
 
         // Visit the actual cinematic Details hero with TVDB first. The same
         // working source and decoded logo must survive, without the floating
-        // credit text, tooltip, or accessible link that Home retains.
+        // credit text, tooltip, or accessible link, just like Home.
         await _seed(_nativePoster, 390, Future.value(_backdropFrame()));
         final detailsLogoKey = await ResizeImage(
           const CachedNetworkImageProvider(tvdb),
