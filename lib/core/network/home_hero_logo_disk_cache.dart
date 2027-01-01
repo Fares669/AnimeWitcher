@@ -64,14 +64,26 @@ final class HomeHeroLogoDiskCache implements BaseCacheManager {
     String url, {
     String? key,
     Map<String, String>? headers,
-  }) => delegate.getSingleFile(url, key: key, headers: headers);
+  }) => key == null
+      ? (headers == null
+            ? delegate.getSingleFile(url)
+            : delegate.getSingleFile(url, headers: headers))
+      : (headers == null
+            ? delegate.getSingleFile(url, key: key)
+            : delegate.getSingleFile(url, key: key, headers: headers));
 
   @override
   Stream<FileInfo> getFile(
     String url, {
     String? key,
     Map<String, String>? headers,
-  }) => delegate.getFile(url, key: key, headers: headers);
+  }) => key == null
+      ? (headers == null
+            ? delegate.getFile(url)
+            : delegate.getFile(url, headers: headers))
+      : (headers == null
+            ? delegate.getFile(url, key: key)
+            : delegate.getFile(url, key: key, headers: headers));
 
   @override
   Future<FileInfo> downloadFile(
