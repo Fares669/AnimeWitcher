@@ -856,7 +856,9 @@ jobs:
           PY_ALLOC
 
   cycle72-gopeed-status-serializer-pair:
-    if: github.repository == 'Fares669/AnimeWitcher' && contains(github.event.head_commit.message, '[cycle72-native]')
+    if: >-
+      github.repository == 'Fares669/AnimeWitcher' &&
+      (contains(github.event.head_commit.message, '[cycle72-native]') || contains(github.event.head_commit.message, '[gopeed-status-gate]'))
     name: Compare original and current Gopeed status response serialization
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -883,6 +885,8 @@ jobs:
           git fetch --no-tags --depth=1 origin eb4781c1fe1a9c354f46ee4ff86f488c023847ae
           stock="$RUNNER_TEMP/c72-stock"
           git worktree add --detach "$stock" eb4781c1fe1a9c354f46ee4ff86f488c023847ae
+          # Compare the original and current app overlays on the same pinned upstream.
+          cp native/gopeed/PIN "$stock/native/gopeed/PIN"
           cp native/gopeed/slim/pkg/slim/status_serializer_work_test.go "$stock/native/gopeed/slim/pkg/slim/"
           cp test/tools/gopeed_status_serializer_probe.py "$stock/test/tools/"
           (cd "$stock" && python3 test/tools/gopeed_status_serializer_probe.py --stock --upstream "$UP") | tee "$stocklog"
