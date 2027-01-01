@@ -782,6 +782,39 @@ class Anime3rbLibraryService extends ChangeNotifier {
     Map<LibraryCategory, List<Map<String, dynamic>>> shelves,
   })>();
 
+  static Iterable<MapEntry<String, Anime3rbStoredLibraryEntry>>
+  _orderedShelfEntries(
+    List<MapEntry<String, Anime3rbStoredLibraryEntry>> entries,
+  ) {
+    // A restored shelf can already be in timestamp order. Only strict
+    // monotonicity permits bypassing sort: equal timestamps must retain the
+    // old comparator's (not necessarily stable) ordering, and mixed input
+    // must reach that sort without any preceding rearrangement.
+    if (entries.length >= 64) {
+      var previous = entries.first.value.updatedAtMillis;
+      final second = entries[1].value.updatedAtMillis;
+      final direction = previous.compareTo(second);
+      if (direction != 0) {
+        previous = second;
+        var monotonic = true;
+        for (var i = 2; i < entries.length; i++) {
+          final next = entries[i].value.updatedAtMillis;
+          final order = previous.compareTo(next);
+          if (order == 0 || (order < 0) != (direction < 0)) {
+            monotonic = false;
+            break;
+          }
+          previous = next;
+        }
+        if (monotonic) return direction > 0 ? entries : entries.reversed;
+      }
+    }
+    return entries
+      ..sort(
+        (a, b) => b.value.updatedAtMillis.compareTo(a.value.updatedAtMillis),
+      );
+  }
+
   List<Map<String, dynamic>>? _rowsForCategory(LibraryCategory category) {
     final accountId = _activeAccountId;
     if (accountId == null) return null;
@@ -791,10 +824,9 @@ class Anime3rbLibraryService extends ChangeNotifier {
     var snapshot = owner == null ? null : _shelfProjections[owner];
     if (snapshot == null || snapshot.raw != raw) {
       final itemJson = <String, Map<String, dynamic>>{};
-      final entries = _decodeEntries(raw, itemJson: itemJson).entries.toList()
-        ..sort(
-          (a, b) => b.value.updatedAtMillis.compareTo(a.value.updatedAtMillis),
-        );
+      final entries = _orderedShelfEntries(
+        _decodeEntries(raw, itemJson: itemJson).entries.toList(),
+      );
       final shelves = <LibraryCategory, List<Map<String, dynamic>>>{};
       for (final entry in entries) {
         final row = itemJson[entry.key]!;

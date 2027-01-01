@@ -521,9 +521,19 @@ class WitanimeProvider extends AnimeWitcherProvider {
     };
     var hasUpcomingLabel = false;
     var hasCompletedLabel = false;
+    double? score;
     final fields = <String, String>{};
     for (final label in main.querySelectorAll('p, dt, span')) {
       final key = _text(label);
+      // The metadata union already visits every span in document order.
+      // Reuse its text and skip linked badges before probing for an SVG.
+      // An eligible parent span may still contain an SVG inside a child link.
+      if (score == null &&
+          label.localName == 'span' &&
+          !_hasAncestorTag(label, main, 'a') &&
+          label.querySelector('svg') != null) {
+        score = _scoreFromText(key);
+      }
       // The fallback status previously scanned every span again (possibly
       // twice). Include nested labels before the leaf-only metadata check.
       if (explicitStatus == null && label.localName == 'span') {
@@ -578,7 +588,7 @@ class WitanimeProvider extends AnimeWitcherProvider {
         'awEnglishTitle': ?_string(json['alternateName']),
       },
       trailers: _trailers(main, uri),
-      score: _extractScore(main, skipLinks: true) ?? _rating(json['aggregateRating']),
+      score: score ?? _rating(json['aggregateRating']),
       tags: genres
           .map((value) => value.trim())
           .where((value) => value.isNotEmpty)
@@ -973,14 +983,18 @@ class WitanimeProvider extends AnimeWitcherProvider {
     return score != null && score >= 0 && score <= 10 ? score : null;
   }
 
-  static double? _extractScore(Element scope, {bool skipLinks = false}) {
+  static double? _scoreFromText(String? text) {
+    final normalized = normalizeLocalizedDigits(text ?? '');
+    final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)$').firstMatch(normalized);
+    final score = double.tryParse(match?.group(1) ?? '');
+    return score != null && score > 0 && score <= 10 ? score : null;
+  }
+
+  static double? _extractScore(Element scope) {
     for (final span in scope.querySelectorAll('span')) {
       if (span.querySelector('svg') == null) continue;
-      if (skipLinks && _hasAncestorTag(span, scope, 'a')) continue;
-      final normalized = normalizeLocalizedDigits(_text(span) ?? '');
-      final match = RegExp(r'^([0-9]+(?:\.[0-9]+)?)$').firstMatch(normalized);
-      final score = double.tryParse(match?.group(1) ?? '');
-      if (score != null && score > 0 && score <= 10) return score;
+      final score = _scoreFromText(_text(span));
+      if (score != null) return score;
     }
     return null;
   }

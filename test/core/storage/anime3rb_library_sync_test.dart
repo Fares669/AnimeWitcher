@@ -891,6 +891,7 @@ void main() {
     storage.libraryReads = 0;
 
     // C64_EPISODE_ROW_TRACE_BEGIN
+    // C70_SHELF_COLD_TRACE_BEGIN
     final all = service.itemsForCategory(watching);
     expect(all.map((item) => item.url), [for (var i = count - 1; i >= 0; i--) item(i).url]);
     final favorites = service.itemsForCategory(favorite);
@@ -908,7 +909,9 @@ void main() {
     expect(untouched.toJson(), item(count - 2).toJson());
     expect(service.countForCategory(watching), count);
     expect(box.get(key('99')), initial);
+    // C70_SHELF_COLD_TRACE_END
 
+    // C70_SHELF_MUTATION_TRACE_BEGIN
     for (final rating in [6, 7, 8, 9]) {
       expect(await service.setUserRating(item(0), rating), rating);
     }
@@ -920,11 +923,13 @@ void main() {
     final after = service.itemsForCategory(watching);
     expect(after.first.url, item(0).url);
     expect(after, hasLength(count));
+    expect(after.map((item) => item.url), [item(0).url, for (var i = count - 1; i > 0; i--) item(i).url]);
     final expected = wire(updated: true);
     final persisted = box.get(key('99')) as String;
     final persistedDigest = sha256.convert(utf8.encode(persisted)).toString();
     expect(persisted == expected, isTrue,
       reason: 'Persisted wire: $persistedDigest; expected ${sha256.convert(utf8.encode(expected))}');
+    // C70_SHELF_MUTATION_TRACE_END
     // Two fresh shelf hydrations (each projects the entry, item and private
     // source row), four successful mutations (three full reads each), and
     // one rejected mutation (four full reads, including rollback/counts).
@@ -1024,6 +1029,154 @@ void main() {
     }
     await box.put(key('100'), jsonEncode({'valid': row(1), 'bad': {'item': {'title': 7}}}));
     expect(service.itemsForCategory(watching), isEmpty);
+  });
+
+  test('Anime3rb reopened shelves preserve exact timestamp and tie order', () async {
+    final root = await Directory.systemTemp.createTemp('aw-anime3rb-shelf-order-');
+    addTearDown(() async {
+      await Hive.close();
+      await root.delete(recursive: true);
+    });
+    Hive.init(root.path);
+    const boxName = 'anime3rb-shelf-order-fixture';
+    var box = await Hive.openBox<dynamic>(boxName);
+    String key(String owner) => 'anime3rb_lib_v1:${base64Url.encode(utf8.encode(owner))}';
+    const count = 600;
+    String wire(String owner, int size, int Function(int) rank) {
+      final rows = <String, Object?>{};
+      for (var i = 0; i < size; i++) {
+        final url = 'https://anime3rb.com/titles/$owner-$i';
+        final category = LibraryCategory.primaryValues[i % LibraryCategory.primaryValues.length];
+        final row = Anime3rbStoredLibraryEntry(
+          item: MultimediaItem(
+            title: '$owner shelf $i', url: url, posterUrl: 'https://example.invalid/poster-$i',
+            provider: Anime3rbProvider.id, headers: {'x-fixture': 'original'},
+            tags: ['shelf', owner],
+          ),
+          category: i % 11 == 0 ? null : category,
+          confirmedCategory: category,
+          favorite: i % 3 == 0,
+          updatedAtMillis: rank(i),
+        ).toJson();
+        // Exercise the existing decoded integer/string coercion before sort.
+        if (i.isEven) row['updatedAtMillis'] = '${rank(i)}';
+        rows[url] = row;
+      }
+      rows['ignored'] = const {'item': 7};
+      return jsonEncode(rows);
+    }
+
+    final descending = wire('a', count, (i) => 300 - i);
+    final tied = wire('b', count, (i) => i ~/ 2 - 150);
+    await box.put(key('99'), descending);
+    await box.put(key('100'), tied);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    final storage = _PointStorage()..debugBindSettingsBox(box);
+    final accountBackend = _FakeAccountBackend();
+    final account = Anime3rbAccountService(
+      tokenStorage: _MemoryTokenStorage(storage), backend: accountBackend,
+    );
+    final transport = _LivewireStubTransport();
+    var hydrated = 0;
+    final service = Anime3rbLibraryService(
+      storage: storage, accountService: account,
+      backend: HttpAnime3rbLibraryBackend(transport),
+    )..debugEntryHydrated = () { hydrated++; };
+    addTearDown(account.dispose);
+    addTearDown(service.dispose);
+    await account.completeBrowserAuth(sessionCookie: 'fixture=shelf-a');
+
+    void verifyShelves(String phase, String owner, String raw, {int freshRows = count}) {
+      // Use the actual former comparator and input encounter order, not a
+      // stable-sort oracle, because equal timestamps had no tie-breaker.
+      final oracle = <String, Anime3rbStoredLibraryEntry>{};
+      for (final entry in (jsonDecode(raw) as Map<String, dynamic>).entries) {
+        final parsed = Anime3rbStoredLibraryEntry.fromJson(entry.value);
+        if (parsed != null) oracle[entry.key] = parsed;
+      }
+      final ordered = oracle.entries.toList()
+        ..sort((a, b) => b.value.updatedAtMillis.compareTo(a.value.updatedAtMillis));
+      final observed = <String, Object?>{};
+      final previousHydrated = hydrated;
+      storage.libraryReads = 0;
+      // C70_SHELF_CASE_TRACE_BEGIN
+      for (final category in LibraryCategory.values) {
+        final expected = [
+          for (final entry in ordered)
+            if (category == LibraryCategory.favorite
+                ? entry.value.favorite
+                : entry.value.category == category)
+              entry.value.item.toJson(),
+        ];
+        final items = service.itemsForCategory(category);
+        final actual = items.map((item) => item.toJson()).toList();
+        expect(actual, expected, reason: '$phase $category');
+        expect(service.countForCategory(category), expected.length);
+        observed[category.storageKey] = actual;
+      }
+      // C70_SHELF_CASE_TRACE_END
+      expect(hydrated - previousHydrated, freshRows, reason: phase);
+      expect(storage.libraryReads, LibraryCategory.values.length * 2);
+      expect(box.get(key(owner)), raw);
+      debugPrintSynchronously('C70_SHELF_WIRE $phase rows=${oracle.length} '
+        'hydrated=${hydrated - previousHydrated} reads=${storage.libraryReads} '
+        'wire=${sha256.convert(utf8.encode(raw))} '
+        'cards=${sha256.convert(utf8.encode(jsonEncode(observed)))}');
+    }
+
+    verifyShelves('DESCENDING', '99', descending);
+    final held = service.itemsForCategory(LibraryCategory.watching).first;
+    held.headers!['x-fixture'] = 'changed';
+    held.tags!.clear();
+    verifyShelves('WARM', '99', descending, freshRows: 0);
+
+    final ascending = wire('a', count, (i) => i - 300);
+    await box.put(key('99'), ascending);
+    verifyShelves('ASCENDING', '99', ascending);
+    final lateTie = wire('a', count, (i) => i == count - 1 ? i - 1 : i);
+    await box.put(key('99'), lateTie);
+    verifyShelves('LATE_TIE', '99', lateTie);
+    final mixed = wire('a', count, (i) => (i * 73) % count - 300);
+    await box.put(key('99'), mixed);
+    verifyShelves('MIXED', '99', mixed);
+    final lateMixed = wire('a', count, (i) => i == count - 2 ? i + 1 : i == count - 1 ? i - 1 : i);
+    await box.put(key('99'), lateMixed);
+    verifyShelves('LATE_MIXED', '99', lateMixed);
+    final small = wire('a', 63, (i) => i);
+    await box.put(key('99'), small);
+    verifyShelves('SMALL', '99', small, freshRows: 63);
+    final boundary = wire('a', 64, (i) => 64 - i);
+    await box.put(key('99'), boundary);
+    verifyShelves('BOUNDARY', '99', boundary, freshRows: 64);
+
+    await account.signOut(notifyRemote: false);
+    expect(service.itemsForCategory(LibraryCategory.watching), isEmpty);
+    accountBackend.profile = const Anime3rbProfile(
+      accountId: '100', userSlug: 'other', displayName: 'Other',
+    );
+    await account.completeBrowserAuth(sessionCookie: 'fixture=shelf-b');
+    verifyShelves('TIED', '100', tied);
+    expect(box.get(key('99')), boundary);
+    expect(service.cachedUserRating(held.url), isNull);
+    expect(held.headers!['x-fixture'], 'changed');
+
+    // A malformed direct write invalidates the whole projection just as in
+    // the old app. Restoring the exact durable bytes rebuilds the shelf.
+    final malformed = jsonEncode({
+      ...(jsonDecode(tied) as Map<String, dynamic>),
+      'malformed': {'item': {'title': 7}},
+    });
+    await box.put(key('100'), malformed);
+    expect(service.itemsForCategory(LibraryCategory.watching), isEmpty);
+    await box.put(key('100'), tied);
+    verifyShelves('RESTORED_TIED', '100', tied);
+    await box.close();
+    box = await Hive.openBox<dynamic>(boxName);
+    storage.debugBindSettingsBox(box);
+    expect(box.get(key('99')), boundary);
+    expect(box.get(key('100')), tied);
+    expect(transport.livewirePosts, isEmpty);
   });
 
   test('Anime3rb details point reads reuse only validated current library scalars', () async {
