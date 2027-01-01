@@ -112,7 +112,9 @@ class _NativeDetailsSeedCache {
         id == '.' ||
         id == '..' ||
         RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(id) ||
-        utf8.encode(id).length > 1500) {
+        // At most three UTF-8 bytes per UTF-16 unit, including replacement
+        // characters for unpaired surrogates. Longer IDs keep the exact bound.
+        (id.length > 500 && utf8.encode(id).length > 1500)) {
       return null;
     }
     if (provider.hidesEcchiInDiscovery &&

@@ -58,13 +58,13 @@ class _Anime3rbCommentsScreenState
   bool _isTopicClosed = false;
   bool _loadingInitial = true;
   bool _loadingMore = false;
+  bool _observingScroll = false;
   bool _publishing = false;
   Object? _error;
 
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _loadInitial();
     });
@@ -73,11 +73,28 @@ class _Anime3rbCommentsScreenState
   @override
   void dispose() {
     applePersistentGlassHeaderController.hide(this);
-    _scrollController
-      ..removeListener(_onScroll)
-      ..dispose();
+    if (_observingScroll) {
+      _scrollController.removeListener(_onScroll);
+    }
+    _scrollController.dispose();
     _composerController.dispose();
     super.dispose();
+  }
+
+  bool get _acceptsScrollDemand =>
+      !_loadingInitial && !_loadingMore && _hasMore && _nextCursor != null;
+
+  void _syncScrollDemand() {
+    // Match the existing append gate, including retry on a real scroll
+    // after a failed append. Do not request a page just by reattaching.
+    final accepts = _acceptsScrollDemand;
+    if (accepts == _observingScroll) return;
+    _observingScroll = accepts;
+    if (accepts) {
+      _scrollController.addListener(_onScroll);
+    } else {
+      _scrollController.removeListener(_onScroll);
+    }
   }
 
   void _onScroll() {
@@ -94,6 +111,7 @@ class _Anime3rbCommentsScreenState
       _error = null;
       _nextCursor = null;
       _hasMore = false;
+      _syncScrollDemand();
     });
     try {
       final page = await ref
@@ -105,25 +123,34 @@ class _Anime3rbCommentsScreenState
           ..clear()
           ..addAll(page.items);
         _nextCursor = page.nextCursor;
+        // An overlapping initial completion may already have cleared the
+        // loading flag. Keep demand current before further page getters.
+        _syncScrollDemand();
         _hasMore = page.hasMore && page.nextCursor != null;
+        _syncScrollDemand();
         _totalCount = page.totalCount;
         _isTopicClosed = page.isTopicClosed;
         _loadingInitial = false;
+        _syncScrollDemand();
       });
     } catch (error) {
       if (!mounted) return;
       setState(() {
         _error = error;
         _loadingInitial = false;
+        _syncScrollDemand();
       });
     }
   }
 
   Future<void> _loadMore() async {
-    if (_loadingInitial || _loadingMore || !_hasMore || _nextCursor == null) {
+    if (!_acceptsScrollDemand) {
       return;
     }
-    setState(() => _loadingMore = true);
+    setState(() {
+      _loadingMore = true;
+      _syncScrollDemand();
+    });
     try {
       final page = await ref
           .read(anime3rbCommentsServiceProvider)
@@ -139,10 +166,14 @@ class _Anime3rbCommentsScreenState
         _nextCursor = page.nextCursor;
         _hasMore = page.hasMore && page.nextCursor != null;
         _loadingMore = false;
+        _syncScrollDemand();
       });
     } catch (error) {
       if (!mounted) return;
-      setState(() => _loadingMore = false);
+      setState(() {
+        _loadingMore = false;
+        _syncScrollDemand();
+      });
       ref
           .read(notificationServiceProvider)
           .showError(
